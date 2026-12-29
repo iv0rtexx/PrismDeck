@@ -5,11 +5,13 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
-use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, GUID, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
-    WPARAM,
+    CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL, HWND, LPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC,
@@ -19,6 +21,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -27,43 +30,48 @@ use windows::Win32::System::JobObjects::{
     QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{PowerGetActiveScheme, PowerSetActiveScheme};
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator,
+    eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
     HIGH_PRIORITY_CLASS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
     MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    IShellLinkW, SHBrowseForFolderW, SHGetPathFromIDListW, ShellExecuteW, ShellLink,
-    Shell_NotifyIconW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE,
-    NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    IShellLinkW, SHBrowseForFolderW, SHGetPathFromIDListW, SHQueryUserNotificationState,
+    ShellExecuteW, ShellLink, Shell_NotifyIconW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+    BROWSEINFOW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetMessageW, GetShellWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowDisplayAffinity,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
     GWL_EXSTYLE, GW_HWNDNEXT, HICON, HWND_TOPMOST, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_HOTKEY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
 };
 
 const HOTKEY_ID: i32 = 0x5044;
@@ -84,13 +92,16 @@ const RELEASES_URL: &str = "https://github.com/iv0rtexx/PrismDeck/releases/lates
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const APP_RUN_NAME: &str = "PrismDeck";
+const URI_CLASSES_ROOT: &str = "Software\\Classes\\prismdeck";
+const COPYDATA_LAUNCH_MAGIC: usize = 0x5044_4C4E;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellAction {
     Toggle,
     AddGame,
     Center,
     ToggleAutostart,
+    LaunchGame(String),
     Quit,
 }
 
@@ -99,12 +110,341 @@ static HOTKEY_CB: OnceLock<Arc<dyn Fn(bool) + Send + Sync + 'static>> = OnceLock
 static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
 static TRAY_HWND: OnceLock<isize> = OnceLock::new();
 static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
+static SUPPRESS_HOTKEY_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static AUDIO_DEVICE_STATE: OnceLock<Mutex<AudioDeviceGuard>> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Default)]
+struct AudioDeviceGuard {
+    previous_device_id: Option<String>,
+    active_entries: HashSet<String>,
+}
+
+/// Lists all active Windows audio playback (render) devices.
+pub fn list_audio_output_devices() -> Vec<AudioOutputDevice> {
+    let mut out = Vec::new();
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let _ = (|| -> Option<()> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let collection = enumerator
+                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                .ok()?;
+            let count = collection.GetCount().ok()?;
+            for i in 0..count {
+                let Ok(dev) = collection.Item(i) else {
+                    continue;
+                };
+                let Ok(id_pwstr) = dev.GetId() else {
+                    continue;
+                };
+                let id = id_pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(id_pwstr.0.cast()));
+                if id.is_empty() {
+                    continue;
+                }
+                let name = dev
+                    .OpenPropertyStore(STGM_READ)
+                    .ok()
+                    .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName).ok())
+                    .map(|pv| pv.to_string())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| id.clone());
+                out.push(AudioOutputDevice { id, name });
+            }
+            Some(())
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+    }
+    out
+}
+
+fn get_default_audio_output_id() -> Option<String> {
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let res = (|| -> Option<String> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let dev = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .ok()?;
+            let id_pwstr = dev.GetId().ok()?;
+            let id = id_pwstr.to_string().ok()?;
+            CoTaskMemFree(Some(id_pwstr.0.cast()));
+            if id.is_empty() {
+                None
+            } else {
+                Some(id)
+            }
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+/// Switches the Windows default audio playback endpoint using the undocumented-but-standard
+/// `IPolicyConfig` COM interface (`CLSID_CPolicyConfigClient`).
+pub fn set_default_audio_output_device(device_id: &str) -> bool {
+    // CLSID_CPolicyConfigClient = {870af99c-171d-4f9e-af0d-e63df40c2bc9}
+    const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    // IID_IPolicyConfig = {f8679f50-850a-41cf-9c72-430f290290c8}
+    const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+    #[repr(C)]
+    struct IPolicyConfigVtbl {
+        // IUnknown (0..2)
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
+        // IPolicyConfig (3..12)
+        _pad: [usize; 10],
+        // 13: SetDefaultEndpoint(PCWSTR wszDeviceId, ERole eRole) -> HRESULT
+        set_default_endpoint:
+            unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, ERole) -> windows::core::HRESULT,
+    }
+
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let mut ok = false;
+
+        let mut raw_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hr = windows::Win32::System::Com::CoCreateInstance::<_, windows::core::IUnknown>(
+            &CLSID_POLICY_CONFIG,
+            None,
+            CLSCTX_INPROC_SERVER,
+        );
+        if let Ok(unk) = hr {
+            if unk.query(&IID_POLICY_CONFIG, &mut raw_ptr).is_ok() && !raw_ptr.is_null() {
+                let vtbl = *(raw_ptr as *const *const IPolicyConfigVtbl);
+                let dev_w = HSTRING::from(device_id);
+                let r1 = ((*vtbl).set_default_endpoint)(raw_ptr, PCWSTR(dev_w.as_ptr()), eConsole);
+                let r2 = ((*vtbl).set_default_endpoint)(raw_ptr, PCWSTR(dev_w.as_ptr()), eMultimedia);
+                let _ = ((*vtbl).set_default_endpoint)(raw_ptr, PCWSTR(dev_w.as_ptr()), eCommunications);
+                ((*vtbl).release)(raw_ptr);
+                ok = r1.is_ok() || r2.is_ok();
+            }
+        }
+
+        if should_uninit {
+            CoUninitialize();
+        }
+        ok
+    }
+}
+
+/// Switches to a game's preferred audio output device and remembers the user's previous default.
+pub fn activate_game_audio_device(entry_id: &str, device_id: &str) -> bool {
+    let guard_lock = AUDIO_DEVICE_STATE.get_or_init(|| Mutex::new(AudioDeviceGuard::default()));
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+    if guard.previous_device_id.is_none() {
+        guard.previous_device_id = get_default_audio_output_id();
+    }
+    let ok = set_default_audio_output_device(device_id);
+    if ok {
+        guard.active_entries.insert(entry_id.to_string());
+    }
+    ok
+}
+
+/// Restores the user's previous default audio device once no tracked games need a custom output.
+pub fn release_game_audio_device(entry_id: &str) -> bool {
+    let Some(guard_lock) = AUDIO_DEVICE_STATE.get() else {
+        return false;
+    };
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+    if !guard.active_entries.remove(entry_id) {
+        return false;
+    }
+    if guard.active_entries.is_empty() {
+        if let Some(prev) = guard.previous_device_id.take() {
+            return set_default_audio_output_device(&prev);
+        }
+    }
+    false
+}
+
+/// Unconditionally restores the user's original audio output device (e.g. on app exit).
+pub fn restore_audio_device_if_active() {
+    let Some(guard_lock) = AUDIO_DEVICE_STATE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = guard_lock.lock() {
+        guard.active_entries.clear();
+        if let Some(prev) = guard.previous_device_id.take() {
+            let _ = set_default_audio_output_device(&prev);
+        }
+    }
+}
+
+/// Updates whether the global hotkey should be suppressed while an exclusive fullscreen app is active.
+pub fn set_suppress_hotkey_in_fullscreen(enabled: bool) {
+    SUPPRESS_HOTKEY_FULLSCREEN.store(enabled, AtomicOrdering::Relaxed);
+}
+
+/// Returns `true` when Windows reports an Exclusive Fullscreen D3D application (`QUNS_RUNNING_D3D_FULL_SCREEN` or `QUNS_BUSY`).
+pub fn is_exclusive_fullscreen() -> bool {
+    unsafe {
+        match SHQueryUserNotificationState() {
+            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY,
+            Err(_) => false,
+        }
+    }
+}
+static POWER_PLAN_STATE: OnceLock<Mutex<PowerPlanGuard>> = OnceLock::new();
+
+/// Standard Windows "High Performance" power scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+const GUID_HIGH_PERFORMANCE: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
+
+#[derive(Default)]
+struct PowerPlanGuard {
+    previous_scheme: Option<GUID>,
+    active_entries: HashSet<String>,
+}
+
+/// Switches Windows Power Plan to High Performance and remembers the user's previous scheme.
+/// Safe to call for multiple concurrent games (ref-counted by `entry_id`).
+pub fn activate_high_perf_power_plan(entry_id: &str) -> bool {
+    let guard_lock = POWER_PLAN_STATE.get_or_init(|| Mutex::new(PowerPlanGuard::default()));
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+
+    if guard.previous_scheme.is_none() {
+        unsafe {
+            let mut active_ptr: *mut GUID = std::ptr::null_mut();
+            if PowerGetActiveScheme(None, &mut active_ptr).is_ok() && !active_ptr.is_null() {
+                let prev = *active_ptr;
+                let _ = LocalFree(HLOCAL(active_ptr.cast()));
+                guard.previous_scheme = Some(prev);
+            }
+        }
+    }
+
+    let ok = unsafe { PowerSetActiveScheme(None, Some(&GUID_HIGH_PERFORMANCE)).is_ok() };
+    if ok {
+        guard.active_entries.insert(entry_id.to_string());
+    }
+    ok
+}
+
+/// Releases a game's High Performance power plan hold; restores the user's previous scheme
+/// once no remaining games need High Performance.
+pub fn release_high_perf_power_plan(entry_id: &str) -> bool {
+    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
+        return false;
+    };
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+    if !guard.active_entries.remove(entry_id) {
+        return false;
+    }
+    if guard.active_entries.is_empty() {
+        if let Some(prev) = guard.previous_scheme.take() {
+            unsafe {
+                return PowerSetActiveScheme(None, Some(&prev)).is_ok();
+            }
+        }
+    }
+    false
+}
+
+/// Restores the user's original Windows Power Plan unconditionally (e.g. on PrismDeck exit).
+pub fn restore_power_plan_if_active() {
+    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = guard_lock.lock() {
+        guard.active_entries.clear();
+        if let Some(prev) = guard.previous_scheme.take() {
+            unsafe {
+                let _ = PowerSetActiveScheme(None, Some(&prev));
+            }
+        }
+    }
+}
+
+/// Runs a shell command/script asynchronously without blocking the UI thread and without
+/// flashing a console window (`CREATE_NO_WINDOW`).
+pub fn run_hook_command_async(cmd_str: String, working_dir: Option<String>) {
+    let trimmed = cmd_str.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("prismdeck-hook".to_string())
+        .spawn(move || {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = Command::new("cmd.exe");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.raw_arg(format!("/C {trimmed}"));
+            if let Some(ref wd) = working_dir {
+                let w = wd.trim();
+                if !w.is_empty() && Path::new(w).is_dir() {
+                    cmd.current_dir(w);
+                }
+            }
+            let _ = cmd.status();
+        })
+        .ok();
+}
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
 
+/// Parses CLI arguments for `--launch <game_id>` or `prismdeck://launch/<game_id>`.
+pub fn parse_cli_launch_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].trim();
+        if a.eq_ignore_ascii_case("--launch") || a.eq_ignore_ascii_case("-l") {
+            if let Some(next) = args.get(i + 1) {
+                let id = next.trim();
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        } else if let Some(rest) = a.strip_prefix("--launch=") {
+            let id = rest.trim();
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        } else {
+            let lower = a.to_ascii_lowercase();
+            if lower.starts_with("prismdeck://launch/") {
+                let raw = &a["prismdeck://launch/".len()..];
+                let trimmed = raw.trim().trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    return Some(trimmed.replace("%20", " "));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Acquires a single-instance mutex. If another PrismDeck is already running,
-/// wakes/toggles that existing instance cleanly and returns `false`.
-pub fn acquire_single_instance_or_wake() -> bool {
+/// forwards any CLI launch target via `WM_COPYDATA` (or wakes/toggles that instance)
+/// and returns `false`.
+pub fn acquire_single_instance_or_wake(launch_target: Option<&str>) -> bool {
     unsafe {
         let Ok(mutex) = CreateMutexW(None, false, w!("Local\\PrismDeckSingleInstance")) else {
             return true;
@@ -113,13 +453,105 @@ pub fn acquire_single_instance_or_wake() -> bool {
             let _ = CloseHandle(mutex);
             if let Ok(existing) = FindWindowW(w!("PrismDeckTrayWnd"), PCWSTR::null()) {
                 if !existing.0.is_null() {
-                    let _ = PostMessageW(existing, WM_WAKE_EXISTING, WPARAM(0), LPARAM(0));
+                    if let Some(target_id) = launch_target {
+                        let bytes = target_id.as_bytes();
+                        let cds = COPYDATASTRUCT {
+                            dwData: COPYDATA_LAUNCH_MAGIC,
+                            cbData: bytes.len() as u32,
+                            lpData: bytes.as_ptr() as *mut core::ffi::c_void,
+                        };
+                        let _ = SendMessageW(
+                            existing,
+                            WM_COPYDATA,
+                            WPARAM(0),
+                            LPARAM(&cds as *const COPYDATASTRUCT as isize),
+                        );
+                    } else {
+                        let _ = PostMessageW(existing, WM_WAKE_EXISTING, WPARAM(0), LPARAM(0));
+                    }
                 }
             }
             return false;
         }
         let _ = INSTANCE_MUTEX.set(mutex.0 as isize);
         true
+    }
+}
+
+/// Checks whether the `prismdeck://` URI protocol is registered under `HKCU\Software\Classes\prismdeck`.
+pub fn is_uri_protocol_registered() -> bool {
+    unsafe {
+        let subkey = HSTRING::from(format!("{URI_CLASSES_ROOT}\\shell\\open\\command"));
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let mut size: u32 = 0;
+        let ok = RegQueryValueExW(key, PCWSTR::null(), None, None, None, Some(&mut size)).is_ok()
+            && size > 0;
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
+fn reg_set_hkcu_sz(subkey_path: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+        .ok()
+        .map_err(|e| format!("RegCreateKeyExW failed: {e}"))?;
+
+        let wide: Vec<u16> = data.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
+        let vn_hstring = value_name.map(HSTRING::from);
+        let vn_ptr = match &vn_hstring {
+            Some(h) => PCWSTR(h.as_ptr()),
+            None => PCWSTR::null(),
+        };
+        let res = RegSetValueExW(key, vn_ptr, 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(key);
+        res.ok().map_err(|e| format!("RegSetValueExW failed: {e}"))
+    }
+}
+
+/// Registers `prismdeck://` URI protocol in `HKCU\Software\Classes\prismdeck` (no admin required).
+pub fn register_uri_protocol() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .to_string();
+    reg_set_hkcu_sz(URI_CLASSES_ROOT, None, "URL:PrismDeck Protocol")?;
+    reg_set_hkcu_sz(URI_CLASSES_ROOT, Some("URL Protocol"), "")?;
+    reg_set_hkcu_sz(
+        &format!("{URI_CLASSES_ROOT}\\DefaultIcon"),
+        None,
+        &format!("\"{exe}\",0"),
+    )?;
+    reg_set_hkcu_sz(
+        &format!("{URI_CLASSES_ROOT}\\shell\\open\\command"),
+        None,
+        &format!("\"{exe}\" \"%1\""),
+    )?;
+    Ok(())
+}
+
+/// Unregisters `prismdeck://` URI protocol from `HKCU\Software\Classes\prismdeck`.
+pub fn unregister_uri_protocol() -> Result<(), String> {
+    unsafe {
+        let sk = HSTRING::from(URI_CLASSES_ROOT);
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()));
+        Ok(())
     }
 }
 
@@ -781,7 +1213,71 @@ pub fn browse_icon_file(owner_hwnd: isize) -> Option<PathBuf> {
     }
 }
 
-/// Opens the official GitHub Releases page manually in the default browser (zero background HTTP).
+/// Opens a native Windows Save dialog to export a portable `.zip` backup.
+pub fn browse_save_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let default_name: Vec<u16> = "prismdeck-backup.zip".encode_utf16().collect();
+        file_buf[..default_name.len()].copy_from_slice(&default_name);
+        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let def_ext = HSTRING::from("zip");
+        let title = HSTRING::from("Export Portable Backup - PrismDeck");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+            Flags: OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if GetSaveFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+/// Opens a native Windows Open dialog to import a portable `.zip` backup.
+pub fn browse_open_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title = HSTRING::from("Import Portable Backup - PrismDeck");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
 pub fn open_releases_page() {
     unsafe {
         let url = HSTRING::from(RELEASES_URL);
@@ -920,36 +1416,48 @@ pub fn toggle_mute_by_exe_name(exe_name: &str) -> Option<bool> {
         let res = (|| -> Option<bool> {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
-            let device = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
+            let endpoints = enumerator
+                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
                 .ok()?;
-            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_INPROC_SERVER, None).ok()?;
-            let sessions = manager.GetSessionEnumerator().ok()?;
-            let count = sessions.GetCount().ok()?;
+            let ep_count = endpoints.GetCount().ok()?;
 
             let mut target_vols: Vec<ISimpleAudioVolume> = Vec::new();
             let mut any_unmuted = false;
 
-            for i in 0..count {
-                let Ok(ctrl) = sessions.GetSession(i) else {
+            for ep_i in 0..ep_count {
+                let Ok(device) = endpoints.Item(ep_i) else {
                     continue;
                 };
-                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_INPROC_SERVER, None) else {
                     continue;
                 };
-                let Ok(pid) = ctrl2.GetProcessId() else {
+                let Ok(sessions) = manager.GetSessionEnumerator() else {
                     continue;
                 };
-                if !pids.contains(&pid) {
+                let Ok(count) = sessions.GetCount() else {
                     continue;
-                }
-                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
-                    if let Ok(muted) = vol.GetMute() {
-                        if !muted.as_bool() {
-                            any_unmuted = true;
-                        }
+                };
+                for i in 0..count {
+                    let Ok(ctrl) = sessions.GetSession(i) else {
+                        continue;
+                    };
+                    let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                        continue;
+                    };
+                    let Ok(pid) = ctrl2.GetProcessId() else {
+                        continue;
+                    };
+                    if !pids.contains(&pid) {
+                        continue;
                     }
-                    target_vols.push(vol);
+                    if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                        if let Ok(muted) = vol.GetMute() {
+                            if !muted.as_bool() {
+                                any_unmuted = true;
+                            }
+                        }
+                        target_vols.push(vol);
+                    }
                 }
             }
             if target_vols.is_empty() {
@@ -1129,8 +1637,12 @@ pub fn start_shell_thread(
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
-                    if let Some(cb) = ACTION_CB.get() {
-                        cb(ShellAction::Toggle);
+                    let suppress = SUPPRESS_HOTKEY_FULLSCREEN.load(AtomicOrdering::Relaxed)
+                        && is_exclusive_fullscreen();
+                    if !suppress {
+                        if let Some(cb) = ACTION_CB.get() {
+                            cb(ShellAction::Toggle);
+                        }
                     }
                 } else if msg.message == WM_REBIND_HOTKEY {
                     let hk = CURRENT_HOTKEY
@@ -1177,6 +1689,31 @@ unsafe extern "system" fn tray_wnd_proc(
                 cb(ShellAction::Toggle);
             }
             LRESULT(0)
+        }
+        WM_COPYDATA => {
+            let cds_ptr = lparam.0 as *const COPYDATASTRUCT;
+            if !cds_ptr.is_null() {
+                let cds = &*cds_ptr;
+                if cds.dwData == COPYDATA_LAUNCH_MAGIC
+                    && !cds.lpData.is_null()
+                    && cds.cbData > 0
+                    && cds.cbData <= 4096
+                {
+                    let slice = std::slice::from_raw_parts(
+                        cds.lpData as *const u8,
+                        cds.cbData as usize,
+                    );
+                    if let Ok(target_id) = std::str::from_utf8(slice) {
+                        let cleaned = target_id.trim().to_string();
+                        if !cleaned.is_empty() {
+                            if let Some(cb) = ACTION_CB.get() {
+                                cb(ShellAction::LaunchGame(cleaned));
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(1)
         }
         WM_TRAY_ICON => {
             let ev = (lparam.0 & 0xFFFF) as u32;
@@ -1367,6 +1904,11 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 high_priority: false,
                 save_dir: None,
                 auto_close_launcher: None,
+                pre_launch_cmd: None,
+                post_exit_cmd: None,
+                auto_high_perf_power: false,
+                audio_output_device_id: None,
+                audio_output_device_name: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -1451,6 +1993,11 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 high_priority: false,
                 save_dir: None,
                 auto_close_launcher: None,
+                pre_launch_cmd: None,
+                post_exit_cmd: None,
+                auto_high_perf_power: false,
+                audio_output_device_id: None,
+                audio_output_device_name: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -1517,6 +2064,11 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         high_priority: false,
         save_dir: None,
         auto_close_launcher: None,
+        pre_launch_cmd: None,
+        post_exit_cmd: None,
+        auto_high_perf_power: false,
+        audio_output_device_id: None,
+        audio_output_device_name: None,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,

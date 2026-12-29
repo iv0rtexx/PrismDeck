@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
+mod gamepad;
 mod icons;
 mod liquid_glass;
 mod scanner;
+mod steamgriddb;
 mod storage;
+mod wgc_capture;
 mod win_utils;
 
 use eframe::egui_glow;
@@ -23,20 +27,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use storage::{
     format_last_played, format_playtime, format_session_timer, guess_companion_launcher,
-    load_config, now_unix, remove_cached_icon, save_config, AppConfig, BottomAnchor, DockEdge,
-    EntryCategory, GameEntry, GlassTheme, HotkeyConfig,
+    load_config, now_unix, remove_cached_icon, save_config, AppConfig, BottomAnchor,
+    CaptureBackend, DockEdge, EntryCategory, GameEntry, GlassTheme, HotkeyConfig,
 };
 use win_utils::{
-    acquire_single_instance_or_wake, apply_stream_visibility, apply_tool_window_style,
-    browse_folder, browse_game_file, browse_icon_file, clamp_bottom_anchor, cursor_pos,
-    find_window_under_rect, focus_window, force_kill_by_exe_name, foreground_exe_name,
-    hide_window_for_capture, is_autostart_enabled, is_exe_muted, launch_entry,
-    load_brand_icon_rgba, monitor_bounds_for_point, open_data_folder, open_folder_path,
-    open_install_folder, open_releases_page, primary_work_area, raise_topmost,
-    rebind_global_hotkey, resolve_dropped_path, set_autostart_enabled,
-    set_window_bounds_physical, set_window_pos_physical, show_window_after_capture,
-    snapshot_running_exes, start_shell_thread, system_dpi_scale, toggle_mute_by_exe_name,
-    window_rect_physical, work_area_for_point, JobTracker, ScreenPoint, ShellAction,
+    acquire_single_instance_or_wake, activate_game_audio_device, activate_high_perf_power_plan,
+    apply_stream_visibility, apply_tool_window_style, browse_folder, browse_game_file,
+    browse_icon_file, browse_open_backup_zip, browse_save_backup_zip, clamp_bottom_anchor,
+    cursor_pos, find_window_under_rect, focus_window, force_kill_by_exe_name, foreground_exe_name,
+    hide_window_for_capture, is_autostart_enabled, is_exe_muted, is_exclusive_fullscreen,
+    is_uri_protocol_registered, launch_entry, list_audio_output_devices, load_brand_icon_rgba,
+    monitor_bounds_for_point, open_data_folder, open_folder_path, open_install_folder,
+    open_releases_page, parse_cli_launch_arg, primary_work_area, raise_topmost,
+    rebind_global_hotkey, register_uri_protocol, release_game_audio_device,
+    release_high_perf_power_plan, resolve_dropped_path, restore_audio_device_if_active,
+    restore_power_plan_if_active, run_hook_command_async, set_autostart_enabled,
+    set_suppress_hotkey_in_fullscreen, set_window_bounds_physical, set_window_pos_physical,
+    show_window_after_capture, snapshot_running_exes, start_shell_thread, system_dpi_scale,
+    toggle_mute_by_exe_name, unregister_uri_protocol, window_rect_physical, work_area_for_point,
+    AudioOutputDevice, JobTracker, ScreenPoint, ShellAction,
 };
 
 const VP_HORIZ_W: f32 = 1160.0;
@@ -80,6 +89,8 @@ struct SharedState {
     hotkey_ready: bool,
     is_open: bool,
     show_in_streams: bool,
+    fullscreen_guard: bool,
+    capture_backend: CaptureBackend,
     is_dragging: bool,
     viewport_logical: [f32; 2],
     interactive_rect_local: Option<[f32; 4]>,
@@ -89,6 +100,7 @@ struct SharedState {
     session_started_unix: HashMap<String, u64>,
     playtime_deltas: HashMap<String, u64>,
     ended_entry_ids: Vec<String>,
+    gamepad_events: VecDeque<gamepad::GamepadEvent>,
     launched_game_focused: bool,
 }
 
@@ -96,6 +108,10 @@ struct TrackedSession {
     entry_id: String,
     job: Option<JobTracker>,
     tracked_exe: Option<String>,
+    post_exit_cmd: Option<String>,
+    working_dir: Option<String>,
+    high_perf_power: bool,
+    custom_audio_device: bool,
     seen_process_alive: bool,
     started_at: Instant,
     started_unix: u64,
@@ -135,6 +151,9 @@ enum MenuMode {
     EditTag,
     EditSaveDir,
     EditSweeper,
+    EditPreLaunch,
+    EditPostExit,
+    EditAudioDevice,
     ConfirmReset,
 }
 
@@ -189,6 +208,7 @@ struct PrismDeckApp {
     positioned_hwnd: bool,
     hotkey_warning: bool,
     autostart_cached: bool,
+    uri_protocol_cached: bool,
     last_autosave: Instant,
 
     // Smooth springs
@@ -213,6 +233,11 @@ struct PrismDeckApp {
     dock_menu_pos: Option<Pos2>,
     dock_menu_just_opened: bool,
     dock_menu_glass_mode: bool,
+    dock_menu_collections_mode: bool,
+    dock_menu_sgdb_mode: bool,
+    new_collection_buf: String,
+    sgdb_key_buf: String,
+    sgdb_fetch_result: Arc<Mutex<Option<(String, Result<icons::ExtractedIcon, String>)>>>,
     dock_menu_anim: f32,
     dock_menu_closing: bool,
     dragging_anchor: bool,
@@ -224,10 +249,19 @@ struct PrismDeckApp {
     last_frame_time: Instant,
     pending_quit: bool,
     pending_browse: bool,
+    pending_export_backup: bool,
+    pending_import_backup: bool,
+    audio_devices_cache: Vec<AudioOutputDevice>,
+    gamepad_selected_idx: Option<usize>,
+    pending_cli_launch: Option<String>,
 }
 
 impl PrismDeckApp {
-    fn new(cc: &eframe::CreationContext<'_>, mut config: AppConfig) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        mut config: AppConfig,
+        initial_cli_launch: Option<String>,
+    ) -> Self {
         let hwnd_val = cc
             .window_handle()
             .ok()
@@ -300,9 +334,14 @@ impl PrismDeckApp {
         let cursor_inside_local = Arc::new(AtomicBool::new(true));
         let cursor_local = Arc::new(Mutex::new(None));
         let sessions: Arc<Mutex<Vec<TrackedSession>>> = Arc::new(Mutex::new(Vec::new()));
+        set_suppress_hotkey_in_fullscreen(
+            config.fullscreen_guard && config.suppress_hotkey_in_fullscreen,
+        );
         let shared = Arc::new(Mutex::new(SharedState {
             is_open: true,
             show_in_streams: config.show_in_streams,
+            fullscreen_guard: config.fullscreen_guard,
+            capture_backend: config.capture_backend,
             viewport_logical: [vp_w, vp_h],
             ..Default::default()
         }));
@@ -336,6 +375,7 @@ impl PrismDeckApp {
                         ShellAction::Toggle
                             | ShellAction::AddGame
                             | ShellAction::Center
+                            | ShellAction::LaunchGame(_)
                             | ShellAction::Quit
                     );
                     if let Ok(mut s) = shared_sh.lock() {
@@ -380,20 +420,24 @@ impl PrismDeckApp {
                     let mut last_under_sig: Option<(isize, u64)> = None;
                     let mut last_pw_tick: u32 = 0;
                     let mut ticks: u32 = 0;
+                    let mut gamepad_poller = gamepad::GamepadPoller::default();
+                    let mut wgc_session: Option<wgc_capture::WgcCaptureSession> = None;
 
                     loop {
-                        let (is_open, show_in_streams, is_dragging, vp_log, rect_opt, pill_opt, active_exes) =
+                        let (is_open, show_in_streams, fullscreen_guard, capture_backend, is_dragging, vp_log, rect_opt, pill_opt, active_exes) =
                             match shared_bg.lock() {
                                 Ok(s) => (
                                     s.is_open,
                                     s.show_in_streams,
+                                    s.fullscreen_guard,
+                                    s.capture_backend,
                                     s.is_dragging,
                                     s.viewport_logical,
                                     s.interactive_rect_local,
                                     s.pill_rect_local,
                                     s.active_game_exes.clone(),
                                 ),
-                                Err(_) => (false, true, false, [VP_HORIZ_W, VP_HORIZ_H], None, None, Vec::new()),
+                                Err(_) => (false, true, false, CaptureBackend::BitBlt, false, [VP_HORIZ_W, VP_HORIZ_H], None, None, Vec::new()),
                             };
 
                         let mut wake = false;
@@ -415,12 +459,69 @@ impl PrismDeckApp {
                         }
 
                         if is_open {
+                            let gp_events = gamepad_poller.poll();
+                            if !gp_events.is_empty() {
+                                if let Ok(mut s) = shared_bg.lock() {
+                                    for ev in gp_events {
+                                        s.gamepad_events.push_back(ev);
+                                    }
+                                }
+                                wake = true;
+                            }
+
                             let hwnd = hwnd_bg.load(Ordering::Relaxed);
                             if let Some(win_rc) = window_rect_physical(hwnd) {
                                 let win_w_phys = (win_rc.2 - win_rc.0).max(1);
                                 let win_h_phys = (win_rc.3 - win_rc.1).max(1);
 
-                                if !show_in_streams {
+                                let pause_blur = fullscreen_guard && is_exclusive_fullscreen();
+
+                                if pause_blur {
+                                    // Fullscreen Guard / Anti-Stutter active: stop WGC & skip live blur capture.
+                                    wgc_session = None;
+                                } else if capture_backend == CaptureBackend::Wgc && !show_in_streams {
+                                    // WGC (Windows Graphics Capture) live blur backend (~4 fps).
+                                    if ticks % 6 == 0 {
+                                        let sx = win_w_phys as f32 / vp_log[0].max(1.0);
+                                        let sy = win_h_phys as f32 / vp_log[1].max(1.0);
+                                        let pad_px = (32.0 * sx).round() as i32;
+                                        let pill_rc = match pill_opt {
+                                            Some(pr) => (
+                                                (win_rc.0 + (pr[0] * sx).floor() as i32 - pad_px).max(win_rc.0),
+                                                (win_rc.1 + (pr[1] * sy).floor() as i32 - pad_px).max(win_rc.1),
+                                                (win_rc.0 + (pr[2] * sx).ceil() as i32 + pad_px).min(win_rc.2),
+                                                (win_rc.1 + (pr[3] * sy).ceil() as i32 + pad_px).min(win_rc.3),
+                                            ),
+                                            None => win_rc,
+                                        };
+                                        let cx = (pill_rc.0 + pill_rc.2) / 2;
+                                        let cy = (pill_rc.1 + pill_rc.3) / 2;
+                                        if wgc_session
+                                            .as_ref()
+                                            .map(|s| !s.matches_point(cx, cy))
+                                            .unwrap_or(true)
+                                        {
+                                            wgc_session = wgc_capture::WgcCaptureSession::start_for_point(cx, cy);
+                                        }
+                                        let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
+                                        let frame_opt = wgc_session
+                                            .as_mut()
+                                            .and_then(|s| s.try_capture_region(pill_rc, v))
+                                            .or_else(|| {
+                                                // Graceful BitBlt fallback if WGC frame not ready or unsupported
+                                                let pw = (pill_rc.2 - pill_rc.0).max(1);
+                                                let ph = (pill_rc.3 - pill_rc.1).max(1);
+                                                capture_screen_rect_rgba(pill_rc.0, pill_rc.1, pw, ph, v)
+                                            });
+                                        if let Some(frame) = frame_opt {
+                                            if let Ok(mut slot) = backdrop_bg.lock() {
+                                                *slot = Some(frame);
+                                            }
+                                            wake = true;
+                                        }
+                                    }
+                                } else if !show_in_streams {
+                                    wgc_session = None;
                                     // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
                                     // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
                                     if ticks % 6 == 0 {
@@ -449,6 +550,7 @@ impl PrismDeckApp {
                                         }
                                     }
                                 } else if !is_dragging {
+                                    wgc_session = None;
                                     // Stream-visible (WDA_NONE): capture underlying tab on switch/move
                                     // OR lazy 2.5s refresh so DWM isn't hammered with 1080p readbacks!
                                     if ticks % 5 == 0 {
@@ -521,6 +623,9 @@ impl PrismDeckApp {
                                 }
                             }
                         } else {
+                            // SW_HIDE / closed: immediately stop & release WGC session and reset gamepad!
+                            wgc_session = None;
+                            gamepad_poller.reset();
                             last_under_sig = None;
                             if last_inside {
                                 last_inside = false;
@@ -550,6 +655,7 @@ impl PrismDeckApp {
             (PILL_COLLAPSED_LEN, PILL_COLLAPSED_THICK)
         };
 
+        let initial_active_tag = config.active_collection.clone();
         Self {
             config,
             textures,
@@ -566,7 +672,7 @@ impl PrismDeckApp {
             session_unix_cache: HashMap::new(),
             muted_entry_ids: HashSet::new(),
             pending_sweeps: Vec::new(),
-            active_tag: None,
+            active_tag: initial_active_tag,
             confirm_kill_id: None,
             search_query: String::new(),
             scroll_offset: 0.0,
@@ -590,6 +696,7 @@ impl PrismDeckApp {
             positioned_hwnd: hwnd_val != 0,
             hotkey_warning: false,
             autostart_cached: is_autostart_enabled(),
+            uri_protocol_cached: is_uri_protocol_registered(),
             last_autosave: now,
             width: init_w,
             width_vel: 0.0,
@@ -610,6 +717,11 @@ impl PrismDeckApp {
             dock_menu_pos: None,
             dock_menu_just_opened: false,
             dock_menu_glass_mode: false,
+            dock_menu_collections_mode: false,
+            dock_menu_sgdb_mode: false,
+            new_collection_buf: String::new(),
+            sgdb_key_buf: String::new(),
+            sgdb_fetch_result: Arc::new(Mutex::new(None)),
             dock_menu_anim: 0.0,
             dock_menu_closing: false,
             dragging_anchor: false,
@@ -621,6 +733,11 @@ impl PrismDeckApp {
             last_frame_time: now,
             pending_quit: false,
             pending_browse: false,
+            pending_export_backup: false,
+            pending_import_backup: false,
+            audio_devices_cache: Vec::new(),
+            gamepad_selected_idx: None,
+            pending_cli_launch: initial_cli_launch,
         }
     }
 
@@ -800,6 +917,74 @@ impl PrismDeckApp {
         }
     }
 
+    fn export_backup_flow(&mut self, ctx: &Context) {
+        self.entry_menu = None;
+        self.dock_menu_pos = None;
+        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+        if let Some(dest) = browse_save_backup_zip(hwnd) {
+            match backup::export_backup_zip(&dest, &self.config) {
+                Ok(icon_count) => {
+                    self.toast = Some((
+                        format!("Exported backup ({} icons)", icon_count),
+                        Instant::now(),
+                    ));
+                }
+                Err(e) => {
+                    self.toast = Some((format!("Export failed: {e}"), Instant::now()));
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn import_backup_flow(&mut self, ctx: &Context) {
+        self.entry_menu = None;
+        self.dock_menu_pos = None;
+        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+        if let Some(src) = browse_open_backup_zip(hwnd) {
+            match backup::import_backup_zip(&src) {
+                Ok((mut imported_cfg, icon_count)) => {
+                    let mut new_textures = HashMap::new();
+                    for entry in &mut imported_cfg.entries {
+                        let extracted = icons::load_or_extract_icon(entry);
+                        entry.accent_rgb = extracted.accent;
+                        let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
+                        new_textures.insert(entry.id.clone(), tex);
+                    }
+                    let count = imported_cfg.entries.len();
+                    let new_hk = imported_cfg.hotkey;
+                    let new_stream = imported_cfg.show_in_streams;
+                    let new_fs_guard = imported_cfg.fullscreen_guard;
+                    let new_fs_suppress = imported_cfg.suppress_hotkey_in_fullscreen;
+                    let new_backend = imported_cfg.capture_backend;
+                    self.config = imported_cfg;
+                    self.textures = new_textures;
+                    self.active_tag = self.config.active_collection.clone();
+                    self.search_query.clear();
+                    self.scroll_offset = 0.0;
+                    self.scroll_target = 0.0;
+                    apply_stream_visibility(hwnd, new_stream);
+                    rebind_global_hotkey(new_hk);
+                    set_suppress_hotkey_in_fullscreen(new_fs_guard && new_fs_suppress);
+                    if let Ok(mut s) = self.shared.lock() {
+                        s.show_in_streams = new_stream;
+                        s.fullscreen_guard = new_fs_guard;
+                        s.capture_backend = new_backend;
+                    }
+                    let _ = save_config(&self.config);
+                    self.toast = Some((
+                        format!("Restored {} items & {} icons", count, icon_count),
+                        Instant::now(),
+                    ));
+                }
+                Err(e) => {
+                    self.toast = Some((format!("Import failed: {e}"), Instant::now()));
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     fn run_library_scan(&mut self, ctx: &Context) {
         if self.scanning_pc.swap(true, Ordering::SeqCst) {
             return;
@@ -825,6 +1010,28 @@ impl PrismDeckApp {
     }
 
     fn drain_scan_results(&mut self, ctx: &Context) {
+        if let Some((eid, res)) = self.sgdb_fetch_result.lock().ok().and_then(|mut r| r.take()) {
+            match res {
+                Ok(extracted) => {
+                    if let Some(entry) = self.config.entries.iter_mut().find(|e| e.id == eid) {
+                        entry.accent_rgb = extracted.accent;
+                        let title = entry.title.clone();
+                        let tex = icons::rgba_to_texture(ctx, &eid, &extracted.rgba);
+                        self.textures.insert(eid, tex);
+                        let _ = save_config(&self.config);
+                        self.toast = Some((
+                            format!("Fetched SteamGridDB icon for {title}"),
+                            Instant::now(),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    self.toast = Some((format!("SteamGridDB: {e}"), Instant::now()));
+                }
+            }
+            ctx.request_repaint();
+        }
+
         let pending = self.scan_results.lock().ok().and_then(|mut r| r.take());
         let Some(found) = pending else {
             return;
@@ -868,6 +1075,12 @@ impl PrismDeckApp {
 
     fn unique_tags(&self) -> Vec<String> {
         let mut out = Vec::new();
+        for c in &self.config.collections {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
         for e in &self.config.entries {
             if e.category == EntryCategory::Game {
                 if let Some(ref t) = e.tag {
@@ -879,6 +1092,41 @@ impl PrismDeckApp {
             }
         }
         out
+    }
+
+    fn set_active_collection(&mut self, tag: Option<String>) {
+        self.active_tag = tag.clone();
+        self.config.active_collection = tag;
+        self.scroll_offset = 0.0;
+        self.scroll_target = 0.0;
+        if self.gamepad_selected_idx.is_some() {
+            let count = self.visible_games().len();
+            self.gamepad_selected_idx = if count > 0 { Some(0) } else { None };
+        }
+        let _ = save_config(&self.config);
+    }
+
+    fn cycle_collection(&mut self, delta: isize) {
+        let tags = self.unique_tags();
+        if tags.is_empty() {
+            return;
+        }
+        let total = tags.len() + 1; // 0 = All, 1..=len = tags
+        let cur_idx = match self.active_tag.as_deref() {
+            None => 0usize,
+            Some(a) => tags
+                .iter()
+                .position(|t| t.eq_ignore_ascii_case(a))
+                .map(|i| i + 1)
+                .unwrap_or(0),
+        };
+        let next_idx = ((cur_idx as isize + delta).rem_euclid(total as isize)) as usize;
+        let next_tag = if next_idx == 0 {
+            None
+        } else {
+            Some(tags[next_idx - 1].clone())
+        };
+        self.set_active_collection(next_tag);
     }
 
     fn start_roulette(&mut self) {
@@ -1004,6 +1252,9 @@ impl PrismDeckApp {
                         self.autostart_cached = next;
                     }
                 }
+                ShellAction::LaunchGame(target_id) => {
+                    self.launch_by_id_or_title(&target_id, ctx);
+                }
                 ShellAction::Quit => {
                     self.pending_quit = true;
                 }
@@ -1119,6 +1370,39 @@ impl PrismDeckApp {
         }
     }
 
+    fn launch_by_id_or_title(&mut self, query: &str, ctx: &Context) {
+        let q = query.trim();
+        if q.is_empty() {
+            return;
+        }
+        let found_id = self
+            .config
+            .entries
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(q))
+            .or_else(|| {
+                self.config
+                    .entries
+                    .iter()
+                    .find(|e| e.title.eq_ignore_ascii_case(q))
+            })
+            .map(|e| e.id.clone());
+
+        if let Some(id) = found_id {
+            if !self.is_open {
+                self.set_open(true, ctx);
+            }
+            let origin = self.current_pill_rect().center();
+            self.launch_game(&id, origin);
+        } else {
+            if !self.is_open {
+                self.set_open(true, ctx);
+            }
+            self.toast = Some((format!("Game not found: {q}"), Instant::now()));
+        }
+        ctx.request_repaint();
+    }
+
     fn launch_game(&mut self, entry_id: &str, click_origin: Pos2) {
         let Some(entry_idx) = self.config.entries.iter().position(|e| e.id == entry_id) else {
             return;
@@ -1139,6 +1423,26 @@ impl PrismDeckApp {
         });
         self.roulette = None;
         self.pending_sweeps.retain(|(id, _, _)| id != entry_id);
+
+        if let Some(ref pre_cmd) = entry.pre_launch_cmd {
+            if !pre_cmd.trim().is_empty() {
+                run_hook_command_async(pre_cmd.clone(), entry.working_dir.clone());
+            }
+        }
+        let power_activated = if entry.auto_high_perf_power {
+            activate_high_perf_power_plan(&entry.id)
+        } else {
+            false
+        };
+        let audio_switched = if let Some(ref dev_id) = entry.audio_output_device_id {
+            if !dev_id.trim().is_empty() {
+                activate_game_audio_device(&entry.id, dev_id)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
 
         match launch_entry(&entry) {
             Ok(result) => {
@@ -1170,6 +1474,10 @@ impl PrismDeckApp {
                             entry_id: entry.id.clone(),
                             job: result.job,
                             tracked_exe: result.tracked_exe,
+                            post_exit_cmd: entry.post_exit_cmd.clone(),
+                            working_dir: entry.working_dir.clone(),
+                            high_perf_power: power_activated,
+                            custom_audio_device: audio_switched,
                             seen_process_alive: seen_alive,
                             started_at: now,
                             started_unix: start_unix,
@@ -1179,6 +1487,13 @@ impl PrismDeckApp {
                     }
                     self.running_ids_cache.insert(entry.id.clone());
                     self.session_unix_cache.insert(entry.id.clone(), start_unix);
+                } else {
+                    if power_activated {
+                        release_high_perf_power_plan(&entry.id);
+                    }
+                    if audio_switched {
+                        release_game_audio_device(&entry.id);
+                    }
                 }
 
                 self.launching = Some(LaunchingInfo {
@@ -1190,6 +1505,12 @@ impl PrismDeckApp {
                 self.dock_menu_pos = None;
             }
             Err(_) => {
+                if power_activated {
+                    release_high_perf_power_plan(&entry.id);
+                }
+                if audio_switched {
+                    release_game_audio_device(&entry.id);
+                }
                 self.launching = Some(LaunchingInfo {
                     title: format!("Failed: {}", entry.title),
                     accent: Color32::from_rgb(248, 113, 113),
@@ -1221,6 +1542,8 @@ impl PrismDeckApp {
             self.dock_menu_pos = None;
             self.dock_menu_closing = false;
             self.dock_menu_glass_mode = false;
+            self.dock_menu_collections_mode = false;
+            self.dock_menu_sgdb_mode = false;
             self.recording_hotkey = false;
             self.launching = None;
             self.roulette = None;
@@ -1228,7 +1551,77 @@ impl PrismDeckApp {
             self.aura_target_str = 0.0;
             self.search_query.clear();
             self.dragging_anchor = false;
+            self.gamepad_selected_idx = None;
         }
+    }
+
+    fn drain_gamepad_events(&mut self, ctx: &Context) {
+        let events: Vec<gamepad::GamepadEvent> = match self.shared.lock() {
+            Ok(mut s) => s.gamepad_events.drain(..).collect(),
+            Err(_) => return,
+        };
+        if events.is_empty() || !self.is_open {
+            return;
+        }
+
+        let games = self.visible_games();
+        for ev in events {
+            match ev {
+                gamepad::GamepadEvent::Back => {
+                    if self.scan_picker.is_some() {
+                        self.scan_picker = None;
+                    } else if self.entry_menu.is_some() {
+                        self.entry_menu = None;
+                        self.entry_menu_closing = false;
+                    } else if self.dock_menu_pos.is_some() {
+                        self.dock_menu_pos = None;
+                        self.dock_menu_closing = false;
+                    } else if !self.search_query.is_empty() {
+                        self.search_query.clear();
+                    } else {
+                        self.set_open(false, ctx);
+                    }
+                }
+                gamepad::GamepadEvent::PrevTab => {
+                    self.cycle_collection(-1);
+                }
+                gamepad::GamepadEvent::NextTab => {
+                    self.cycle_collection(1);
+                }
+                gamepad::GamepadEvent::PrevGame => {
+                    if !games.is_empty() {
+                        let cur = self.gamepad_selected_idx.unwrap_or(0);
+                        let next = if cur == 0 { games.len() - 1 } else { cur - 1 };
+                        self.gamepad_selected_idx = Some(next);
+                        self.scroll_target = ((next as f32 * ICON_STEP) - ICON_STEP * 2.0).max(0.0);
+                    }
+                }
+                gamepad::GamepadEvent::NextGame => {
+                    if !games.is_empty() {
+                        let next = match self.gamepad_selected_idx {
+                            None => 0,
+                            Some(cur) => (cur + 1) % games.len(),
+                        };
+                        self.gamepad_selected_idx = Some(next);
+                        self.scroll_target = ((next as f32 * ICON_STEP) - ICON_STEP * 2.0).max(0.0);
+                    }
+                }
+                gamepad::GamepadEvent::Launch => {
+                    if self.entry_menu.is_none()
+                        && self.dock_menu_pos.is_none()
+                        && self.scan_picker.is_none()
+                        && self.launching.is_none()
+                    {
+                        let idx = self.gamepad_selected_idx.unwrap_or(0);
+                        if let Some(target) = games.get(idx) {
+                            let origin = self.current_pill_rect().center();
+                            self.launch_game(&target.id, origin);
+                        }
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn update_toggle_and_roulette(&mut self, ctx: &Context) -> bool {
@@ -1680,6 +2073,8 @@ impl PrismDeckApp {
                     self.dock_menu_pos = local_ptr.or(Some(pill.center()));
                     self.dock_menu_just_opened = true;
                     self.dock_menu_glass_mode = false;
+                    self.dock_menu_collections_mode = false;
+                    self.dock_menu_sgdb_mode = false;
                     self.dock_menu_closing = false;
                     self.dock_menu_anim = 0.0;
                 }
@@ -1925,7 +2320,8 @@ impl PrismDeckApp {
                     (cursor + ICON_STEP * 0.5, fixed_axis)
                 };
                 let is_crowned = crown_id.as_deref() == Some(entry.id.as_str());
-                let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str());
+                let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str())
+                    || self.gamepad_selected_idx == Some(slot_index);
                 let (m, c, r, hov) = self.draw_icon_slot(
                     ui,
                     entry,
@@ -2624,6 +3020,145 @@ impl PrismDeckApp {
                                     return;
                                 }
 
+                                if self.dock_menu_collections_mode {
+                                    if menu_row(ui, "< Back", "", style.muted) {
+                                        self.dock_menu_collections_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new("Collections / Tabs")
+                                            .strong()
+                                            .size(12.5)
+                                            .color(style.text),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Switch with Tab or Ctrl+1..9")
+                                            .size(9.8)
+                                            .color(style.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.new_collection_buf)
+                                                .hint_text("New collection...")
+                                                .desired_width(164.0),
+                                        );
+                                        if side_chip(ui, "Add", false, 48.0)
+                                            || (ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                                && !self.new_collection_buf.trim().is_empty())
+                                        {
+                                            let name = self.new_collection_buf.trim().to_string();
+                                            if !name.is_empty()
+                                                && !self
+                                                    .config
+                                                    .collections
+                                                    .iter()
+                                                    .any(|c| c.eq_ignore_ascii_case(&name))
+                                            {
+                                                self.config.collections.push(name);
+                                                let _ = save_config(&self.config);
+                                            }
+                                            self.new_collection_buf.clear();
+                                            menu_btn_clicked = true;
+                                            ctx.request_repaint();
+                                        }
+                                    });
+                                    glass_divider(ui);
+                                    let mut remove_col: Option<String> = None;
+                                    for col in &self.config.collections {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(col)
+                                                    .size(11.5)
+                                                    .color(style.text),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button(
+                                                            egui::RichText::new("x")
+                                                                .color(Color32::from_rgb(248, 113, 113)),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        remove_col = Some(col.clone());
+                                                        menu_btn_clicked = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                    if let Some(rm) = remove_col {
+                                        self.config
+                                            .collections
+                                            .retain(|c| !c.eq_ignore_ascii_case(&rm));
+                                        if self
+                                            .active_tag
+                                            .as_deref()
+                                            .map(|a| a.eq_ignore_ascii_case(&rm))
+                                            .unwrap_or(false)
+                                        {
+                                            self.set_active_collection(None);
+                                        } else {
+                                            let _ = save_config(&self.config);
+                                        }
+                                        ctx.request_repaint();
+                                    }
+                                    return;
+                                }
+
+                                if self.dock_menu_sgdb_mode {
+                                    if menu_row(ui, "< Back", "", style.muted) {
+                                        self.dock_menu_sgdb_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new("SteamGridDB API Key")
+                                            .strong()
+                                            .size(12.5)
+                                            .color(style.text),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("100% offline unless you enter a key & click Fetch Icon")
+                                            .size(9.5)
+                                            .color(style.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.sgdb_key_buf)
+                                            .password(true)
+                                            .hint_text("Paste SteamGridDB API key...")
+                                            .desired_width(220.0),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if side_chip(ui, "Save Key", false, 108.0) {
+                                            let k = self.sgdb_key_buf.trim().to_string();
+                                            self.config.steamgriddb_api_key = if k.is_empty() { None } else { Some(k) };
+                                            let _ = save_config(&self.config);
+                                            self.dock_menu_sgdb_mode = false;
+                                            self.toast = Some(("SteamGridDB key saved".to_string(), Instant::now()));
+                                            menu_btn_clicked = true;
+                                            ctx.request_repaint();
+                                        }
+                                        if side_chip(ui, "Clear (Offline)", false, 108.0) {
+                                            self.config.steamgriddb_api_key = None;
+                                            self.sgdb_key_buf.clear();
+                                            let _ = save_config(&self.config);
+                                            self.dock_menu_sgdb_mode = false;
+                                            self.toast = Some(("SteamGridDB disabled (offline)".to_string(), Instant::now()));
+                                            menu_btn_clicked = true;
+                                            ctx.request_repaint();
+                                        }
+                                    });
+                                    return;
+                                }
+
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new("PrismDeck")
@@ -2725,6 +3260,34 @@ impl PrismDeckApp {
                                     menu_btn_clicked = true;
                                     ctx.request_repaint();
                                 }
+                                if menu_row(ui, "Manage Collections...", ">", style.text) {
+                                    self.dock_menu_collections_mode = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    ctx.request_repaint();
+                                }
+                                let sgdb_hint = if self
+                                    .config
+                                    .steamgriddb_api_key
+                                    .as_deref()
+                                    .map(|k| !k.trim().is_empty())
+                                    .unwrap_or(false)
+                                {
+                                    "Key Set"
+                                } else {
+                                    "Offline"
+                                };
+                                if menu_row(ui, "SteamGridDB API Key...", sgdb_hint, style.text) {
+                                    self.sgdb_key_buf = self
+                                        .config
+                                        .steamgriddb_api_key
+                                        .clone()
+                                        .unwrap_or_default();
+                                    self.dock_menu_sgdb_mode = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    ctx.request_repaint();
+                                }
 
                                 glass_divider(ui);
                                 ui.horizontal(|ui| {
@@ -2757,6 +3320,37 @@ impl PrismDeckApp {
                                     }
                                     menu_btn_clicked = true;
                                 }
+                                let mut uri_val = self.uri_protocol_cached;
+                                if ui
+                                    .checkbox(
+                                        &mut uri_val,
+                                        egui::RichText::new("Register prismdeck:// URI").color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    let res = if uri_val {
+                                        register_uri_protocol()
+                                    } else {
+                                        unregister_uri_protocol()
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            self.uri_protocol_cached = uri_val;
+                                            self.toast = Some((
+                                                if uri_val {
+                                                    "Registered prismdeck:// protocol".to_string()
+                                                } else {
+                                                    "Unregistered prismdeck:// protocol".to_string()
+                                                },
+                                                Instant::now(),
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            self.toast = Some((format!("URI reg failed: {e}"), Instant::now()));
+                                        }
+                                    }
+                                    menu_btn_clicked = true;
+                                }
                                 let mut stream_val = self.config.show_in_streams;
                                 if ui.checkbox(&mut stream_val, egui::RichText::new("Appear in Live Streams").color(style.text)).changed() {
                                     self.config.show_in_streams = stream_val;
@@ -2769,7 +3363,9 @@ impl PrismDeckApp {
                                     menu_btn_clicked = true;
                                 }
                                 let blur_hint = if self.config.show_in_streams {
-                                    "Live tab blur: PrintWindow (off = 4fps BitBlt)"
+                                    "Live tab blur: PrintWindow (off = live capture)"
+                                } else if self.config.capture_backend == CaptureBackend::Wgc {
+                                    "Live tab blur: WGC (GPU capture, hidden from streams)"
                                 } else {
                                     "Live tab blur: 4fps BitBlt (hidden from streams)"
                                 };
@@ -2778,6 +3374,72 @@ impl PrismDeckApp {
                                         .size(9.5)
                                         .color(style.muted),
                                 );
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let w = 115.0;
+                                    if side_chip(
+                                        ui,
+                                        "BitBlt (Default)",
+                                        self.config.capture_backend == CaptureBackend::BitBlt,
+                                        w,
+                                    ) {
+                                        self.config.capture_backend = CaptureBackend::BitBlt;
+                                        if let Ok(mut s) = self.shared.lock() {
+                                            s.capture_backend = CaptureBackend::BitBlt;
+                                        }
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                    }
+                                    if side_chip(
+                                        ui,
+                                        "WGC (GPU)",
+                                        self.config.capture_backend == CaptureBackend::Wgc,
+                                        w,
+                                    ) {
+                                        self.config.capture_backend = CaptureBackend::Wgc;
+                                        if let Ok(mut s) = self.shared.lock() {
+                                            s.capture_backend = CaptureBackend::Wgc;
+                                        }
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                    }
+                                });
+
+                                let mut fs_guard = self.config.fullscreen_guard;
+                                if ui
+                                    .checkbox(
+                                        &mut fs_guard,
+                                        egui::RichText::new("Fullscreen Guard (DND)").color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.fullscreen_guard = fs_guard;
+                                    set_suppress_hotkey_in_fullscreen(
+                                        fs_guard && self.config.suppress_hotkey_in_fullscreen,
+                                    );
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.fullscreen_guard = fs_guard;
+                                    }
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                if self.config.fullscreen_guard {
+                                    let mut sup_hk = self.config.suppress_hotkey_in_fullscreen;
+                                    if ui
+                                        .checkbox(
+                                            &mut sup_hk,
+                                            egui::RichText::new("  Suppress Hotkey in Fullscreen")
+                                                .size(10.8)
+                                                .color(style.muted),
+                                        )
+                                        .changed()
+                                    {
+                                        self.config.suppress_hotkey_in_fullscreen = sup_hk;
+                                        set_suppress_hotkey_in_fullscreen(sup_hk);
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                    }
+                                }
 
                                 // Customizable Global Hotkey Recorder
                                 if self.recording_hotkey {
@@ -2848,6 +3510,23 @@ impl PrismDeckApp {
 
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
+                                    let w = 115.0;
+                                    if side_chip(ui, "Export Backup", false, w) {
+                                        self.pending_export_backup = true;
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Import Backup", false, w) {
+                                        self.pending_import_backup = true;
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                });
+
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
                                     let w = 75.0;
                                     if side_chip(ui, "Data", false, w) {
                                         open_data_folder();
@@ -2891,6 +3570,10 @@ impl PrismDeckApp {
                 self.recording_hotkey = false;
             } else if self.dock_menu_glass_mode {
                 self.dock_menu_glass_mode = false;
+            } else if self.dock_menu_collections_mode {
+                self.dock_menu_collections_mode = false;
+            } else if self.dock_menu_sgdb_mode {
+                self.dock_menu_sgdb_mode = false;
             } else {
                 keep_open = false;
             }
@@ -2911,6 +3594,8 @@ impl PrismDeckApp {
                 self.dock_menu_pos = None;
                 self.dock_menu_just_opened = false;
                 self.dock_menu_glass_mode = false;
+                self.dock_menu_collections_mode = false;
+                self.dock_menu_sgdb_mode = false;
                 self.dock_menu_closing = false;
                 self.dock_menu_anim = 0.0;
                 self.recording_hotkey = false;
@@ -3126,6 +3811,91 @@ impl PrismDeckApp {
                                     focus_window(hwnd_owner);
                                     ctx.request_repaint();
                                 }
+                                let pre_hint = entry
+                                    .pre_launch_cmd
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(|_| "Set")
+                                    .unwrap_or("Off");
+                                if menu_row(ui, "Pre-Launch Command...", pre_hint, Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditPreLaunch;
+                                    menu.input_buf = entry.pre_launch_cmd.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                let post_hint = entry
+                                    .post_exit_cmd
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(|_| "Set")
+                                    .unwrap_or("Off");
+                                if menu_row(ui, "Post-Exit Command...", post_hint, Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditPostExit;
+                                    menu.input_buf = entry.post_exit_cmd.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut entry.auto_high_perf_power,
+                                        egui::RichText::new("Auto High Perf Power Plan")
+                                            .size(11.3)
+                                            .color(Color32::from_rgb(220, 230, 246)),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                }
+                                let audio_hint = entry
+                                    .audio_output_device_name
+                                    .as_deref()
+                                    .map(|n| truncate_str(n, 14))
+                                    .unwrap_or_else(|| "Default".to_string());
+                                if menu_row(ui, "Audio Output...", &audio_hint, Color32::from_rgb(220, 230, 246)) {
+                                    self.audio_devices_cache = list_audio_output_devices();
+                                    menu.mode = MenuMode::EditAudioDevice;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                if let Some(ref api_key) = self.config.steamgriddb_api_key {
+                                    if !api_key.trim().is_empty()
+                                        && menu_row(
+                                            ui,
+                                            "Fetch Icon from SteamGridDB",
+                                            "Online",
+                                            Color32::from_rgb(125, 211, 252),
+                                        )
+                                    {
+                                        let key_c = api_key.clone();
+                                        let title_c = entry.title.clone();
+                                        let id_c = entry.id.clone();
+                                        let slot = Arc::clone(&self.sgdb_fetch_result);
+                                        let ctx_bg = ctx.clone();
+                                        self.toast = Some((
+                                            format!("Fetching icon for {title_c}..."),
+                                            Instant::now(),
+                                        ));
+                                        std::thread::Builder::new()
+                                            .name("prismdeck-sgdb".to_string())
+                                            .spawn(move || {
+                                                let res = steamgriddb::fetch_game_icon(
+                                                    &key_c, &title_c, &id_c,
+                                                );
+                                                if let Ok(mut g) = slot.lock() {
+                                                    *g = Some((id_c, res));
+                                                }
+                                                ctx_bg.request_repaint();
+                                            })
+                                            .ok();
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                }
                                 ui.horizontal(|ui| {
                                     if side_chip(ui, "Custom Icon...", false, 118.0) {
                                         if let Some(icon_file) = browse_icon_file(hwnd_owner) {
@@ -3269,8 +4039,31 @@ impl PrismDeckApp {
                                 });
                             }
                             MenuMode::EditTag => {
-                                ui.label(egui::RichText::new("Genre Tag (e.g. FPS, RPG, Co-op)").size(11.5).color(Color32::from_gray(190)));
-                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(196.0));
+                                ui.label(egui::RichText::new("Collection / Tag").size(11.5).color(Color32::from_gray(190)));
+                                let quick_cols = self.config.collections.clone();
+                                if !quick_cols.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for col in &quick_cols {
+                                            let active = entry
+                                                .tag
+                                                .as_deref()
+                                                .map(|t| t.eq_ignore_ascii_case(col))
+                                                .unwrap_or(false);
+                                            if side_chip(ui, col, active, 96.0) {
+                                                entry.tag = if active { None } else { Some(col.clone()) };
+                                                dirty = true;
+                                                menu_btn_clicked = true;
+                                                keep_open = false;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(3.0);
+                                }
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut menu.input_buf)
+                                        .hint_text("Or custom tag...")
+                                        .desired_width(196.0),
+                                );
                                 if menu.just_entered_edit {
                                     menu.just_entered_edit = false;
                                     focus_window(self.hwnd_raw.load(Ordering::Relaxed));
@@ -3282,8 +4075,23 @@ impl PrismDeckApp {
                                         entry.tag = if val.is_empty() {
                                             None
                                         } else {
-                                            Some(val.to_string())
+                                            let s = val.to_string();
+                                            if !self
+                                                .config
+                                                .collections
+                                                .iter()
+                                                .any(|c| c.eq_ignore_ascii_case(&s))
+                                            {
+                                                self.config.collections.push(s.clone());
+                                            }
+                                            Some(s)
                                         };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Clear").clicked() {
+                                        entry.tag = None;
                                         dirty = true;
                                         menu_btn_clicked = true;
                                         keep_open = false;
@@ -3366,6 +4174,145 @@ impl PrismDeckApp {
                                         keep_open = false;
                                     }
                                 });
+                            }
+                            MenuMode::EditPreLaunch => {
+                                ui.label(
+                                    egui::RichText::new("Pre-Launch Command / Script")
+                                        .size(11.5)
+                                        .color(Color32::from_gray(205)),
+                                );
+                                ui.label(
+                                    egui::RichText::new("Runs asynchronously via cmd /C before launch")
+                                        .size(9.5)
+                                        .color(Color32::from_rgb(138, 152, 182)),
+                                );
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(204.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.pre_launch_cmd = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Clear").clicked() {
+                                        entry.pre_launch_cmd = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditPostExit => {
+                                ui.label(
+                                    egui::RichText::new("Post-Exit Command / Script")
+                                        .size(11.5)
+                                        .color(Color32::from_gray(205)),
+                                );
+                                ui.label(
+                                    egui::RichText::new("Runs asynchronously via cmd /C after game exits")
+                                        .size(9.5)
+                                        .color(Color32::from_rgb(138, 152, 182)),
+                                );
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(204.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.post_exit_cmd = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Clear").clicked() {
+                                        entry.post_exit_cmd = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditAudioDevice => {
+                                if menu_row(ui, "< Back", "", Color32::from_rgb(160, 178, 210)) {
+                                    menu.mode = MenuMode::Options;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                glass_divider(ui);
+                                ui.label(
+                                    egui::RichText::new("Per-Game Audio Output")
+                                        .strong()
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(230, 238, 252)),
+                                );
+                                ui.add_space(2.0);
+                                let is_def = entry.audio_output_device_id.is_none();
+                                if menu_row(
+                                    ui,
+                                    "System Default",
+                                    if is_def { "Active" } else { "" },
+                                    if is_def {
+                                        Color32::from_rgb(125, 211, 252)
+                                    } else {
+                                        Color32::from_rgb(220, 230, 246)
+                                    },
+                                ) {
+                                    entry.audio_output_device_id = None;
+                                    entry.audio_output_device_name = None;
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+                                egui::ScrollArea::vertical()
+                                    .max_height(150.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for dev in &self.audio_devices_cache {
+                                            let active = entry.audio_output_device_id.as_deref()
+                                                == Some(dev.id.as_str());
+                                            if menu_row(
+                                                ui,
+                                                &truncate_str(&dev.name, 26),
+                                                if active { "Active" } else { "" },
+                                                if active {
+                                                    Color32::from_rgb(125, 211, 252)
+                                                } else {
+                                                    Color32::from_rgb(220, 230, 246)
+                                                },
+                                            ) {
+                                                entry.audio_output_device_id = Some(dev.id.clone());
+                                                entry.audio_output_device_name = Some(dev.name.clone());
+                                                dirty = true;
+                                                menu_btn_clicked = true;
+                                                keep_open = false;
+                                            }
+                                        }
+                                    });
                             }
                             MenuMode::ConfirmReset => {
                                 ui.label(
@@ -3663,7 +4610,9 @@ impl PrismDeckApp {
             return;
         }
 
-        let (vp_w, _vp_h) = self.vp_size();
+        let (vp_w, vp_h) = self.vp_size();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
         let pill = self.current_pill_rect();
         let is_vert = is_vertical_edge(self.dock_edge);
         let (pivot, base_pos) = match self.dock_edge {
@@ -3672,9 +4621,17 @@ impl PrismDeckApp {
             DockEdge::Right => (Align2::RIGHT_TOP, Pos2::new(pill.min.x - 10.0, pill.min.y)),
         };
 
+        let mut next_collection_sel: Option<Option<String>> = None;
+        let has_any_game = self
+            .config
+            .entries
+            .iter()
+            .any(|e| e.category == EntryCategory::Game);
+
         egui::Area::new(egui::Id::new("prismdeck_aux_strip"))
             .pivot(pivot)
             .fixed_pos(base_pos)
+            .constrain_to(constrain)
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let layout = if is_vert {
@@ -3816,17 +4773,23 @@ impl PrismDeckApp {
                             });
                     }
 
-                    // Quick Genre Tag filter chips (only shown when at least 1 game has a tag)
-                    if !tags.is_empty() {
+                    // Quick Collection Tabs (Tab / Shift+Tab / Ctrl+1..9)
+                    if !tags.is_empty() && has_any_game {
                         Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(15, 20, 34, 205))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 52)))
+                            .fill(style.fill)
+                            .stroke(Stroke::new(1.0_f32, style.border))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.selectable_label(self.active_tag.is_none(), egui::RichText::new("All").size(11.0)).clicked() {
-                                        self.active_tag = None;
+                                    if ui
+                                        .selectable_label(
+                                            self.active_tag.is_none(),
+                                            egui::RichText::new("All").size(11.0).color(style.text),
+                                        )
+                                        .clicked()
+                                    {
+                                        next_collection_sel = Some(None);
                                     }
                                     for tag in &tags {
                                         let selected = self
@@ -3834,12 +4797,18 @@ impl PrismDeckApp {
                                             .as_deref()
                                             .map(|a| a.eq_ignore_ascii_case(tag))
                                             .unwrap_or(false);
-                                        if ui.selectable_label(selected, egui::RichText::new(tag).size(11.0)).clicked() {
-                                            self.active_tag = if selected {
+                                        if ui
+                                            .selectable_label(
+                                                selected,
+                                                egui::RichText::new(tag).size(11.0).color(style.text),
+                                            )
+                                            .clicked()
+                                        {
+                                            next_collection_sel = Some(if selected {
                                                 None
                                             } else {
                                                 Some(tag.clone())
-                                            };
+                                            });
                                         }
                                     }
                                 });
@@ -3847,11 +4816,17 @@ impl PrismDeckApp {
                     }
                 });
             });
+
+        if let Some(sel) = next_collection_sel {
+            self.set_active_collection(sel);
+        }
     }
 }
 
 impl Drop for PrismDeckApp {
     fn drop(&mut self) {
+        restore_power_plan_if_active();
+        restore_audio_device_if_active();
         self.flush_live_sessions_now();
     }
 }
@@ -3862,6 +4837,8 @@ impl eframe::App for PrismDeckApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        restore_power_plan_if_active();
+        restore_audio_device_if_active();
         self.flush_live_sessions_now();
     }
 
@@ -3883,10 +4860,23 @@ impl eframe::App for PrismDeckApp {
 
         self.drain_shell_and_playtime(ctx);
         self.drain_scan_results(ctx);
+        self.drain_gamepad_events(ctx);
+
+        if let Some(cli_target) = self.pending_cli_launch.take() {
+            self.launch_by_id_or_title(&cli_target, ctx);
+        }
 
         if self.pending_browse {
             self.pending_browse = false;
             self.open_file_browser(ctx);
+        }
+        if self.pending_export_backup {
+            self.pending_export_backup = false;
+            self.export_backup_flow(ctx);
+        }
+        if self.pending_import_backup {
+            self.pending_import_backup = false;
+            self.import_backup_flow(ctx);
         }
 
         if self.pending_quit {
@@ -3916,7 +4906,7 @@ impl eframe::App for PrismDeckApp {
         }
 
         self.handle_dropped_files(ctx);
-        // Raycast-style Instant Type-to-Launch + 1..9 quick-launch when dock is open & no menu is open!
+        // Raycast-style Instant Type-to-Launch + Collection Tabs (Tab / Ctrl+1..9) + 1..9 quick-launch!
         if self.is_open
             && self.entry_menu.is_none()
             && self.dock_menu_pos.is_none()
@@ -3924,13 +4914,27 @@ impl eframe::App for PrismDeckApp {
             && self.launching.is_none()
         {
             let mut enter_launch = false;
+            let mut tab_delta: isize = 0;
+            let mut ctrl_num_slot: Option<usize> = None;
+            let num_keys = [
+                egui::Key::Num1, egui::Key::Num2, egui::Key::Num3,
+                egui::Key::Num4, egui::Key::Num5, egui::Key::Num6,
+                egui::Key::Num7, egui::Key::Num8, egui::Key::Num9,
+            ];
             ctx.input(|i| {
-                for ev in &i.events {
-                    if let egui::Event::Text(txt) = ev {
-                        for ch in txt.chars() {
-                            if ch.is_ascii_alphabetic() || ch == ' ' || (ch.is_ascii_digit() && !self.search_query.is_empty()) {
-                                if self.search_query.len() < 32 {
-                                    self.search_query.push(ch);
+                if i.key_pressed(egui::Key::Tab) {
+                    tab_delta = if i.modifiers.shift { -1 } else { 1 };
+                }
+                if i.modifiers.ctrl || i.modifiers.command {
+                    ctrl_num_slot = num_keys.iter().position(|k| i.key_pressed(*k));
+                } else {
+                    for ev in &i.events {
+                        if let egui::Event::Text(txt) = ev {
+                            for ch in txt.chars() {
+                                if ch.is_ascii_alphabetic() || ch == ' ' || (ch.is_ascii_digit() && !self.search_query.is_empty()) {
+                                    if self.search_query.len() < 32 {
+                                        self.search_query.push(ch);
+                                    }
                                 }
                             }
                         }
@@ -3944,7 +4948,18 @@ impl eframe::App for PrismDeckApp {
                 }
             });
 
-            if enter_launch {
+            if tab_delta != 0 {
+                self.cycle_collection(tab_delta);
+            } else if let Some(slot) = ctrl_num_slot {
+                if slot == 0 {
+                    self.set_active_collection(None);
+                } else {
+                    let tags = self.unique_tags();
+                    if let Some(tag) = tags.get(slot - 1) {
+                        self.set_active_collection(Some(tag.clone()));
+                    }
+                }
+            } else if enter_launch {
                 let games = self.visible_games();
                 if let Some(target) = games.first() {
                     let origin = self.current_pill_rect().center();
@@ -3953,12 +4968,13 @@ impl eframe::App for PrismDeckApp {
                     self.launch_game(&id, origin);
                 }
             } else if self.search_query.is_empty() {
-                let num_keys = [
-                    egui::Key::Num1, egui::Key::Num2, egui::Key::Num3,
-                    egui::Key::Num4, egui::Key::Num5, egui::Key::Num6,
-                    egui::Key::Num7, egui::Key::Num8, egui::Key::Num9,
-                ];
-                let pressed_slot = ctx.input(|i| num_keys.iter().position(|k| i.key_pressed(*k)));
+                let pressed_slot = ctx.input(|i| {
+                    if i.modifiers.ctrl || i.modifiers.command {
+                        None
+                    } else {
+                        num_keys.iter().position(|k| i.key_pressed(*k))
+                    }
+                });
                 if let Some(slot) = pressed_slot {
                     let games = self.visible_games();
                     if let Some(target) = games.get(slot) {
@@ -3994,6 +5010,8 @@ impl eframe::App for PrismDeckApp {
                 self.dock_menu_pos = None;
                 self.dock_menu_closing = false;
                 self.dock_menu_glass_mode = false;
+                self.dock_menu_collections_mode = false;
+                self.dock_menu_sgdb_mode = false;
                 self.recording_hotkey = false;
             }
         } else {
@@ -4132,6 +5150,17 @@ fn poll_tracked_sessions(
             });
             if total > 0 {
                 *deltas.entry(sess.entry_id.clone()).or_insert(0) += total;
+            }
+            if sess.high_perf_power {
+                release_high_perf_power_plan(&sess.entry_id);
+            }
+            if sess.custom_audio_device {
+                release_game_audio_device(&sess.entry_id);
+            }
+            if let Some(ref post_cmd) = sess.post_exit_cmd {
+                if !post_cmd.trim().is_empty() {
+                    run_hook_command_async(post_cmd.clone(), sess.working_dir.clone());
+                }
             }
             ended_ids.push(sess.entry_id);
             changed = true;
@@ -4468,8 +5497,9 @@ fn spring_step(
 }
 
 fn main() -> eframe::Result<()> {
-    // Prevent duplicate instances; launching again simply toggles the active dock!
-    if !acquire_single_instance_or_wake() {
+    let cli_launch = parse_cli_launch_arg();
+    // Prevent duplicate instances; forwards CLI/URI launch or toggles the active dock!
+    if !acquire_single_instance_or_wake(cli_launch.as_deref()) {
         return Ok(());
     }
 
@@ -4504,6 +5534,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "PrismDeck",
         options,
-        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config)))),
+        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config, cli_launch)))),
     )
 }

@@ -44,6 +44,16 @@ pub struct GameEntry {
     #[serde(default)]
     pub auto_close_launcher: Option<String>,
     #[serde(default)]
+    pub pre_launch_cmd: Option<String>,
+    #[serde(default)]
+    pub post_exit_cmd: Option<String>,
+    #[serde(default)]
+    pub auto_high_perf_power: bool,
+    #[serde(default)]
+    pub audio_output_device_id: Option<String>,
+    #[serde(default)]
+    pub audio_output_device_name: Option<String>,
+    #[serde(default)]
     pub total_play_secs: u64,
     #[serde(default)]
     pub last_played_unix: Option<u64>,
@@ -61,6 +71,13 @@ pub enum DockEdge {
     Bottom,
     Left,
     Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CaptureBackend {
+    #[default]
+    BitBlt,
+    Wgc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -246,6 +263,12 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
+    pub fullscreen_guard: bool,
+    #[serde(default)]
+    pub suppress_hotkey_in_fullscreen: bool,
+    #[serde(default)]
+    pub capture_backend: CaptureBackend,
+    #[serde(default)]
     pub hotkey: HotkeyConfig,
     #[serde(default)]
     pub glass_theme: GlassTheme,
@@ -255,6 +278,12 @@ pub struct AppConfig {
     pub glass_tint: f32,
     #[serde(default = "default_glass_frost")]
     pub glass_frost: f32,
+    #[serde(default = "default_collections")]
+    pub collections: Vec<String>,
+    #[serde(default)]
+    pub active_collection: Option<String>,
+    #[serde(default)]
+    pub steamgriddb_api_key: Option<String>,
     #[serde(default)]
     pub entries: Vec<GameEntry>,
 }
@@ -265,14 +294,28 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            fullscreen_guard: false,
+            suppress_hotkey_in_fullscreen: false,
+            capture_backend: CaptureBackend::BitBlt,
             hotkey: HotkeyConfig::default(),
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
             glass_frost: 0.78,
+            collections: default_collections(),
+            active_collection: None,
+            steamgriddb_api_key: None,
             entries: Vec::new(),
         }
     }
+}
+
+fn default_collections() -> Vec<String> {
+    vec![
+        "Competitive".to_string(),
+        "Co-op".to_string(),
+        "Singleplayer".to_string(),
+    ]
 }
 
 fn default_true() -> bool {
