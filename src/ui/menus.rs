@@ -104,9 +104,11 @@ impl PrismDeckApp {
         let local_ptr = ctx.input(|i| i.pointer.hover_pos());
         let is_frost = self.config.glass_theme == GlassTheme::Frost;
         let surface_fill = if is_frost {
-            Color32::from_rgba_unmultiplied(244, 248, 255, 224)
+            Color32::from_rgba_unmultiplied(244, 248, 255, 130)
         } else {
-            Color32::from_rgba_unmultiplied(12, 16, 26, 222)
+            // Subtle translucent obsidian veil (~46%) so the live GLSL 330 frosted blur
+            // shines through cleanly while keeping crisp text readability.
+            Color32::from_rgba_unmultiplied(12, 16, 26, 118)
         };
         let surface_border = if is_frost {
             Color32::from_rgba_unmultiplied(15, 23, 42, 34)
@@ -550,9 +552,9 @@ impl PrismDeckApp {
                                 ui.horizontal(|ui| {
                                     if side_chip(
                                         ui,
-                                        &tr(lang, "Custom Icon...", "أيقونة..."),
+                                        &tr(lang, "Icon...", "أيقونة..."),
                                         false,
-                                        78.0,
+                                        74.0,
                                     ) {
                                         if let Some(icon_file) = browse_icon_file(hwnd_owner) {
                                             if let Some(extracted) =
@@ -1295,7 +1297,7 @@ fn draw_menu_vector_icon(painter: &egui::Painter, c: Pos2, icon: MenuIcon, col: 
             painter.line_segment([Pos2::new(c.x - 1.5, c.y - 4.2), Pos2::new(c.x + 1.5, c.y - 4.2)], st);
         }
         MenuIcon::Back => {
-            let dir = if is_rtl { 1.0 } else { -1.0 };
+            let dir = if is_rtl { -1.0 } else { 1.0 };
             painter.line_segment([Pos2::new(c.x + 2.0 * dir, c.y - 3.2), Pos2::new(c.x - 1.8 * dir, c.y)], st);
             painter.line_segment([Pos2::new(c.x - 1.8 * dir, c.y), Pos2::new(c.x + 2.0 * dir, c.y + 3.2)], st);
         }

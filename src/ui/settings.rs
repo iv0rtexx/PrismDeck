@@ -105,9 +105,9 @@ impl PrismDeckApp {
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
                 let is_frost = self.config.glass_theme == GlassTheme::Frost;
                 let panel_veil = if is_frost {
-                    Color32::from_rgba_unmultiplied(245, 248, 255, 196)
+                    Color32::from_rgba_unmultiplied(245, 248, 255, 130)
                 } else {
-                    Color32::from_rgba_unmultiplied(12, 16, 26, 178)
+                    Color32::from_rgba_unmultiplied(12, 16, 26, 118)
                 };
                 let panel_rim = if is_frost {
                     Color32::from_rgba_unmultiplied(15, 23, 42, 34)
