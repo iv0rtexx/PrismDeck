@@ -17,6 +17,7 @@ impl PrismDeckApp {
         let is_rtl = lang.is_rtl();
         let mut keep_open = true;
         let mut import_now = false;
+        let mut dismiss_now = false;
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
@@ -208,6 +209,12 @@ impl PrismDeckApp {
                                 import_now = true;
                                 keep_open = false;
                             }
+                            if self.scan_picker_from_autodetect
+                                && ui.button(tr(lang, "Dismiss", "تجاهل")).clicked()
+                            {
+                                dismiss_now = true;
+                                keep_open = false;
+                            }
                             if ui.button(tr(lang, "Cancel", "إلغاء")).clicked() {
                                 keep_open = false;
                             }
@@ -223,9 +230,21 @@ impl PrismDeckApp {
             let mut added = 0usize;
             for cand in items {
                 if !cand.selected {
+                    if self.scan_picker_from_autodetect {
+                        let t = cand.entry.target.to_ascii_lowercase();
+                        if !self
+                            .config
+                            .ignored_detected_paths
+                            .iter()
+                            .any(|x| x.eq_ignore_ascii_case(&t))
+                        {
+                            self.config.ignored_detected_paths.push(t);
+                        }
+                    }
                     continue;
                 }
                 let mut entry = cand.entry;
+                crate::auto_categorize::categorize_new_entry(&mut entry);
                 let extracted = icons::load_or_extract_icon(&entry);
                 entry.accent_rgb = extracted.accent;
                 let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
@@ -233,8 +252,8 @@ impl PrismDeckApp {
                 self.config.entries.push(entry);
                 added += 1;
             }
+            let _ = save_config(&self.config);
             if added > 0 {
-                let _ = save_config(&self.config);
                 let suffix = if added == 1 { "" } else { "s" };
                 self.toast = Some((
                     tr(
@@ -245,10 +264,31 @@ impl PrismDeckApp {
                     Instant::now(),
                 ));
             }
+            self.scan_picker_from_autodetect = false;
             self.scan_filter.clear();
+        } else if dismiss_now {
+            for cand in items {
+                let t = cand.entry.target.to_ascii_lowercase();
+                if !self
+                    .config
+                    .ignored_detected_paths
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&t))
+                {
+                    self.config.ignored_detected_paths.push(t);
+                }
+            }
+            let _ = save_config(&self.config);
+            self.scan_picker_from_autodetect = false;
+            self.scan_filter.clear();
+            self.toast = Some((
+                tr(lang, "Dismissed detected games", "تم تجاهل الألعاب المكتشفة"),
+                Instant::now(),
+            ));
         } else if keep_open {
             self.scan_picker = Some(items);
         } else {
+            self.scan_picker_from_autodetect = false;
             self.scan_filter.clear();
         }
     }

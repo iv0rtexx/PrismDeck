@@ -59,6 +59,122 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     out
 }
 
+/// Fast, zero-overhead manifest-only scanner (Steam `.acf`, Epic `.item`, GOG, Ubisoft,
+/// Battle.net, Xbox, Riot). Skips slow full-drive recursive scans and filters out both
+/// existing entries and user-dismissed `ignored_paths`. Pre-tags candidates offline.
+pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> Vec<ScannedCandidate> {
+    let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
+    let mut seen_targets: HashSet<String> = existing
+        .iter()
+        .map(|e| e.target.to_ascii_lowercase())
+        .collect();
+    for ig in ignored_paths {
+        seen_targets.insert(ig.trim().to_ascii_lowercase());
+    }
+    let mut seen_titles: HashSet<String> = existing
+        .iter()
+        .map(|e| normalize_title(&e.title))
+        .collect();
+
+    scan_steam(&mut found);
+    scan_epic(&mut found);
+    scan_gog(&mut found);
+    scan_ubisoft(&mut found);
+    scan_battlenet(&mut found);
+    scan_xbox_games(&mut found);
+    scan_riot(&mut found);
+
+    let mut out = Vec::new();
+    for (source, mut entry) in found {
+        if entry.category != EntryCategory::Game {
+            continue;
+        }
+        let t_key = entry.target.to_ascii_lowercase();
+        let n_key = normalize_title(&entry.title);
+        if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
+            continue;
+        }
+        seen_targets.insert(t_key);
+        seen_titles.insert(n_key);
+        crate::auto_categorize::categorize_new_entry(&mut entry);
+        out.push(ScannedCandidate {
+            entry,
+            source,
+            selected: true,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.entry
+            .title
+            .to_ascii_lowercase()
+            .cmp(&b.entry.title.to_ascii_lowercase())
+    });
+    out
+}
+
+/// Checks existing library entries for missing/uninstalled executables.
+/// Also checks Steam `steam://rungameid/<id>` entries against installed `appmanifest_*.acf`.
+pub fn detect_broken_entry_ids(entries: &[GameEntry]) -> HashSet<String> {
+    let mut broken = HashSet::new();
+
+    let mut installed_steam_ids: Option<HashSet<String>> = None;
+    let steam_roots = [
+        PathBuf::from(r"C:\Program Files (x86)\Steam"),
+        PathBuf::from(r"C:\Program Files\Steam"),
+    ];
+    if let Some(root) = steam_roots.into_iter().find(|p| p.join("steamapps").is_dir()) {
+        let mut ids = HashSet::new();
+        let mut lib_dirs = vec![root.clone()];
+        let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(&vdf_path) {
+            for line in text.lines() {
+                if let Some(val) = extract_vdf_value(line.trim(), "path") {
+                    let p = PathBuf::from(val.replace("\\\\", "\\"));
+                    if p.join("steamapps").is_dir() && !lib_dirs.iter().any(|d| d == &p) {
+                        lib_dirs.push(p);
+                    }
+                }
+            }
+        }
+        for lib in lib_dirs {
+            if let Ok(rd) = fs::read_dir(lib.join("steamapps")) {
+                for ent in rd.flatten() {
+                    let fname = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                    if let Some(rest) = fname.strip_prefix("appmanifest_") {
+                        if let Some(id) = rest.strip_suffix(".acf") {
+                            ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        installed_steam_ids = Some(ids);
+    }
+
+    for entry in entries {
+        let target = entry.target.trim().trim_matches('"');
+        if target.is_empty() {
+            broken.insert(entry.id.clone());
+            continue;
+        }
+        let lower = target.to_ascii_lowercase();
+        if entry.is_uri || lower.contains("://") {
+            if let Some(ref steam_ids) = installed_steam_ids {
+                if let Some(rest) = lower.strip_prefix("steam://rungameid/") {
+                    let appid: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if !appid.is_empty() && !steam_ids.contains(&appid) {
+                        broken.insert(entry.id.clone());
+                    }
+                }
+            }
+        } else if !Path::new(target).exists() {
+            broken.insert(entry.id.clone());
+        }
+    }
+
+    broken
+}
+
 fn normalize_title(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -165,6 +281,10 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
                             exe_name: None,
                             tracked_process: None,
                             tag: None,
+                            tags: Vec::new(),
+                            manual_tags: false,
+                            pinned: false,
+                            notes: String::new(),
                             run_as_admin: false,
                             high_priority: false,
                             save_dir: None,
@@ -196,6 +316,10 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
                 exe_name,
                 tracked_process: None,
                 tag: None,
+                tags: Vec::new(),
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
@@ -287,6 +411,10 @@ fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>) {
             exe_name,
             tracked_process: None,
             tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
             run_as_admin: false,
             high_priority: false,
             save_dir: None,

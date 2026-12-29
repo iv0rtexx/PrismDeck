@@ -36,6 +36,14 @@ pub struct GameEntry {
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub manual_tags: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
     pub run_as_admin: bool,
     #[serde(default)]
     pub high_priority: bool,
@@ -49,6 +57,59 @@ pub struct GameEntry {
     pub last_played_unix: Option<u64>,
     #[serde(default)]
     pub launch_count: u64,
+}
+
+impl GameEntry {
+    /// Returns all categories/tags associated with this entry (merges multi-tag `tags`
+    /// with the legacy single `tag` field for full backward compatibility).
+    pub fn effective_tags(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for t in &self.tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        if let Some(ref legacy) = self.tag {
+            let trimmed = legacy.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    /// Returns `true` if this entry belongs to `collection` (case-insensitive).
+    pub fn matches_collection(&self, collection: &str) -> bool {
+        let needle = collection.trim();
+        if needle.is_empty() {
+            return true;
+        }
+        self.tags.iter().any(|t| t.trim().eq_ignore_ascii_case(needle))
+            || self
+                .tag
+                .as_deref()
+                .map(|t| t.trim().eq_ignore_ascii_case(needle))
+                .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlassPreset {
+    pub name: String,
+    pub theme: GlassTheme,
+    pub custom_hue: f32,
+    pub tint: f32,
+    pub frost: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SortOrder {
+    #[default]
+    Custom,
+    RecentlyPlayed,
+    MostPlayed,
+    Alphabetical,
 }
 
 fn default_accent() -> [u8; 3] {
@@ -78,18 +139,6 @@ pub enum GlassTheme {
 }
 
 impl GlassTheme {
-    pub const ALL: &'static [GlassTheme] = &[
-        GlassTheme::Adaptive,
-        GlassTheme::Aurora,
-        GlassTheme::Prism,
-        GlassTheme::Violet,
-        GlassTheme::Rose,
-        GlassTheme::Emerald,
-        GlassTheme::Amber,
-        GlassTheme::Frost,
-        GlassTheme::Custom,
-    ];
-
     pub fn label_for(self, lang: crate::i18n::Language) -> String {
         let (en, ar) = match self {
             GlassTheme::Adaptive => ("Auto", "تلقائي"),
@@ -255,9 +304,23 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
+    pub smart_monitor_summon: bool,
+    #[serde(default = "default_true")]
+    pub auto_detect_games: bool,
+    #[serde(default)]
+    pub ignored_detected_paths: Vec<String>,
+    #[serde(default)]
+    pub glass_presets: Vec<GlassPreset>,
+    #[serde(default)]
+    pub daily_play_secs: std::collections::HashMap<String, u64>,
+    #[serde(default)]
     pub hotkey: HotkeyConfig,
+    #[serde(default)]
+    pub sort_order: SortOrder,
     #[serde(default = "default_gamepad_summon_mask")]
     pub gamepad_summon_mask: u16,
+    #[serde(default = "default_hold_reorder_secs")]
+    pub hold_reorder_secs: f32,
     #[serde(default)]
     pub glass_theme: GlassTheme,
     #[serde(default = "default_custom_hue")]
@@ -270,8 +333,22 @@ pub struct AppConfig {
     pub language: crate::i18n::Language,
     #[serde(default, skip_serializing)]
     pub steamgriddb_api_key: String,
+    #[serde(default = "default_collections")]
+    pub collections: Vec<String>,
+    #[serde(default)]
+    pub active_collection: Option<String>,
     #[serde(default)]
     pub entries: Vec<GameEntry>,
+}
+
+fn default_collections() -> Vec<String> {
+    vec![
+        "Shooter".to_string(),
+        "Co-op".to_string(),
+        "Offline / Story".to_string(),
+        "Competitive".to_string(),
+        "Sports & Racing".to_string(),
+    ]
 }
 
 impl Default for AppConfig {
@@ -280,14 +357,23 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            smart_monitor_summon: false,
+            auto_detect_games: true,
+            ignored_detected_paths: Vec::new(),
+            glass_presets: Vec::new(),
+            daily_play_secs: std::collections::HashMap::new(),
             hotkey: HotkeyConfig::default(),
+            sort_order: SortOrder::Custom,
             gamepad_summon_mask: DEFAULT_GAMEPAD_SUMMON_MASK,
+            hold_reorder_secs: default_hold_reorder_secs(),
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
             glass_frost: 0.78,
             language: crate::i18n::Language::En,
             steamgriddb_api_key: String::new(),
+            collections: default_collections(),
+            active_collection: None,
             entries: Vec::new(),
         }
     }
@@ -295,6 +381,10 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_hold_reorder_secs() -> f32 {
+    2.0
 }
 
 fn default_custom_hue() -> f32 {
@@ -314,6 +404,21 @@ pub fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Converts a Unix timestamp (seconds) to a UTC `YYYY-MM-DD` date key for the local 30-day heatmap.
+pub fn unix_to_date_key(unix_secs: u64) -> String {
+    let z = (unix_secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -775,6 +880,10 @@ mod tests {
                 exe_name: Some("test.exe".to_string()),
                 tracked_process: None,
                 tag: Some("FPS".to_string()),
+                tags: vec!["FPS".to_string()],
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: true,
                 save_dir: None,

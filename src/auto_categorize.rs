@@ -250,10 +250,10 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("wwe2k", &[CAT_SPORTS]),
 ];
 
-/// Classifies a single `GameEntry` offline and returns its primary category tag, if any.
-pub fn classify_primary_tag(entry: &GameEntry) -> Option<&'static str> {
+/// Classifies a single `GameEntry` offline and returns 1+ matching category names.
+pub fn classify_entry(entry: &GameEntry) -> Vec<String> {
     if entry.category == EntryCategory::Launcher {
-        return None;
+        return Vec::new();
     }
 
     let mut out: Vec<&'static str> = Vec::new();
@@ -307,22 +307,50 @@ pub fn classify_primary_tag(entry: &GameEntry) -> Option<&'static str> {
         }
     }
 
-    out.into_iter().next()
+    out.into_iter().map(str::to_string).collect()
 }
 
-/// Applies offline auto-categorization to a newly added game if it has no tag yet.
+/// Applies offline auto-categorization to a newly added game if it has no manual tags yet.
 pub fn categorize_new_entry(entry: &mut GameEntry) -> bool {
-    if entry.category != EntryCategory::Game {
+    if entry.manual_tags || entry.category != EntryCategory::Game {
         return false;
     }
-    if entry.tag.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+    if !entry.tags.is_empty()
+        || entry
+            .tag
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
         return false;
     }
-    let Some(tag) = classify_primary_tag(entry) else {
+    let cats = classify_entry(entry);
+    if cats.is_empty() {
         return false;
-    };
-    entry.tag = Some(tag.to_string());
+    }
+    entry.tag = cats.first().cloned();
+    entry.tags = cats;
     true
+}
+
+/// Auto-categorizes all library games that do NOT have `manual_tags == true`.
+pub fn categorize_library(entries: &mut [GameEntry]) -> usize {
+    let mut updated = 0usize;
+    for entry in entries.iter_mut() {
+        if entry.manual_tags || entry.category != EntryCategory::Game {
+            continue;
+        }
+        let cats = classify_entry(entry);
+        if cats.is_empty() {
+            continue;
+        }
+        if entry.tags != cats {
+            entry.tag = cats.first().cloned();
+            entry.tags = cats;
+            updated += 1;
+        }
+    }
+    updated
 }
 
 #[cfg(test)]
@@ -344,6 +372,10 @@ mod tests {
             exe_name: None,
             tracked_process: None,
             tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
             run_as_admin: false,
             high_priority: false,
             save_dir: None,

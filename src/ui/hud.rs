@@ -1,12 +1,278 @@
 use crate::app::PrismDeckApp;
 use crate::i18n::tr;
-use crate::storage::{format_session_timer, now_unix, DockEdge};
-use crate::ui::helpers::is_vertical_edge;
+use crate::storage::{format_session_timer, now_unix, DockEdge, EntryCategory};
+use crate::ui::helpers::{ease_out_cubic, is_vertical_edge};
 use crate::win_utils::{force_kill_by_exe_name, is_exe_muted, toggle_mute_by_exe_name};
-use egui::{Align2, Color32, Context, CornerRadius, Frame, Margin, Pos2, Sense, Stroke, Vec2};
+use egui::{
+    Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
+};
 use std::time::Instant;
 
+const COLLECTIONS_PILL_GAP: f32 = 9.0;
+
 impl PrismDeckApp {
+    /// Renders the sleek **Detached Floating Glass Pill** for quick collection switching.
+    /// Hidden by default; reveals on keyboard shortcuts (`Tab`, `Shift+Tab`, `Ctrl+1..9`)
+    /// and auto-hides ~2 seconds after the last keypress (stays open while the cursor is on
+    /// the already-visible pill so the user can click a category).
+    /// Uses the exact same GLSL 330 Liquid Glass shader, theme, tint, frost, and live blur.
+    pub(crate) fn draw_collections_pill(&mut self, ctx: &Context, dt: f32) -> bool {
+        let tags = self.unique_tags();
+        let has_any_game = self
+            .config
+            .entries
+            .iter()
+            .any(|e| e.category == EntryCategory::Game);
+        if tags.is_empty() || !has_any_game {
+            self.collections_pill_anim = 0.0;
+            self.collections_pill_hovered = false;
+            return false;
+        }
+
+        let (vp_w, vp_h) = self.vp_size();
+        let dock_rect = self.current_pill_rect();
+        let is_vert = is_vertical_edge(self.dock_edge);
+        let lang = self.config.language;
+        let is_rtl = lang.is_rtl();
+
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos()).or_else(|| {
+            self.cursor_local
+                .lock()
+                .ok()
+                .and_then(|c| *c)
+                .map(|p| Pos2::new(p[0], p[1]))
+        });
+
+        let reveal_timer_active = self
+            .collections_pill_reveal_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false);
+        if !reveal_timer_active {
+            self.collections_pill_reveal_until = None;
+        }
+
+        let keep_open_for_hover = self.collections_pill_anim > 0.05 && self.collections_pill_hovered;
+        let should_show = reveal_timer_active || keep_open_for_hover;
+        let target = if should_show { 1.0 } else { 0.0 };
+        let speed = if should_show { 8.5 } else { 4.8 };
+        let mut animating = false;
+        if self.collections_pill_anim < target {
+            self.collections_pill_anim = (self.collections_pill_anim + dt * speed).min(target);
+            animating = true;
+        } else if self.collections_pill_anim > target {
+            self.collections_pill_anim = (self.collections_pill_anim - dt * speed).max(target);
+            animating = true;
+        }
+
+        if reveal_timer_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
+        if self.collections_pill_anim <= 0.01 {
+            self.collections_pill_hovered = false;
+            return animating;
+        }
+
+        let eased = ease_out_cubic(self.collections_pill_anim);
+        let pill_alpha = eased * self.opacity;
+
+        let mut items: Vec<(Option<String>, String)> = Vec::with_capacity(tags.len() + 1);
+        items.push((None, tr(lang, "All", "الكل")));
+        for tag in &tags {
+            items.push((Some(tag.clone()), tag.clone()));
+        }
+        if is_rtl && !is_vert {
+            items.reverse();
+        }
+
+        let font = FontId::proportional(10.8);
+        let mut measured: Vec<(Option<String>, String, Vec2)> = Vec::with_capacity(items.len());
+        let mut total_w = 0.0_f32;
+        let mut max_w = 0.0_f32;
+        let chip_h = 21.0_f32;
+        let chip_pad_x = 9.0_f32;
+        let chip_gap = 4.0_f32;
+        ctx.fonts(|f| {
+            for (key, lbl) in items {
+                let g = f.layout_no_wrap(lbl.clone(), font.clone(), Color32::WHITE);
+                let sz = Vec2::new((g.size().x + chip_pad_x * 2.0).max(34.0), chip_h);
+                total_w += sz.x;
+                max_w = max_w.max(sz.x);
+                measured.push((key, lbl, sz));
+            }
+        });
+        if !measured.is_empty() {
+            total_w += chip_gap * (measured.len() as f32 - 1.0);
+        }
+
+        let outer_pad = if is_vert {
+            Vec2::new(6.0, 7.0)
+        } else {
+            Vec2::new(9.0, 4.5)
+        };
+        let pill_w = if is_vert {
+            (max_w + outer_pad.x * 2.0).clamp(64.0, (vp_w - 110.0).max(80.0))
+        } else {
+            (total_w + outer_pad.x * 2.0).clamp(96.0, (vp_w - 20.0).max(120.0))
+        };
+        let pill_h = if is_vert {
+            (measured.len() as f32 * chip_h
+                + (measured.len().saturating_sub(1)) as f32 * chip_gap
+                + outer_pad.y * 2.0)
+                .clamp(34.0, (vp_h - 24.0).max(60.0))
+        } else {
+            chip_h + outer_pad.y * 2.0
+        };
+
+        let slide = (1.0 - eased) * 7.0;
+        let (x0, y0) = match self.dock_edge {
+            DockEdge::Bottom => {
+                let x = (dock_rect.center().x - pill_w * 0.5)
+                    .clamp(8.0, (vp_w - pill_w - 8.0).max(8.0));
+                let y = (dock_rect.min.y - COLLECTIONS_PILL_GAP - pill_h + slide)
+                    .clamp(8.0, (vp_h - pill_h - 8.0).max(8.0));
+                (x, y)
+            }
+            DockEdge::Left => {
+                let x = (dock_rect.max.x + COLLECTIONS_PILL_GAP - slide)
+                    .clamp(8.0, (vp_w - pill_w - 8.0).max(8.0));
+                let y = (dock_rect.center().y - pill_h * 0.5)
+                    .clamp(8.0, (vp_h - pill_h - 8.0).max(8.0));
+                (x, y)
+            }
+            DockEdge::Right => {
+                let x = (dock_rect.min.x - COLLECTIONS_PILL_GAP - pill_w + slide)
+                    .clamp(8.0, (vp_w - pill_w - 8.0).max(8.0));
+                let y = (dock_rect.center().y - pill_h * 0.5)
+                    .clamp(8.0, (vp_h - pill_h - 8.0).max(8.0));
+                (x, y)
+            }
+        };
+        let glass_rect = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(pill_w, pill_h));
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let pill_radius = if is_vert { 16.0 } else { pill_h * 0.5 };
+
+        let mut next_selection: Option<Option<String>> = None;
+        let mut hovered_any = local_ptr
+            .map(|p| glass_rect.expand(6.0).contains(p))
+            .unwrap_or(false);
+
+        egui::Area::new(egui::Id::new("prismdeck_collections_glass_pill"))
+            .fixed_pos(glass_rect.min)
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                if has_shader {
+                    self.paint_glass_pill_shader(ui, glass_rect, pill_radius, pill_alpha, local_ptr);
+                } else {
+                    ui.painter().rect_filled(
+                        glass_rect,
+                        CornerRadius::same(pill_radius.round() as u8),
+                        Color32::from_rgba_unmultiplied(15, 20, 34, (210.0 * pill_alpha) as u8),
+                    );
+                }
+
+                let mut cx = glass_rect.min.x + outer_pad.x;
+                let mut cy = glass_rect.min.y + outer_pad.y;
+                for (i, (key, label, sz)) in measured.into_iter().enumerate() {
+                    let chip_rect = if is_vert {
+                        let r = Rect::from_min_size(
+                            Pos2::new(glass_rect.min.x + outer_pad.x, cy),
+                            Vec2::new(glass_rect.width() - outer_pad.x * 2.0, sz.y),
+                        );
+                        cy += sz.y + chip_gap;
+                        r
+                    } else {
+                        let r = Rect::from_min_size(Pos2::new(cx, cy), sz);
+                        cx += sz.x + chip_gap;
+                        r
+                    };
+                    let resp = ui.interact(
+                        chip_rect,
+                        ui.id().with(("col_pill_chip", i)),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        hovered_any = true;
+                    }
+                    let selected = match (&self.active_tag, &key) {
+                        (None, None) => true,
+                        (Some(a), Some(k)) => a.eq_ignore_ascii_case(k),
+                        _ => false,
+                    };
+                    let cr = (chip_h * 0.5).round() as u8;
+                    if selected {
+                        ui.painter().rect_filled(
+                            chip_rect,
+                            CornerRadius::same(cr),
+                            Color32::from_rgba_unmultiplied(
+                                56,
+                                189,
+                                248,
+                                (92.0 * pill_alpha) as u8,
+                            ),
+                        );
+                        ui.painter().rect_stroke(
+                            chip_rect,
+                            CornerRadius::same(cr),
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(
+                                    186,
+                                    230,
+                                    253,
+                                    (175.0 * pill_alpha) as u8,
+                                ),
+                            ),
+                            StrokeKind::Inside,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(
+                            chip_rect,
+                            CornerRadius::same(cr),
+                            Color32::from_rgba_unmultiplied(
+                                255,
+                                255,
+                                255,
+                                (38.0 * pill_alpha) as u8,
+                            ),
+                        );
+                    }
+                    let text_col = if selected {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * pill_alpha) as u8)
+                    } else {
+                        Color32::from_rgba_unmultiplied(220, 232, 252, (225.0 * pill_alpha) as u8)
+                    };
+                    ui.painter().text(
+                        chip_rect.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        font.clone(),
+                        text_col,
+                    );
+                    if resp.clicked() {
+                        next_selection = Some(if selected && key.is_some() { None } else { key });
+                    }
+                }
+            });
+
+        self.collections_pill_hovered = hovered_any;
+        if let Some(sel) = next_selection {
+            self.set_active_collection(sel);
+            self.reveal_collections_pill();
+            ctx.request_repaint();
+        }
+
+        animating
+    }
+
     pub(crate) fn draw_auxiliary_strips(&mut self, ctx: &Context) {
         let lang = self.config.language;
         let toast_active = self
@@ -17,36 +283,60 @@ impl PrismDeckApp {
         if toast_active.is_none() {
             self.toast = None;
         }
-        let tags = self.unique_tags();
         let active_running: Vec<(String, String, Option<String>, u64)> = self
             .config
             .entries
             .iter()
             .filter(|e| self.running_ids_cache.contains(&e.id))
             .map(|e| {
-                let start = self.session_unix_cache.get(&e.id).copied().unwrap_or_else(now_unix);
+                let start = self
+                    .session_unix_cache
+                    .get(&e.id)
+                    .copied()
+                    .unwrap_or_else(now_unix);
                 let exe = e.tracked_process.clone().or_else(|| e.exe_name.clone());
-                (e.id.clone(), e.title.clone(), exe, now_unix().saturating_sub(start))
+                (
+                    e.id.clone(),
+                    e.title.clone(),
+                    exe,
+                    now_unix().saturating_sub(start),
+                )
             })
             .collect();
         let show_search = !self.search_query.is_empty();
 
-        if tags.is_empty() && active_running.is_empty() && toast_active.is_none() && !show_search {
+        if active_running.is_empty() && toast_active.is_none() && !show_search {
             return;
         }
 
-        let (vp_w, _vp_h) = self.vp_size();
+        let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
         let is_vert = is_vertical_edge(self.dock_edge);
-        let (pivot, base_pos) = match self.dock_edge {
-            DockEdge::Bottom => (Align2::CENTER_BOTTOM, Pos2::new(vp_w * 0.5, (pill.min.y - 10.0).max(28.0))),
-            DockEdge::Left => (Align2::LEFT_TOP, Pos2::new(pill.max.x + 10.0, pill.min.y)),
-            DockEdge::Right => (Align2::RIGHT_TOP, Pos2::new(pill.min.x - 10.0, pill.min.y)),
+        let extra_offset = if self.collections_pill_anim > 0.02 {
+            if is_vert { 126.0 } else { 38.0 }
+        } else {
+            0.0
         };
+        let (pivot, base_pos) = match self.dock_edge {
+            DockEdge::Bottom => (
+                Align2::CENTER_BOTTOM,
+                Pos2::new(vp_w * 0.5, (pill.min.y - 10.0 - extra_offset).max(28.0)),
+            ),
+            DockEdge::Left => (
+                Align2::LEFT_TOP,
+                Pos2::new((pill.max.x + 10.0 + extra_offset).min(vp_w - 24.0), pill.min.y),
+            ),
+            DockEdge::Right => (
+                Align2::RIGHT_TOP,
+                Pos2::new((pill.min.x - 10.0 - extra_offset).max(24.0), pill.min.y),
+            ),
+        };
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
 
         egui::Area::new(egui::Id::new("prismdeck_aux_strip"))
             .pivot(pivot)
             .fixed_pos(base_pos)
+            .constrain_to(constrain)
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let layout = if is_vert {
@@ -55,12 +345,14 @@ impl PrismDeckApp {
                     egui::Layout::left_to_right(egui::Align::Center)
                 };
                 ui.with_layout(layout, |ui| {
-                    // Raycast-style Instant Type-to-Launch Command Palette
                     if show_search {
                         let match_count = self.visible_games().len();
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(12, 16, 28, 232))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(125, 211, 252, 150)))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(125, 211, 252, 150),
+                            ))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(12, 6))
                             .show(ui, |ui| {
@@ -94,11 +386,13 @@ impl PrismDeckApp {
                             });
                     }
 
-                    // Transient status toast
                     if let Some(msg) = toast_active {
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(14, 24, 34, 230))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(167, 243, 208, 120)))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(167, 243, 208, 120),
+                            ))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(11, 5))
                             .show(ui, |ui| {
@@ -110,21 +404,32 @@ impl PrismDeckApp {
                             });
                     }
 
-                    // Active-Session "Now Playing" HUD Strip with Mute & safe Force Kill
                     if let Some((ref id, ref title, ref exe_opt, elapsed)) = active_running.first() {
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 218))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(52, 211, 153, 120)))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 120),
+                            ))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                    ui.painter().circle_filled(dot_r.center(), 3.6, Color32::from_rgb(52, 211, 153));
+                                    let (dot_r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        dot_r.center(),
+                                        3.6,
+                                        Color32::from_rgb(52, 211, 153),
+                                    );
                                     ui.label(
-                                        egui::RichText::new(format!("{}  {}", title, format_session_timer(*elapsed)))
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(230, 244, 238)),
+                                        egui::RichText::new(format!(
+                                            "{}  {}",
+                                            title,
+                                            format_session_timer(*elapsed)
+                                        ))
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(230, 244, 238)),
                                     );
                                     if let Some(ref exe) = exe_opt {
                                         let is_muted = self.muted_entry_ids.contains(id);
@@ -134,13 +439,13 @@ impl PrismDeckApp {
                                             tr(lang, "Mute", "كتم")
                                         };
                                         let mute_btn = egui::Button::new(
-                                            egui::RichText::new(mute_lbl)
-                                                .size(10.5)
-                                                .color(if is_muted {
+                                            egui::RichText::new(mute_lbl).size(10.5).color(
+                                                if is_muted {
                                                     Color32::from_rgb(250, 204, 21)
                                                 } else {
                                                     Color32::from_rgb(186, 212, 245)
-                                                }),
+                                                },
+                                            ),
                                         )
                                         .fill(if is_muted {
                                             Color32::from_rgba_unmultiplied(250, 204, 21, 34)
@@ -152,14 +457,22 @@ impl PrismDeckApp {
                                                 Some(true) => {
                                                     self.muted_entry_ids.insert(id.clone());
                                                     self.toast = Some((
-                                                        tr(lang, &format!("Muted {title}"), &format!("تم كتم {title}")),
+                                                        tr(
+                                                            lang,
+                                                            &format!("Muted {title}"),
+                                                            &format!("تم كتم {title}"),
+                                                        ),
                                                         Instant::now(),
                                                     ));
                                                 }
                                                 Some(false) => {
                                                     self.muted_entry_ids.remove(id);
                                                     self.toast = Some((
-                                                        tr(lang, &format!("Unmuted {title}"), &format!("تم إلغاء كتم {title}")),
+                                                        tr(
+                                                            lang,
+                                                            &format!("Unmuted {title}"),
+                                                            &format!("تم إلغاء كتم {title}"),
+                                                        ),
                                                         Instant::now(),
                                                     ));
                                                 }
@@ -169,7 +482,11 @@ impl PrismDeckApp {
                                                         self.muted_entry_ids.insert(id.clone());
                                                     } else {
                                                         self.toast = Some((
-                                                            tr(lang, "No audio stream active yet", "لا يوجد صوت نشط حالياً"),
+                                                            tr(
+                                                                lang,
+                                                                "No audio stream active yet",
+                                                                "لا يوجد صوت نشط حالياً",
+                                                            ),
                                                             Instant::now(),
                                                         ));
                                                     }
@@ -177,20 +494,21 @@ impl PrismDeckApp {
                                             }
                                         }
 
-                                        let confirming = self.confirm_kill_id.as_deref() == Some(id.as_str());
+                                        let confirming =
+                                            self.confirm_kill_id.as_deref() == Some(id.as_str());
                                         let btn_txt = if confirming {
                                             tr(lang, "Confirm?", "تأكيد؟")
                                         } else {
                                             tr(lang, "Kill", "إنهاء")
                                         };
                                         let btn = egui::Button::new(
-                                            egui::RichText::new(btn_txt)
-                                                .size(10.5)
-                                                .color(if confirming {
+                                            egui::RichText::new(btn_txt).size(10.5).color(
+                                                if confirming {
                                                     Color32::WHITE
                                                 } else {
                                                     Color32::from_rgb(248, 113, 113)
-                                                }),
+                                                },
+                                            ),
                                         )
                                         .fill(if confirming {
                                             Color32::from_rgb(220, 38, 38)
@@ -209,45 +527,224 @@ impl PrismDeckApp {
                                 });
                             });
                     }
-
-                    // Quick Genre Tag filter chips (only shown when at least 1 game has a tag)
-                    if !tags.is_empty() {
-                        Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(15, 20, 34, 205))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 52)))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::symmetric(8, 4))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_label(
-                                            self.active_tag.is_none(),
-                                            egui::RichText::new(tr(lang, "All", "الكل")).size(11.0),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.active_tag = None;
-                                        self.scroll_target = 0.0;
-                                    }
-                                    for tag in &tags {
-                                        let selected = self
-                                            .active_tag
-                                            .as_deref()
-                                            .map(|a| a.eq_ignore_ascii_case(tag))
-                                            .unwrap_or(false);
-                                        if ui.selectable_label(selected, egui::RichText::new(tag).size(11.0)).clicked() {
-                                            self.active_tag = if selected {
-                                                None
-                                            } else {
-                                                Some(tag.clone())
-                                            };
-                                            self.scroll_target = 0.0;
-                                        }
-                                    }
-                                });
-                            });
-                    }
                 });
             });
+    }
+
+    /// Liquid Glass Local Playtime Dashboard modal showing Top 5 most-played games
+    /// and a 30-day local activity heatmap calculated from `games.json`.
+    pub(crate) fn draw_playtime_dashboard(&mut self, ctx: &Context) {
+        let lang = self.config.language;
+        let (vp_w, vp_h) = self.vp_size();
+        let pill = self.current_pill_rect();
+        let style = self.glass_menu_style();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let (pivot, anchor) = match self.dock_edge {
+            DockEdge::Bottom => (
+                Align2::CENTER_BOTTOM,
+                Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).clamp(24.0, vp_h - 24.0)),
+            ),
+            DockEdge::Left => (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 12.0, vp_h * 0.5)),
+            DockEdge::Right => (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 12.0, vp_h * 0.5)),
+        };
+
+        let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let mut top_games: Vec<(String, u64, [u8; 3])> = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game && e.total_play_secs > 0)
+            .map(|e| (e.title.clone(), e.total_play_secs, e.accent_rgb))
+            .collect();
+        top_games.sort_by(|a, b| b.1.cmp(&a.1));
+        top_games.truncate(5);
+        let max_secs = top_games.first().map(|g| g.1).unwrap_or(1).max(1);
+        let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+
+        let mut day_map = self.config.daily_play_secs.clone();
+        for e in &self.config.entries {
+            if let Some(lp) = e.last_played_unix {
+                let k = crate::storage::unix_to_date_key(lp);
+                day_map.entry(k).or_insert(e.total_play_secs.min(3600));
+            }
+        }
+        let today_unix = now_unix();
+        let mut days_30: Vec<(String, u64)> = Vec::with_capacity(30);
+        for d in (0..30u64).rev() {
+            let ts = today_unix.saturating_sub(d * 86_400);
+            let k = crate::storage::unix_to_date_key(ts);
+            let secs = day_map.get(&k).copied().unwrap_or(0);
+            days_30.push((k, secs));
+        }
+        let max_day = days_30.iter().map(|(_, s)| *s).max().unwrap_or(1).max(1);
+
+        let area_resp = egui::Area::new(egui::Id::new("prismdeck_playtime_dashboard"))
+            .pivot(pivot)
+            .fixed_pos(anchor)
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(310.0);
+                        crate::ui::menus::paint_glass_menu_sheen(ui, style.sheen);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "Playtime Dashboard",
+                                    "لوحة وقت اللعب",
+                                ))
+                                .strong()
+                                .size(13.0)
+                                .color(style.title_accent),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("x").clicked() {
+                                    close_now = true;
+                                }
+                                ui.label(
+                                    egui::RichText::new(crate::storage::format_playtime(total_secs))
+                                        .size(11.0)
+                                        .color(style.muted),
+                                );
+                            });
+                        });
+                        crate::ui::menus::glass_divider(ui);
+
+                        ui.label(
+                            egui::RichText::new(tr(
+                                lang,
+                                "Top 5 Most-Played",
+                                "أكثر 5 ألعاب لعباً",
+                            ))
+                            .strong()
+                            .size(11.0)
+                            .color(style.text),
+                        );
+                        ui.add_space(3.0);
+                        if top_games.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "No tracked playtime yet",
+                                    "لا يوجد وقت لعب مسجّل بعد",
+                                ))
+                                .size(10.5)
+                                .color(style.muted),
+                            );
+                        } else {
+                            for (title, secs, rgb) in &top_games {
+                                let frac = (*secs as f32 / max_secs as f32).clamp(0.05, 1.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(crate::ui::helpers::truncate_str(
+                                            title, 22,
+                                        ))
+                                        .size(11.0)
+                                        .color(style.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    crate::storage::format_playtime(*secs),
+                                                )
+                                                .size(10.5)
+                                                .color(style.muted),
+                                            );
+                                        },
+                                    );
+                                });
+                                let (bar_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 5.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    bar_rect,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                );
+                                let fill_r = Rect::from_min_size(
+                                    bar_rect.min,
+                                    Vec2::new(bar_rect.width() * frac, bar_rect.height()),
+                                );
+                                ui.painter().rect_filled(
+                                    fill_r,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                                );
+                                ui.add_space(2.0);
+                            }
+                        }
+
+                        crate::ui::menus::glass_divider(ui);
+                        ui.label(
+                            egui::RichText::new(tr(
+                                lang,
+                                "30-Day Activity Heatmap",
+                                "خريطة نشاط 30 يوماً",
+                            ))
+                            .strong()
+                            .size(11.0)
+                            .color(style.text),
+                        );
+                        ui.add_space(4.0);
+                        for row in days_30.chunks(10) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (date_key, secs) in row {
+                                    let intensity = if *secs == 0 {
+                                        0.0
+                                    } else {
+                                        (*secs as f32 / max_day as f32).clamp(0.22, 1.0)
+                                    };
+                                    let fill = if intensity <= 0.01 {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(
+                                            56,
+                                            189,
+                                            248,
+                                            (60.0 + intensity * 195.0).round() as u8,
+                                        )
+                                    };
+                                    let (cell, resp) =
+                                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                    ui.painter().rect_filled(cell, CornerRadius::same(5), fill);
+                                    resp.on_hover_text(format!(
+                                        "{date_key}: {}",
+                                        crate::storage::format_playtime(*secs)
+                                    ));
+                                }
+                            });
+                            ui.add_space(2.0);
+                        }
+                    });
+            });
+
+        if ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.expand(4.0).contains(p) {
+                    close_now = true;
+                }
+            }
+        }
+        if close_now {
+            self.playtime_dashboard_open = false;
+            ctx.request_repaint();
+        }
     }
 }

@@ -59,11 +59,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
     GWL_EXSTYLE, GW_HWNDNEXT, HICON, HWND_TOPMOST, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 const HOTKEY_ID: i32 = 0x5044;
@@ -318,8 +319,9 @@ pub fn ensure_tool_window_exstyle(hwnd_raw: isize) {
     }
 }
 
-/// Toggles click-through (`WS_EX_TRANSPARENT`) directly without letting winit
+/// Toggles click-through (`WS_EX_TRANSPARENT | WS_EX_LAYERED`) directly without letting winit
 /// rebuild `GWL_EXSTYLE` with `WS_EX_APPWINDOW` (`window_state.rs:274`).
+/// `WS_EX_LAYERED` + `SWP_FRAMECHANGED` are required on Windows for mouse/scroll passthrough.
 pub fn set_mouse_passthrough(hwnd_raw: isize, passthrough: bool) {
     if hwnd_raw == 0 {
         return;
@@ -329,13 +331,23 @@ pub fn set_mouse_passthrough(hwnd_raw: isize, passthrough: bool) {
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let mut desired =
             (ex_style | (WS_EX_TOOLWINDOW.0 as isize)) & !(WS_EX_APPWINDOW.0 as isize);
+        let pass_bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
         if passthrough {
-            desired |= WS_EX_TRANSPARENT.0 as isize;
+            desired |= pass_bits;
         } else {
-            desired &= !(WS_EX_TRANSPARENT.0 as isize);
+            desired &= !pass_bits;
         }
         if desired != ex_style {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }
@@ -1449,6 +1461,10 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 exe_name,
                 tracked_process: None,
                 tag: None,
+                tags: Vec::new(),
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
@@ -1533,6 +1549,10 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 exe_name,
                 tracked_process: None,
                 tag: None,
+                tags: Vec::new(),
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
@@ -1599,6 +1619,10 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         exe_name: None,
         tracked_process: None,
         tag: None,
+        tags: Vec::new(),
+        manual_tags: false,
+        pinned: false,
+        notes: String::new(),
         run_as_admin: false,
         high_priority: false,
         save_dir: None,

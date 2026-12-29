@@ -11,20 +11,6 @@ pub enum Language {
 }
 
 impl Language {
-    pub fn label(self) -> String {
-        match self {
-            Language::En => "EN".to_string(),
-            Language::Ar => shape_rtl("العربية"),
-        }
-    }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Language::En => Language::Ar,
-            Language::Ar => Language::En,
-        }
-    }
-
     pub fn is_rtl(self) -> bool {
         self == Language::Ar
     }

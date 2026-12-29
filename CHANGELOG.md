@@ -2,6 +2,18 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.10] - 2026-12-29
+
+### Added
+- **Two-Column Liquid Glass Settings Panel (`src/ui/settings.rs`):** Full GLSL 330 SDF frosted refraction behind a compact 5-tab settings panel (`Appearance`, `Display`, `Controls`, `Library`, `About & Stats`) with instant cross-category search, visual monitor dock-edge selector, custom **Glass Presets** (save/apply/delete), and mirrored Arabic/RTL layout.
+- **Detached Floating Liquid Glass Collections Pill (`src/ui/hud.rs`, `src/app.rs`):** Keyboard-revealed (`Tab`, `Shift+Tab`, `Ctrl+1..9`) floating Liquid Glass collection switcher with auto-hide (~2s), hover-to-keep-open, multi-tag collections (`tags`, `manual_tags`), and an inward dock-edge active-filter glow dot.
+- **Local Playtime Dashboard & 30-Day Heatmap (`src/ui/hud.rs`):** Top 5 most-played games with accent-tinted progress bars and a 30-day activity heatmap computed strictly locally from `games.json` (`daily_play_secs`).
+- **Hold-to-Reorder Icons with Configurable Hold Time (`src/ui/dock.rs`, `src/ui/settings.rs`, `src/storage.rs`):** Hold left-click on any icon (`0.3s–5.0s`, default `2.0s`, editable in Settings → Controls) with a charging progress ring to lift, jiggle siblings, drag-reorder live (with edge auto-scroll), and persist the custom order without launching.
+- **Library Quality of Life (`src/storage.rs`, `src/scanner.rs`, `src/ui/dock.rs`, `src/ui/menus.rs`, `src/ui/scan_picker.rs`):** Pin to Front (`pinned`), Game Sort Order (`Custom`, `Recent`, `Most Played`, `A–Z`), Personal Notes (shown in hover tooltips), Smart Multi-Monitor Summon (follows cursor monitor), zero-overhead startup Auto-Detect New Games (`+N` badge + Dismiss to `ignored_detected_paths`), and Broken Path Detector (dimmed icon + amber `!` warning badge).
+
+### Fixed
+- **Pass-Through & Pill Scrolling (`src/win_utils.rs`, `src/ui/dock.rs`):** Added `WS_EX_LAYERED` alongside `WS_EX_TRANSPARENT` plus `SetWindowPos(..., SWP_FRAMECHANGED)` in `set_mouse_passthrough()` so mouse scrolling and clicks pass cleanly to underlying apps while the island is open (without re-introducing `WS_EX_APPWINDOW`), and read `raw_scroll_delta` alongside `smooth_scroll_delta` for crisp wheel scrolling inside overflowing pills.
+
 ## [1.3.0-beta.9] - 2026-12-29
 
 ### Added
