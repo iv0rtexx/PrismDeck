@@ -132,10 +132,10 @@ To verify a downloaded `PrismDeck.exe`:
 Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 ```
 
-- **Current `v1.1.0` local build SHA-256:** `914d1aa661e641db38062b8b3c386f234ff4790765a3afedd513ff29e4245cfc`
-- **VirusTotal Lookup:** https://www.virustotal.com/gui/file/914d1aa661e641db38062b8b3c386f234ff4790765a3afedd513ff29e4245cfc
+- **Current `v1.1.0` GitHub Release (MSVC) SHA-256:** `e87f85716e7b520370f7e21b5986085cedf2c18eba0445d5cd5f828328743c22`
+- **VirusTotal Lookup (MSVC release):** https://www.virustotal.com/gui/file/e87f85716e7b520370f7e21b5986085cedf2c18eba0445d5cd5f828328743c22
 
-*(Note: Unsigned Rust binaries can occasionally trigger heuristic false positives in some AV engines. If a future CI MSVC rebuild replaces the release asset, compare against the attached `SHA256SUMS.txt` on the release page.)*
+*(Note: Unsigned Rust binaries that register global hotkeys, capture screen backdrops for glass refraction, track child processes, and manage startup entries can occasionally trigger heuristic false positives in some AV engines. You can always audit the source and run `cargo build --release` yourself.)*
 
 ## License
 
