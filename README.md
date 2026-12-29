@@ -33,6 +33,12 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
 ## Preview
 
 <p align="center">
+  <img src="docs/preview-demo.gif" alt="PrismDeck 8-Second Real-App Demo — Magnetic Hover, Scroll Chevrons, Liquid-Glass Menu & Rose Tint" width="88%" />
+  <br />
+  <sub><em>Real 8-second capture — magnetic hover, capped-pill <code>‹</code>/<code>›</code> scrolling across 9 items, <code>BETA</code> liquid-glass menu, and live Rose color tint</em></sub>
+</p>
+
+<p align="center">
   <img src="docs/preview-bottom.png" alt="PrismDeck Bottom Horizontal Liquid-Glass Dock (Aurora Theme)" width="88%" />
   <br />
   <sub><em>Horizontal bottom dock — real GLSL 330 Aurora liquid-glass refraction over a dark studio grid</em></sub>
@@ -66,7 +72,7 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
 - **Companion Launcher Sweeper:** Optional per-game **`Auto-close Launcher...`** toggle (`Options`) that cleanly closes lingering storefront launchers (`epicgameslauncher.exe`, `eadesktop.exe`, `upc.exe`, etc.) **15 seconds** after the game exits — even while PrismDeck is hidden.
 - **Expanded PC Game Scanner + Review Picker (`src/scanner.rs`):** Asynchronously scans **Steam**, **Epic Games**, **GOG Galaxy**, **Ubisoft Connect**, **Battle.net**, **Xbox / PC Game Pass**, **Riot Client**, Desktop/Start Menu shortcuts (`.lnk`/`.url`), and game folders across all fixed drives. **Never auto-adds blindly** — opens a filterable glass review panel where you check only the games you want.
 - **Raycast-Style Instant Type-to-Launch & `1`–`9`:** Open with `Alt + G` and start typing — press **`Enter`** to launch the top match immediately, or tap `1`–`9` while search is empty.
-- **Custom Icon Override & Smooth Scroll Overflow:** Pick any `.png`, `.ico`, `.bmp`, or `.exe` in `Options → Custom Icon...` (with automatic aura color resampling and `Reset Icon`). Libraries with 20+ games scroll smoothly inside the pill with the mouse wheel.
+- **Custom Icon Override & Capped-Pill Scrolling:** Pick any `.png`, `.ico`, `.bmp`, or `.exe` in `Options → Custom Icon...` (with automatic aura color resampling and `Reset Icon`). The dock stays capped at a sleek compact size (`580px` horizontal / `520px` vertical) no matter how big your library gets — scroll smoothly with the mouse wheel or clickable `‹` / `›` chevrons and a hairline progress thumb.
 - **Clean Portable Folder:** Keeps `games.json` / `games.json.bak` beside `PrismDeck.exe` and stores the rebuildable icon cache cleanly under **`%LOCALAPPDATA%\PrismDeck\icon_cache`** (with automatic one-time migration).
 - **Extras:** Adaptive Icon-Color Aura, Vector Prism Star Roulette (`Surprise Me`), Golden Playtime Crown, Active-Session **Now Playing** HUD with live timer & two-click **Force Kill**, Genre Tags filter bar, per-game **Run as Admin** / **High CPU** / **Save Folder**, reliable `Open Install Folder` (`raw_arg` `/select,"..."` + URI fallback), manual **`Check for Updates...`** (zero background network calls), single-instance guard, system tray icon, and **`Start with Windows`**.
 
@@ -80,7 +86,7 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
 | Hide Dock / Close Menu / Cancel Roulette | `Esc` |
 | Type-to-Launch Search | Start typing while dock is open → `Enter` to launch |
 | Instant Launch Visible Game | `1` – `9` while search is empty |
-| Scroll Large Libraries | Mouse wheel over dock |
+| Scroll Large Libraries | Mouse wheel over dock or click `‹` / `›` chevrons |
 | Launch Game / Launcher | Left-click icon |
 | Rename Hovered Icon | `F2` or right-click → `Rename Icon...` |
 | Toggle / Close Context Menu | Right-click same icon or dock background again |

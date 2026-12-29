@@ -47,6 +47,8 @@ const VP_VERT_H: f32 = 980.0;
 const PILL_EDGE_PAD: f32 = 24.0;
 const SCREEN_GAP_LOGICAL: f32 = 14.0;
 const PILL_THICKNESS: f32 = 80.0;
+const MAX_PILL_HORIZ_LEN: f32 = 580.0;
+const MAX_PILL_VERT_LEN: f32 = 520.0;
 const PILL_COLLAPSED_LEN: f32 = 170.0;
 const PILL_COLLAPSED_THICK: f32 = 30.0;
 const ICON_BASE: f32 = 46.0;
@@ -1078,9 +1080,9 @@ impl PrismDeckApp {
         let span = g_len + div_len + l_len + roulette_len + add_len + 36.0;
 
         if is_vertical_edge(self.dock_edge) {
-            (PILL_THICKNESS, span.clamp(190.0, VP_VERT_H - 60.0))
+            (PILL_THICKNESS, span.clamp(190.0, MAX_PILL_VERT_LEN))
         } else {
-            (span.clamp(250.0, VP_HORIZ_W - 60.0), PILL_THICKNESS)
+            (span.clamp(250.0, MAX_PILL_HORIZ_LEN), PILL_THICKNESS)
         }
     }
 
@@ -1833,16 +1835,21 @@ impl PrismDeckApp {
         let roulette_len = if show_roulette { ACTION_BTN_SPAN } else { 0.0 };
         let total_span = g_len + div_len + l_len + roulette_len + ACTION_BTN_SPAN;
 
-        // Smooth mouse-wheel scroll overflow for 20+ games!
-        let inner_avail = (if vertical { pill.height() } else { pill.width() } - 28.0).max(60.0);
-        let max_scroll = (total_span - inner_avail).max(0.0);
+        // Smooth mouse-wheel + clickable chevron scroll overflow so large libraries
+        // NEVER stretch or ruin the compact Dynamic Island pill shape!
+        let max_len = if vertical { MAX_PILL_VERT_LEN } else { MAX_PILL_HORIZ_LEN };
+        let overflows = total_span > (max_len - 28.0);
+        let side_pad = if overflows { 32.0 } else { 14.0 };
+        let inner_avail = (if vertical { pill.height() } else { pill.width() } - side_pad * 2.0).max(60.0);
+        let max_scroll = if overflows { (total_span - inner_avail).max(0.0) } else { 0.0 };
+
         if max_scroll > 1.0 && !menu_open {
             if let Some(p) = local_ptr {
                 if pill.expand(12.0).contains(p) {
                     let sd = ui.input(|i| i.smooth_scroll_delta);
                     let delta = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
                     if delta.abs() > 0.1 {
-                        self.scroll_target = (self.scroll_target - delta * 1.4).clamp(0.0, max_scroll);
+                        self.scroll_target = (self.scroll_target - delta * 1.45).clamp(0.0, max_scroll);
                         needs_anim = true;
                     }
                 }
@@ -1858,7 +1865,7 @@ impl PrismDeckApp {
         }
 
         let mut cursor = if max_scroll > 1.0 {
-            (if vertical { pill.min.y } else { pill.min.x }) + 14.0 - self.scroll_offset
+            (if vertical { pill.min.y } else { pill.min.x }) + side_pad - self.scroll_offset
         } else if vertical {
             pill.center().y - total_span * 0.5
         } else {
@@ -1877,36 +1884,15 @@ impl PrismDeckApp {
         let mut hovered_aura: Option<[f32; 3]> = None;
         let mut slot_index: usize = 0;
 
-        // Subtle glass scroll-overflow indicators when more icons exist off-screen
-        if max_scroll > 1.0 {
-            let ind_col = Color32::from_rgba_unmultiplied(210, 232, 255, (155.0 * self.opacity) as u8);
-            if self.scroll_offset > 4.0 {
-                let pt = if vertical {
-                    Pos2::new(pill.center().x, pill.min.y + 8.0)
-                } else {
-                    Pos2::new(pill.min.x + 8.0, pill.center().y)
-                };
-                ui.painter().circle_filled(pt, 2.6, ind_col);
-            }
-            if self.scroll_offset < max_scroll - 4.0 {
-                let pt = if vertical {
-                    Pos2::new(pill.center().x, pill.max.y - 8.0)
-                } else {
-                    Pos2::new(pill.max.x - 8.0, pill.center().y)
-                };
-                ui.painter().circle_filled(pt, 2.6, ind_col);
-            }
-        }
-
         let clip_rect = if vertical {
             Rect::from_min_max(
-                Pos2::new(0.0, pill.min.y + 6.0),
-                Pos2::new(self.vp_size().0, pill.max.y - 6.0),
+                Pos2::new(0.0, pill.min.y + side_pad - 4.0),
+                Pos2::new(self.vp_size().0, pill.max.y - side_pad + 4.0),
             )
         } else {
             Rect::from_min_max(
-                Pos2::new(pill.min.x + 6.0, 0.0),
-                Pos2::new(pill.max.x - 6.0, self.vp_size().1),
+                Pos2::new(pill.min.x + side_pad - 4.0, 0.0),
+                Pos2::new(pill.max.x - side_pad + 4.0, self.vp_size().1),
             )
         };
         let _clip_guard_used = max_scroll > 1.0;
@@ -2128,6 +2114,71 @@ impl PrismDeckApp {
 
         if _clip_guard_used {
             ui.set_clip_rect(prev_clip);
+        }
+
+        // Tactile clickable scroll chevrons + hairline scroll thumb when library overflows!
+        if max_scroll > 1.0 && !menu_open {
+            let can_prev = self.scroll_offset > 2.0;
+            let can_next = self.scroll_offset < max_scroll - 2.0;
+            let (prev_pos, next_pos) = if vertical {
+                (
+                    Pos2::new(pill.center().x, pill.min.y + 13.0),
+                    Pos2::new(pill.center().x, pill.max.y - 13.0),
+                )
+            } else {
+                (
+                    Pos2::new(pill.min.x + 13.0, pill.center().y),
+                    Pos2::new(pill.max.x - 13.0, pill.center().y),
+                )
+            };
+            let prev_r = Rect::from_center_size(prev_pos, Vec2::splat(22.0));
+            let next_r = Rect::from_center_size(next_pos, Vec2::splat(22.0));
+            let prev_resp = ui.interact(prev_r, ui.id().with("scroll_prev"), Sense::click());
+            let next_resp = ui.interact(next_r, ui.id().with("scroll_next"), Sense::click());
+            let prev_a = if can_prev { if prev_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
+            let next_a = if can_next { if next_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
+            draw_scroll_chevron(
+                ui.painter(),
+                prev_pos,
+                vertical,
+                true,
+                Color32::from_rgba_unmultiplied(232, 242, 255, (prev_a * self.opacity) as u8),
+            );
+            draw_scroll_chevron(
+                ui.painter(),
+                next_pos,
+                vertical,
+                false,
+                Color32::from_rgba_unmultiplied(232, 242, 255, (next_a * self.opacity) as u8),
+            );
+            if prev_resp.clicked() && can_prev {
+                self.scroll_target = (self.scroll_target - ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                needs_anim = true;
+            }
+            if next_resp.clicked() && can_next {
+                self.scroll_target = (self.scroll_target + ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                needs_anim = true;
+            }
+
+            // Ultra-subtle hairline scroll thumb along bottom (or inner vertical) edge
+            let ratio = (inner_avail / total_span).clamp(0.16, 0.92);
+            let frac = (self.scroll_offset / max_scroll).clamp(0.0, 1.0);
+            let track_len = (inner_avail - 24.0).max(40.0);
+            let thumb_len = track_len * ratio;
+            let thumb_off = (track_len - thumb_len) * frac;
+            let track_col = Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * self.opacity) as u8);
+            let thumb_col = Color32::from_rgba_unmultiplied(220, 238, 255, (118.0 * self.opacity) as u8);
+            if vertical {
+                let x = if self.dock_edge == DockEdge::Left { pill.max.x - 5.5 } else { pill.min.x + 5.5 };
+                let t0 = pill.center().y - track_len * 0.5;
+                ui.painter().line_segment([Pos2::new(x, t0), Pos2::new(x, t0 + track_len)], Stroke::new(2.0_f32, track_col));
+                ui.painter().line_segment([Pos2::new(x, t0 + thumb_off), Pos2::new(x, t0 + thumb_off + thumb_len)], Stroke::new(2.2_f32, thumb_col));
+            } else {
+                let y = pill.max.y - 5.5;
+                let x0 = pill.center().x - track_len * 0.5;
+                ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x0 + track_len, y)], Stroke::new(2.0_f32, track_col));
+                ui.painter().line_segment([Pos2::new(x0 + thumb_off, y), Pos2::new(x0 + thumb_off + thumb_len, y)], Stroke::new(2.2_f32, thumb_col));
+            }
         }
 
         // Update Adaptive Prism Aura target smoothly
@@ -3827,6 +3878,7 @@ impl PrismDeckApp {
                                 ui.horizontal(|ui| {
                                     if ui.selectable_label(self.active_tag.is_none(), egui::RichText::new("All").size(11.0)).clicked() {
                                         self.active_tag = None;
+                                        self.scroll_target = 0.0;
                                     }
                                     for tag in &tags {
                                         let selected = self
@@ -3840,6 +3892,7 @@ impl PrismDeckApp {
                                             } else {
                                                 Some(tag.clone())
                                             };
+                                            self.scroll_target = 0.0;
                                         }
                                     }
                                 });
@@ -4426,6 +4479,20 @@ fn egui_key_to_vk(key: egui::Key) -> Option<u32> {
         _ => return None,
     };
     Some(vk)
+}
+
+fn draw_scroll_chevron(painter: &egui::Painter, c: Pos2, vertical: bool, is_prev: bool, color: Color32) {
+    let s = 4.2;
+    let stroke = Stroke::new(1.7_f32, color);
+    if vertical {
+        let dir = if is_prev { -1.0 } else { 1.0 };
+        painter.line_segment([Pos2::new(c.x - s, c.y - dir * 2.0), Pos2::new(c.x, c.y + dir * 2.4)], stroke);
+        painter.line_segment([Pos2::new(c.x, c.y + dir * 2.4), Pos2::new(c.x + s, c.y - dir * 2.0)], stroke);
+    } else {
+        let dir = if is_prev { -1.0 } else { 1.0 };
+        painter.line_segment([Pos2::new(c.x - dir * 2.0, c.y - s), Pos2::new(c.x + dir * 2.4, c.y)], stroke);
+        painter.line_segment([Pos2::new(c.x + dir * 2.4, c.y), Pos2::new(c.x - dir * 2.0, c.y + s)], stroke);
+    }
 }
 
 fn draw_prism_star(painter: &egui::Painter, center: Pos2, outer_r: f32, angle: f32, color: Color32) {
