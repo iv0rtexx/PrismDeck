@@ -1,0 +1,1035 @@
+use crate::app::{MenuMode, EntryMenuState, PrismDeckApp};
+use crate::i18n::tr;
+use crate::liquid_glass::GlassUniforms;
+use crate::storage::{
+    format_last_played_lang, format_playtime, format_session_timer, now_unix, DockEdge,
+    EntryCategory, GameEntry, GlassTheme,
+};
+use crate::ui::helpers::{
+    ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN, ICON_BASE,
+    ICON_STEP, LAUNCH_PULSE_SECS, MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_THICKNESS,
+    RIPPLE_SECS,
+};
+use crate::win_utils::window_rect_physical;
+use eframe::egui_glow;
+use egui::{
+    Align2, Color32, Context, CornerRadius, FontId, PaintCallback, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
+};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+impl PrismDeckApp {
+    pub(crate) fn paint_liquid_glass_shader(&self, ui: &mut egui::Ui, pill: Rect, local_ptr: Option<Pos2>) {
+        let (vp_w, vp_h) = self.vp_size();
+        let (accent_rgb, accent_strength) = if let Some(ref info) = self.launching {
+            let t = info.started.elapsed().as_secs_f32();
+            let pulse = (t * 4.5).sin() * 0.25 + 0.75;
+            (
+                [
+                    f32::from(info.accent.r()) / 255.0,
+                    f32::from(info.accent.g()) / 255.0,
+                    f32::from(info.accent.b()) / 255.0,
+                ],
+                pulse,
+            )
+        } else if let Some(ref rip) = self.ripple {
+            let p = (rip.started.elapsed().as_secs_f32() / RIPPLE_SECS).clamp(0.0, 1.0);
+            let rip_str = (1.0 - p) * 0.92;
+            if rip_str >= self.aura_strength {
+                (rip.accent, rip_str)
+            } else {
+                (self.aura_rgb, self.aura_strength)
+            }
+        } else {
+            (self.aura_rgb, self.aura_strength)
+        };
+
+        let (ripple_origin, ripple_progress) = match self.ripple {
+            Some(ref r) => {
+                let p = (r.started.elapsed().as_secs_f32() / RIPPLE_SECS).clamp(0.0, 1.0);
+                (r.origin, p)
+            }
+            None => ([pill.center().x, pill.center().y], 0.0),
+        };
+
+        let (cursor_local, cursor_active) = match local_ptr {
+            Some(p) if pill.expand(36.0).contains(p) => ([p.x, p.y], 1.0),
+            Some(p) => ([p.x, p.y], 0.0),
+            None => ([pill.center().x, pill.center().y], 0.0),
+        };
+
+        let backdrop_subrect = {
+            let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+            match (
+                window_rect_physical(hwnd),
+                self.backdrop_slot.lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
+                }),
+            ) {
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
+                    (wrc.0 - bx) as f32 / bw as f32,
+                    (wrc.1 - by) as f32 / bh as f32,
+                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
+                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
+                ],
+                _ => [0.0, 0.0, 1.0, 1.0],
+            }
+        };
+
+        let theme = self.config.glass_theme;
+        let tint_rgb = theme.rgb(self.config.glass_custom_hue);
+        let tint_amount = match theme {
+            GlassTheme::Adaptive => self.config.glass_tint * 0.25,
+            GlassTheme::Aurora => self.config.glass_tint.max(0.45),
+            _ => self.config.glass_tint,
+        };
+        let uniforms = GlassUniforms {
+            rect: pill,
+            radius: 30.0_f32.min(pill.width().min(pill.height()) * 0.48),
+            opacity: self.opacity,
+            time: self.app_start.elapsed().as_secs_f32(),
+            cursor_local,
+            cursor_active,
+            accent_rgb,
+            accent_strength,
+            ripple_origin,
+            ripple_progress,
+            snapped_center: if self.drag_snapped_center { 1.0 } else { 0.0 },
+            backdrop_subrect,
+            tint_rgb,
+            tint_amount,
+            frost: self.config.glass_frost,
+            is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
+            aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
+        };
+
+        let renderer = Arc::clone(&self.glass_renderer);
+        let backdrop = Arc::clone(&self.backdrop_slot);
+        let cb = PaintCallback {
+            rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h)),
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                if let Ok(mut guard) = renderer.lock() {
+                    if let Some(ref mut r) = *guard {
+                        r.paint(painter.gl(), &info, &uniforms, &backdrop);
+                    }
+                }
+            })),
+        };
+        ui.painter().add(cb);
+    }
+
+    pub(crate) fn draw_pill(&mut self, ctx: &Context, ui: &mut egui::Ui, dt: f32) -> bool {
+        let mut needs_anim = false;
+        if self.opacity <= 0.005 {
+            return false;
+        }
+        let pill = self.current_pill_rect();
+        let alpha = (self.opacity * 255.0).round() as u8;
+        let vertical = is_vertical_edge(self.dock_edge);
+
+        let local_ptr = ui.input(|i| i.pointer.hover_pos()).or_else(|| {
+            self.cursor_local
+                .lock()
+                .ok()
+                .and_then(|c| *c)
+                .map(|p| Pos2::new(p[0], p[1]))
+        });
+
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if has_shader {
+            self.paint_liquid_glass_shader(ui, pill, local_ptr);
+        } else {
+            ui.painter().rect_filled(
+                pill,
+                CornerRadius::same(28),
+                Color32::from_rgba_unmultiplied(16, 20, 34, (195.0 * self.opacity) as u8),
+            );
+        }
+
+        let menu_open = self.entry_menu.is_some() || self.dock_menu_pos.is_some();
+        if self.is_open && !self.dragging_anchor {
+            let bg_resp = ui.interact(pill, ui.id().with("pill_bg"), Sense::click_and_drag());
+            if bg_resp.secondary_clicked() {
+                // Right-click again on dock background smoothly toggles the menu closed!
+                if self.dock_menu_pos.is_some() && !self.dock_menu_closing {
+                    self.dock_menu_closing = true;
+                } else {
+                    self.entry_menu = None;
+                    self.entry_menu_closing = false;
+                    self.dock_menu_pos = local_ptr.or(Some(pill.center()));
+                    self.dock_menu_just_opened = true;
+                    self.dock_menu_glass_mode = false;
+                    self.dock_menu_closing = false;
+                    self.dock_menu_anim = 0.0;
+                }
+                ctx.request_repaint();
+            }
+            if !menu_open {
+                self.handle_drag_reposition(ctx, &bg_resp);
+            }
+        } else if self.dragging_anchor {
+            let bg_resp = ui.interact(pill, ui.id().with("pill_bg"), Sense::click_and_drag());
+            self.handle_drag_reposition(ctx, &bg_resp);
+        }
+
+        // Launching neon pulse view
+        if let Some(ref info) = self.launching {
+            if self.width > 120.0 && self.height > 56.0 {
+                let painter = ui.painter();
+                let elapsed = info.started.elapsed().as_secs_f32();
+                let progress = (elapsed / LAUNCH_PULSE_SECS).clamp(0.0, 1.0);
+                let text = format!("Launching\n{}", info.title);
+                let flat_text = format!("Launching {}...", info.title);
+                let pulse = (elapsed * 6.0).sin() * 0.5 + 0.5;
+                if vertical {
+                    painter.circle_filled(
+                        Pos2::new(pill.center().x, pill.min.y + 20.0),
+                        4.5 + pulse * 1.5,
+                        Color32::from_rgba_unmultiplied(info.accent.r(), info.accent.g(), info.accent.b(), alpha),
+                    );
+                    painter.text(
+                        Pos2::new(pill.center().x, pill.center().y + 6.0),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::proportional(13.0),
+                        Color32::from_rgba_unmultiplied(245, 248, 255, alpha),
+                    );
+                } else {
+                    painter.circle_filled(
+                        Pos2::new(pill.min.x + 28.0, pill.center().y - 3.0),
+                        4.5 + pulse * 1.5,
+                        Color32::from_rgba_unmultiplied(info.accent.r(), info.accent.g(), info.accent.b(), alpha),
+                    );
+                    painter.text(
+                        Pos2::new(pill.center().x + 8.0, pill.center().y - 3.0),
+                        Align2::CENTER_CENTER,
+                        flat_text,
+                        FontId::proportional(14.0),
+                        Color32::from_rgba_unmultiplied(245, 248, 255, alpha),
+                    );
+                }
+                let bar_w = (pill.width() - 48.0).max(20.0);
+                let track = Rect::from_min_size(Pos2::new(pill.min.x + 24.0, pill.max.y - 12.0), Vec2::new(bar_w, 2.5));
+                let bar = Rect::from_min_size(Pos2::new(pill.min.x + 24.0, pill.max.y - 12.0), Vec2::new(bar_w * progress, 2.5));
+                painter.rect_filled(track, CornerRadius::same(2), Color32::from_rgba_unmultiplied(255, 255, 255, (38.0 * self.opacity) as u8));
+                painter.rect_filled(bar, CornerRadius::same(2), Color32::from_rgba_unmultiplied(info.accent.r(), info.accent.g(), info.accent.b(), alpha));
+                return true;
+            }
+        }
+
+        if !self.is_open || (vertical && self.height < 130.0) || (!vertical && self.width < 180.0) {
+            return needs_anim;
+        }
+
+        if self.open_anim_start.elapsed().as_secs_f32() < 0.85 {
+            needs_anim = true;
+        }
+        // Throttle Aurora shimmer to ~8 fps instead of spinning 60 fps forever (~8x less GPU!)
+        if self.config.glass_theme == GlassTheme::Aurora && self.is_open && self.opacity > 0.02 {
+            ctx.request_repaint_after(Duration::from_millis(125));
+        }
+
+        let games = self.visible_games();
+        let launchers: Vec<GameEntry> = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Launcher)
+            .cloned()
+            .collect();
+
+        if games.is_empty() && launchers.is_empty() {
+            let lang = self.config.language;
+            let hk_str = self.config.hotkey.display();
+            let msg = if vertical {
+                "+"
+            } else if self.hotkey_warning {
+                return {
+                    let msg_w = tr(lang, &format!("{hk_str} busy  |  Click or right-click to add a game"), &format!("{hk_str} مشغول  |  انقر أو انقر يميناً لإضافة لعبة"));
+                    let empty_resp = ui.interact(pill, ui.id().with("empty_add"), Sense::click());
+                    ui.painter().text(
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        msg_w,
+                        FontId::proportional(13.0),
+                        Color32::from_rgba_unmultiplied(235, 242, 255, alpha),
+                    );
+                    if empty_resp.clicked() && !menu_open {
+                        self.pending_browse = true;
+                    } else if empty_resp.secondary_clicked() {
+                        self.dock_menu_pos = local_ptr.or(Some(pill.center()));
+                        self.dock_menu_just_opened = true;
+                        ctx.request_repaint();
+                    }
+                    needs_anim
+                };
+            } else {
+                return {
+                    let msg_w = tr(lang, &format!("+  Click to browse or drop .exe / .lnk / .url   |   {hk_str} toggle"), &format!("+  انقر للتصفّح أو أسقط .exe / .lnk / .url   |   {hk_str} للتبديل"));
+                    let empty_resp = ui.interact(pill, ui.id().with("empty_add"), Sense::click());
+                    ui.painter().text(
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        msg_w,
+                        FontId::proportional(13.0),
+                        Color32::from_rgba_unmultiplied(235, 242, 255, alpha),
+                    );
+                    if empty_resp.clicked() && !menu_open {
+                        self.pending_browse = true;
+                    } else if empty_resp.secondary_clicked() {
+                        self.dock_menu_pos = local_ptr.or(Some(pill.center()));
+                        self.dock_menu_just_opened = true;
+                        ctx.request_repaint();
+                    }
+                    needs_anim
+                };
+            };
+            let empty_resp = ui.interact(pill, ui.id().with("empty_add"), Sense::click());
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                msg,
+                FontId::proportional(if vertical { 24.0 } else { 13.0 }),
+                Color32::from_rgba_unmultiplied(235, 242, 255, alpha),
+            );
+            if empty_resp.clicked() && !menu_open {
+                self.pending_browse = true;
+            } else if empty_resp.secondary_clicked() {
+                self.dock_menu_pos = local_ptr.or(Some(pill.center()));
+                self.dock_menu_just_opened = true;
+                ctx.request_repaint();
+            }
+            return needs_anim;
+        }
+
+        let g_len = if games.is_empty() {
+            34.0
+        } else {
+            games.len() as f32 * ICON_STEP
+        };
+        let l_len = launchers.len() as f32 * ICON_STEP;
+        let div_len = if launchers.is_empty() { 0.0 } else { DIVIDER_SPAN };
+        let show_roulette = games.len() >= 2;
+        let roulette_len = if show_roulette { ACTION_BTN_SPAN } else { 0.0 };
+        let total_span = g_len + div_len + l_len + roulette_len + ACTION_BTN_SPAN;
+
+        // Smooth mouse-wheel + clickable chevron scroll overflow so large libraries
+        // NEVER stretch or ruin the compact Dynamic Island pill shape!
+        let max_len = if vertical { MAX_PILL_VERT_LEN } else { MAX_PILL_HORIZ_LEN };
+        let overflows = total_span > (max_len - 28.0);
+        let side_pad = if overflows { 32.0 } else { 14.0 };
+        let inner_avail = (if vertical { pill.height() } else { pill.width() } - side_pad * 2.0).max(60.0);
+        let max_scroll = if overflows { (total_span - inner_avail).max(0.0) } else { 0.0 };
+
+        if max_scroll > 1.0 && !menu_open {
+            if let Some(p) = local_ptr {
+                if pill.expand(12.0).contains(p) {
+                    let sd = ui.input(|i| i.smooth_scroll_delta);
+                    let delta = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
+                    if delta.abs() > 0.1 {
+                        self.scroll_target = (self.scroll_target - delta * 1.45).clamp(0.0, max_scroll);
+                        needs_anim = true;
+                    }
+                }
+            }
+        }
+        self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
+        let s_diff = self.scroll_target - self.scroll_offset;
+        if s_diff.abs() > 0.4 {
+            self.scroll_offset += s_diff * (dt * 14.0).clamp(0.0, 1.0);
+            needs_anim = true;
+        } else {
+            self.scroll_offset = self.scroll_target;
+        }
+
+        let mut cursor = if max_scroll > 1.0 {
+            (if vertical { pill.min.y } else { pill.min.x }) + side_pad - self.scroll_offset
+        } else if vertical {
+            pill.center().y - total_span * 0.5
+        } else {
+            pill.center().x - total_span * 0.5
+        };
+        let fixed_axis = if vertical { pill.center().x } else { pill.center().y };
+        let open_elapsed = self.open_anim_start.elapsed().as_secs_f32();
+        let crown_id = self.most_played_game_id();
+        let roulette_highlight_id = self
+            .roulette
+            .as_ref()
+            .and_then(|r| r.game_ids.get(r.display_idx).cloned());
+
+        let mut clicked_launch: Option<(String, Pos2)> = None;
+        let mut open_entry_menu: Option<(String, Pos2, String)> = None;
+        let mut hovered_aura: Option<[f32; 3]> = None;
+        let mut slot_index: usize = 0;
+
+        let clip_rect = if vertical {
+            Rect::from_min_max(
+                Pos2::new(0.0, pill.min.y + side_pad - 4.0),
+                Pos2::new(self.vp_size().0, pill.max.y - side_pad + 4.0),
+            )
+        } else {
+            Rect::from_min_max(
+                Pos2::new(pill.min.x + side_pad - 4.0, 0.0),
+                Pos2::new(pill.max.x - side_pad + 4.0, self.vp_size().1),
+            )
+        };
+        let _clip_guard_used = max_scroll > 1.0;
+        let prev_clip = ui.clip_rect();
+        if _clip_guard_used {
+            ui.set_clip_rect(clip_rect);
+        }
+
+        if games.is_empty() {
+            cursor += 34.0;
+        } else {
+            for entry in &games {
+                let (cx, cy) = if vertical {
+                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                } else {
+                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                };
+                let is_crowned = crown_id.as_deref() == Some(entry.id.as_str());
+                let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str())
+                    || self.gamepad_focus_idx == Some(slot_index);
+                let (m, c, r, hov) = self.draw_icon_slot(
+                    ui,
+                    entry,
+                    slot_index,
+                    open_elapsed,
+                    cx,
+                    cy,
+                    pill,
+                    local_ptr,
+                    dt,
+                    is_crowned,
+                    is_r_pick,
+                );
+                needs_anim |= m;
+                if hov || is_r_pick {
+                    hovered_aura = Some([
+                        f32::from(entry.accent_rgb[0]) / 255.0,
+                        f32::from(entry.accent_rgb[1]) / 255.0,
+                        f32::from(entry.accent_rgb[2]) / 255.0,
+                    ]);
+                }
+                if c {
+                    clicked_launch = Some((entry.id.clone(), Pos2::new(cx, cy)));
+                }
+                if r {
+                    self.dock_menu_pos = None;
+                    open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
+                }
+                cursor += ICON_STEP;
+                slot_index += 1;
+            }
+        }
+
+        if !launchers.is_empty() {
+            let d = cursor + div_len * 0.5;
+            if vertical {
+                ui.painter().line_segment(
+                    [Pos2::new(pill.min.x + 18.0, d), Pos2::new(pill.max.x - 18.0, d)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * self.opacity) as u8)),
+                );
+            } else {
+                ui.painter().line_segment(
+                    [Pos2::new(d, pill.min.y + 18.0), Pos2::new(d, pill.max.y - 18.0)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * self.opacity) as u8)),
+                );
+            }
+            cursor += div_len;
+
+            for entry in &launchers {
+                let (cx, cy) = if vertical {
+                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                } else {
+                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                };
+                let (m, c, r, hov) = self.draw_icon_slot(
+                    ui,
+                    entry,
+                    slot_index,
+                    open_elapsed,
+                    cx,
+                    cy,
+                    pill,
+                    local_ptr,
+                    dt,
+                    false,
+                    self.gamepad_focus_idx == Some(slot_index),
+                );
+                needs_anim |= m;
+                if hov {
+                    hovered_aura = Some([
+                        f32::from(entry.accent_rgb[0]) / 255.0,
+                        f32::from(entry.accent_rgb[1]) / 255.0,
+                        f32::from(entry.accent_rgb[2]) / 255.0,
+                    ]);
+                }
+                if c {
+                    clicked_launch = Some((entry.id.clone(), Pos2::new(cx, cy)));
+                }
+                if r {
+                    self.dock_menu_pos = None;
+                    open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
+                }
+                cursor += ICON_STEP;
+                slot_index += 1;
+            }
+        }
+
+        // Vector-drawn 4-point Prism Star Game Roulette button (zero tofu glyphs!)
+        if show_roulette {
+            let center = if vertical {
+                Pos2::new(fixed_axis, cursor + ACTION_BTN_SPAN * 0.5)
+            } else {
+                Pos2::new(cursor + ACTION_BTN_SPAN * 0.5, fixed_axis)
+            };
+            let resp = ui.interact(Rect::from_center_size(center, Vec2::splat(36.0)), ui.id().with("roulette_btn"), Sense::click());
+            let hov = resp.hovered();
+            let spinning = self.roulette.is_some();
+            let btn_r = if resp.is_pointer_button_down_on() {
+                13.0
+            } else if hov || spinning {
+                15.5
+            } else {
+                14.0
+            };
+            ui.painter().circle_filled(
+                center,
+                btn_r,
+                Color32::from_rgba_unmultiplied(
+                    if spinning { 90 } else { 255 },
+                    if spinning { 190 } else { 255 },
+                    255,
+                    ((if hov || spinning { 68.0 } else { 28.0 }) * self.opacity) as u8,
+                ),
+            );
+            ui.painter().circle_stroke(
+                center,
+                btn_r,
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(
+                        210,
+                        230,
+                        255,
+                        ((if hov || spinning { 150.0 } else { 58.0 }) * self.opacity) as u8,
+                    ),
+                ),
+            );
+            let spin_angle = if spinning {
+                self.roulette
+                    .as_ref()
+                    .filter(|r| !r.landed)
+                    .map(|r| r.started.elapsed().as_secs_f32() * 9.0)
+                    .unwrap_or(0.0)
+            } else if hov {
+                0.32
+            } else {
+                0.0
+            };
+            let star_col = if spinning {
+                Color32::from_rgba_unmultiplied(250, 224, 96, alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(238, 246, 255, alpha)
+            };
+            draw_prism_star(ui.painter(), center, 7.6, spin_angle, star_col);
+            if hov && !menu_open {
+                self.draw_inward_label(ui.painter(), center, pill, "Surprise Me (Random Game)");
+            }
+            if resp.clicked() && !menu_open {
+                self.start_roulette();
+                needs_anim = true;
+            }
+            cursor += ACTION_BTN_SPAN;
+        }
+
+        // Vector-drawn '+' browse & add button (crisp at every DPI!)
+        let add_center = if vertical {
+            Pos2::new(fixed_axis, cursor + ACTION_BTN_SPAN * 0.5)
+        } else {
+            Pos2::new(cursor + ACTION_BTN_SPAN * 0.5, fixed_axis)
+        };
+        let add_resp = ui.interact(Rect::from_center_size(add_center, Vec2::splat(36.0)), ui.id().with("quick_add_btn"), Sense::click());
+        let add_hover = add_resp.hovered();
+        let add_r = if add_resp.is_pointer_button_down_on() {
+            13.0
+        } else if add_hover {
+            15.5
+        } else {
+            14.0
+        };
+        ui.painter().circle_filled(
+            add_center,
+            add_r,
+            Color32::from_rgba_unmultiplied(255, 255, 255, ((if add_hover { 62.0 } else { 26.0 }) * self.opacity) as u8),
+        );
+        ui.painter().circle_stroke(
+            add_center,
+            add_r,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, ((if add_hover { 120.0 } else { 52.0 }) * self.opacity) as u8)),
+        );
+        let plus_col = Color32::from_rgba_unmultiplied(245, 248, 255, alpha);
+        let arm = 5.4;
+        ui.painter().line_segment(
+            [Pos2::new(add_center.x - arm, add_center.y), Pos2::new(add_center.x + arm, add_center.y)],
+            Stroke::new(1.9_f32, plus_col),
+        );
+        ui.painter().line_segment(
+            [Pos2::new(add_center.x, add_center.y - arm), Pos2::new(add_center.x, add_center.y + arm)],
+            Stroke::new(1.9_f32, plus_col),
+        );
+        if add_hover && !menu_open {
+            self.draw_inward_label(ui.painter(), add_center, pill, "Add Game / Launcher");
+        }
+        if add_resp.clicked() && !menu_open {
+            self.pending_browse = true;
+        } else if add_resp.secondary_clicked() {
+            self.dock_menu_pos = local_ptr.or(Some(add_center));
+            self.dock_menu_just_opened = true;
+            ctx.request_repaint();
+        }
+
+        if _clip_guard_used {
+            ui.set_clip_rect(prev_clip);
+        }
+
+        // Soft glass alpha fade mask on vertical dock overflow when menu hides chevrons
+        if vertical && max_scroll > 1.0 && menu_open {
+            let fade_h = 34.0;
+            let bands = 10;
+            let theme_rgb = self.config.glass_theme.rgb(self.config.glass_custom_hue);
+            let fr = (18.0 + theme_rgb[0] * 38.0).round() as u8;
+            let fg = (22.0 + theme_rgb[1] * 38.0).round() as u8;
+            let fb = (36.0 + theme_rgb[2] * 42.0).round() as u8;
+            let inner_x0 = pill.min.x + 2.0;
+            let inner_x1 = pill.max.x - 2.0;
+            let show_top = self.scroll_offset > 2.0;
+            let show_bot = self.scroll_offset < max_scroll - 2.0;
+            if show_bot {
+                let y_end = pill.max.y - 2.0;
+                for i in 0..bands {
+                    let t0 = i as f32 / bands as f32;
+                    let t1 = (i + 1) as f32 / bands as f32;
+                    let a = (t1 * t1 * 232.0 * self.opacity).round() as u8;
+                    let r = Rect::from_min_max(
+                        Pos2::new(inner_x0, y_end - fade_h * (1.0 - t0)),
+                        Pos2::new(inner_x1, y_end - fade_h * (1.0 - t1)),
+                    );
+                    let cr = if i == bands - 1 {
+                        CornerRadius { nw: 0, ne: 0, sw: 28, se: 28 }
+                    } else {
+                        CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, cr, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                }
+            }
+            if show_top {
+                let y_start = pill.min.y + 2.0;
+                for i in 0..bands {
+                    let t0 = i as f32 / bands as f32;
+                    let t1 = (i + 1) as f32 / bands as f32;
+                    let a = ((1.0 - t0) * (1.0 - t0) * 232.0 * self.opacity).round() as u8;
+                    let r = Rect::from_min_max(
+                        Pos2::new(inner_x0, y_start + fade_h * t0),
+                        Pos2::new(inner_x1, y_start + fade_h * t1),
+                    );
+                    let cr = if i == 0 {
+                        CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }
+                    } else {
+                        CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, cr, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                }
+            }
+        }
+
+        // Tactile clickable scroll chevrons + hairline scroll thumb when library overflows!
+        if max_scroll > 1.0 && !menu_open {
+            let can_prev = self.scroll_offset > 2.0;
+            let can_next = self.scroll_offset < max_scroll - 2.0;
+            let (prev_pos, next_pos) = if vertical {
+                (
+                    Pos2::new(pill.center().x, pill.min.y + 13.0),
+                    Pos2::new(pill.center().x, pill.max.y - 13.0),
+                )
+            } else {
+                (
+                    Pos2::new(pill.min.x + 13.0, pill.center().y),
+                    Pos2::new(pill.max.x - 13.0, pill.center().y),
+                )
+            };
+            let prev_r = Rect::from_center_size(prev_pos, Vec2::splat(22.0));
+            let next_r = Rect::from_center_size(next_pos, Vec2::splat(22.0));
+            let prev_resp = ui.interact(prev_r, ui.id().with("scroll_prev"), Sense::click());
+            let next_resp = ui.interact(next_r, ui.id().with("scroll_next"), Sense::click());
+            let prev_a = if can_prev { if prev_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
+            let next_a = if can_next { if next_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
+            draw_scroll_chevron(
+                ui.painter(),
+                prev_pos,
+                vertical,
+                true,
+                Color32::from_rgba_unmultiplied(232, 242, 255, (prev_a * self.opacity) as u8),
+            );
+            draw_scroll_chevron(
+                ui.painter(),
+                next_pos,
+                vertical,
+                false,
+                Color32::from_rgba_unmultiplied(232, 242, 255, (next_a * self.opacity) as u8),
+            );
+            if prev_resp.clicked() && can_prev {
+                self.scroll_target = (self.scroll_target - ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                needs_anim = true;
+            }
+            if next_resp.clicked() && can_next {
+                self.scroll_target = (self.scroll_target + ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                needs_anim = true;
+            }
+
+            // Ultra-subtle hairline scroll thumb along bottom (or inner vertical) edge
+            let ratio = (inner_avail / total_span).clamp(0.16, 0.92);
+            let frac = (self.scroll_offset / max_scroll).clamp(0.0, 1.0);
+            let track_len = (inner_avail - 24.0).max(40.0);
+            let thumb_len = track_len * ratio;
+            let thumb_off = (track_len - thumb_len) * frac;
+            let track_col = Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * self.opacity) as u8);
+            let thumb_col = Color32::from_rgba_unmultiplied(220, 238, 255, (118.0 * self.opacity) as u8);
+            if vertical {
+                let x = if self.dock_edge == DockEdge::Left { pill.max.x - 5.5 } else { pill.min.x + 5.5 };
+                let t0 = pill.center().y - track_len * 0.5;
+                ui.painter().line_segment([Pos2::new(x, t0), Pos2::new(x, t0 + track_len)], Stroke::new(2.0_f32, track_col));
+                ui.painter().line_segment([Pos2::new(x, t0 + thumb_off), Pos2::new(x, t0 + thumb_off + thumb_len)], Stroke::new(2.2_f32, thumb_col));
+            } else {
+                let y = pill.max.y - 5.5;
+                let x0 = pill.center().x - track_len * 0.5;
+                ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x0 + track_len, y)], Stroke::new(2.0_f32, track_col));
+                ui.painter().line_segment([Pos2::new(x0 + thumb_off, y), Pos2::new(x0 + thumb_off + thumb_len, y)], Stroke::new(2.2_f32, thumb_col));
+            }
+        }
+
+        // Update Adaptive Prism Aura target smoothly
+        if let Some(rgb) = hovered_aura {
+            self.aura_target_rgb = rgb;
+            self.aura_target_str = if self.roulette.is_some() { 0.85 } else { 0.44 };
+        } else {
+            self.aura_target_str = 0.0;
+        }
+
+        if let Some((id, origin)) = clicked_launch {
+            if !menu_open {
+                self.launch_game(&id, origin);
+            }
+        }
+        if let Some((id, pos, title)) = open_entry_menu {
+            // Right-clicking the SAME icon again smoothly closes its menu; a different icon switches to it!
+            let same_open = self
+                .entry_menu
+                .as_ref()
+                .map(|m| m.entry_id == id && !self.entry_menu_closing)
+                .unwrap_or(false);
+            if same_open {
+                self.entry_menu_closing = true;
+            } else {
+                self.dock_menu_pos = None;
+                self.dock_menu_closing = false;
+                self.entry_menu_closing = false;
+                self.entry_menu_anim = 0.0;
+                self.entry_menu = Some(EntryMenuState {
+                    entry_id: id,
+                    pos,
+                    mode: MenuMode::Main,
+                    input_buf: title,
+                    just_entered_edit: false,
+                    just_opened: true,
+                });
+            }
+            ctx.request_repaint();
+        }
+
+        needs_anim
+    }
+
+    pub(crate) fn draw_inward_label(&self, painter: &egui::Painter, slot: Pos2, pill: Rect, text: &str) {
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE);
+        let box_size = galley.size() + Vec2::new(22.0, 12.0);
+        let bg = self.inward_tooltip_rect(slot, pill, box_size);
+        painter.rect_filled(bg, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
+        painter.rect_stroke(bg, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)), StrokeKind::Inside);
+        painter.galley(bg.center() - galley.size() * 0.5, galley, Color32::WHITE);
+    }
+
+    pub(crate) fn inward_tooltip_rect(&self, slot: Pos2, pill: Rect, box_size: Vec2) -> Rect {
+        let (vp_w, vp_h) = self.vp_size();
+        match self.dock_edge {
+            DockEdge::Bottom => {
+                let cx = slot.x.clamp(box_size.x * 0.5 + 12.0, vp_w - box_size.x * 0.5 - 12.0);
+                Rect::from_center_size(Pos2::new(cx, pill.min.y - 12.0 - box_size.y * 0.5), box_size)
+            }
+            DockEdge::Left => {
+                let cy = slot.y.clamp(box_size.y * 0.5 + 12.0, vp_h - box_size.y * 0.5 - 12.0);
+                Rect::from_center_size(Pos2::new(pill.max.x + 12.0 + box_size.x * 0.5, cy), box_size)
+            }
+            DockEdge::Right => {
+                let cy = slot.y.clamp(box_size.y * 0.5 + 12.0, vp_h - box_size.y * 0.5 - 12.0);
+                Rect::from_center_size(Pos2::new(pill.min.x - 12.0 - box_size.x * 0.5, cy), box_size)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_icon_slot(
+        &mut self,
+        ui: &mut egui::Ui,
+        entry: &GameEntry,
+        slot_index: usize,
+        open_elapsed: f32,
+        cx: f32,
+        cy: f32,
+        pill: Rect,
+        ptr: Option<Pos2>,
+        dt: f32,
+        is_crowned: bool,
+        is_roulette_pick: bool,
+    ) -> (bool, bool, bool, bool) {
+        let stagger_t = ((open_elapsed - slot_index as f32 * 0.028) / 0.24).clamp(0.0, 1.0);
+        let entrance = ease_out_back(stagger_t).clamp(0.0, 1.15);
+        let slot_alpha = (self.opacity * stagger_t.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        let slide_off = (1.0 - entrance) * 14.0;
+        let base_center = match self.dock_edge {
+            DockEdge::Bottom => Pos2::new(cx, cy + slide_off),
+            DockEdge::Left => Pos2::new(cx - slide_off, cy),
+            DockEdge::Right => Pos2::new(cx + slide_off, cy),
+        };
+
+        let hit_size = if is_vertical_edge(self.dock_edge) {
+            Vec2::new(PILL_THICKNESS - 10.0, ICON_STEP - 4.0)
+        } else {
+            Vec2::new(ICON_STEP - 4.0, PILL_THICKNESS - 10.0)
+        };
+        let resp = ui.interact(Rect::from_center_size(Pos2::new(cx, cy), hit_size), ui.id().with(&entry.id), Sense::click());
+
+        let dist = ptr
+            .map(|p| {
+                if is_vertical_edge(self.dock_edge) {
+                    (p.y - cy).abs().hypot((p.x - cx).abs() * 0.7)
+                } else {
+                    (p.x - cx).abs().hypot((p.y - cy).abs() * 0.7)
+                }
+            })
+            .unwrap_or(999.0);
+        let mut hover_mag = if dist < 96.0 {
+            1.0 + 0.36 * (1.0 - dist / 96.0).powi(2)
+        } else {
+            1.0
+        };
+        if is_roulette_pick {
+            hover_mag = hover_mag.max(1.28);
+        }
+        let target_scale = if resp.is_pointer_button_down_on() {
+            hover_mag * 0.85
+        } else {
+            hover_mag
+        };
+
+        let (scale, vel) = self.icon_scales.entry(entry.id.clone()).or_insert((1.0, 0.0));
+        let moving = spring_step(scale, vel, target_scale, 340.0, 21.0, dt);
+        let s = *scale * entrance.max(0.6);
+
+        let size = ICON_BASE * s;
+        let lift = (s - 1.0).max(0.0) * 18.0;
+        let icon_center = match self.dock_edge {
+            DockEdge::Bottom => Pos2::new(base_center.x, base_center.y - lift * 0.38),
+            DockEdge::Left => Pos2::new(base_center.x + lift * 0.38, base_center.y),
+            DockEdge::Right => Pos2::new(base_center.x - lift * 0.38, base_center.y),
+        };
+        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(size));
+
+        let is_running = self.running_ids_cache.contains(&entry.id);
+        let painter = ui.painter();
+
+        if s > 1.04 || is_roulette_pick {
+            let glow_a = (((s - 1.0) / 0.36).clamp(0.0, 1.0) * 95.0 * self.opacity) as u8;
+            let accent = Color32::from_rgba_unmultiplied(entry.accent_rgb[0], entry.accent_rgb[1], entry.accent_rgb[2], glow_a);
+            painter.circle_filled(icon_rect.center(), size * 0.58, accent);
+        }
+
+        if is_running {
+            painter.circle_stroke(
+                icon_rect.center(),
+                size * 0.54,
+                Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(52, 211, 153, (175.0 * self.opacity) as u8)),
+            );
+        }
+
+        if is_roulette_pick {
+            painter.rect_stroke(
+                icon_rect.expand(3.0),
+                CornerRadius::same(12),
+                Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, slot_alpha)),
+                StrokeKind::Outside,
+            );
+        }
+
+        if let Some(tex) = self.textures.get(&entry.id) {
+            painter.image(
+                tex.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::from_rgba_unmultiplied(255, 255, 255, slot_alpha),
+            );
+        }
+
+        // Golden Playtime Crown diamond on the user's #1 most-played game!
+        if is_crowned {
+            let cp = Pos2::new(icon_rect.center().x, icon_rect.min.y - 4.0);
+            let pts = vec![
+                Pos2::new(cp.x, cp.y - 3.6),
+                Pos2::new(cp.x + 3.6, cp.y),
+                Pos2::new(cp.x, cp.y + 3.6),
+                Pos2::new(cp.x - 3.6, cp.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                Color32::from_rgba_unmultiplied(250, 204, 21, slot_alpha),
+                Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(120, 70, 0, slot_alpha)),
+            ));
+        }
+
+        // Emerald live dot anchored to outer edge
+        if is_running {
+            let dot_pos = match self.dock_edge {
+                DockEdge::Bottom => Pos2::new(cx, pill.max.y - 7.5),
+                DockEdge::Left => Pos2::new(pill.min.x + 7.5, cy),
+                DockEdge::Right => Pos2::new(pill.max.x - 7.5, cy),
+            };
+            painter.circle_filled(dot_pos, 3.0, Color32::from_rgba_unmultiplied(52, 211, 153, slot_alpha));
+        }
+
+        let show_roulette_tip = is_roulette_pick
+            && self.roulette.as_ref().map(|r| r.landed).unwrap_or(false)
+            && self.entry_menu.is_none()
+            && self.dock_menu_pos.is_none();
+
+        if (resp.hovered() || show_roulette_tip) && self.entry_menu.is_none() && self.dock_menu_pos.is_none() {
+            if resp.hovered() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
+                self.entry_menu = Some(EntryMenuState {
+                    entry_id: entry.id.clone(),
+                    pos: Pos2::new(cx, cy),
+                    mode: MenuMode::Rename,
+                    input_buf: entry.title.clone(),
+                    just_entered_edit: true,
+                    just_opened: true,
+                });
+                ui.ctx().request_repaint();
+            }
+
+            let title_text = if show_roulette_tip {
+                tr(self.config.language, &format!("Tonight's Pick: {}", entry.title), &format!("اختيار الليلة: {}", entry.title))
+            } else {
+                entry.title.clone()
+            };
+            let title_galley = painter.layout_no_wrap(title_text, FontId::proportional(12.5), Color32::WHITE);
+
+            let sub_text = if show_roulette_tip {
+                tr(self.config.language, "Click to launch now", "انقر للتشغيل الآن")
+            } else if is_running {
+                let elapsed_sess = self
+                    .session_unix_cache
+                    .get(&entry.id)
+                    .map(|s| now_unix().saturating_sub(*s))
+                    .unwrap_or(0);
+                format!(
+                    "{}  |  {} {}",
+                    format_playtime(entry.total_play_secs),
+                    tr(self.config.language, "Playing", "قيد اللعب"),
+                    format_session_timer(elapsed_sess)
+                )
+            } else if entry.category == EntryCategory::Game || entry.total_play_secs > 0 {
+                let tag_part = entry
+                    .tag
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| format!("  |  {t}"))
+                    .unwrap_or_default();
+                format!(
+                    "{}  |  {}{}",
+                    format_playtime(entry.total_play_secs),
+                    format_last_played_lang(entry.last_played_unix, false, self.config.language),
+                    tag_part
+                )
+            } else {
+                tr(self.config.language, "Launcher", "مشغّل")
+            };
+            let sub_color = if show_roulette_tip {
+                Color32::from_rgb(250, 204, 21)
+            } else if is_running {
+                Color32::from_rgb(52, 211, 153)
+            } else {
+                Color32::from_rgb(190, 206, 234)
+            };
+            let sub_galley = painter.layout_no_wrap(sub_text, FontId::proportional(11.0), sub_color);
+
+            let box_size = Vec2::new(
+                title_galley.size().x.max(sub_galley.size().x) + 24.0,
+                title_galley.size().y + sub_galley.size().y + 14.0,
+            );
+            let bg = self.inward_tooltip_rect(Pos2::new(cx, cy), pill, box_size);
+
+            painter.rect_filled(bg.translate(Vec2::new(0.0, 2.0)).expand(2.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(4, 6, 14, (36.0 * self.opacity) as u8));
+            painter.rect_filled(bg, CornerRadius::same(11), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
+            painter.rect_stroke(
+                bg,
+                CornerRadius::same(11),
+                Stroke::new(
+                    1.0_f32,
+                    if show_roulette_tip {
+                        Color32::from_rgba_unmultiplied(250, 204, 21, (140.0 * self.opacity) as u8)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            painter.galley(Pos2::new(bg.center().x - title_galley.size().x * 0.5, bg.min.y + 6.0), title_galley, Color32::WHITE);
+            painter.galley(Pos2::new(bg.center().x - sub_galley.size().x * 0.5, bg.max.y - sub_galley.size().y - 6.0), sub_galley, sub_color);
+        }
+
+        (moving || stagger_t < 1.0, resp.clicked(), resp.secondary_clicked(), resp.hovered())
+    }
+}
+
+pub(crate) fn draw_scroll_chevron(painter: &egui::Painter, c: Pos2, vertical: bool, is_prev: bool, color: Color32) {
+    let s = 4.2;
+    let stroke = Stroke::new(1.7_f32, color);
+    if vertical {
+        let dir = if is_prev { -1.0 } else { 1.0 };
+        painter.line_segment([Pos2::new(c.x - s, c.y - dir * 2.0), Pos2::new(c.x, c.y + dir * 2.4)], stroke);
+        painter.line_segment([Pos2::new(c.x, c.y + dir * 2.4), Pos2::new(c.x + s, c.y - dir * 2.0)], stroke);
+    } else {
+        let dir = if is_prev { -1.0 } else { 1.0 };
+        painter.line_segment([Pos2::new(c.x - dir * 2.0, c.y - s), Pos2::new(c.x + dir * 2.4, c.y)], stroke);
+        painter.line_segment([Pos2::new(c.x + dir * 2.4, c.y), Pos2::new(c.x - dir * 2.0, c.y + s)], stroke);
+    }
+}
+
+pub(crate) fn draw_prism_star(painter: &egui::Painter, center: Pos2, outer_r: f32, angle: f32, color: Color32) {
+    let inner_r = outer_r * 0.36;
+    let mut pts = Vec::with_capacity(8);
+    for i in 0..8 {
+        let a = angle - std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::FRAC_PI_4;
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(Pos2::new(center.x + a.cos() * r, center.y + a.sin() * r));
+    }
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}

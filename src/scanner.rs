@@ -802,7 +802,7 @@ fn clean_game_folder_title(folder: &str, exe: &Path) -> String {
     ] {
         s = s.replace(noise, "");
     }
-    let s = s.replace('_', " ").replace('.', " ");
+    let s = s.replace(['_', '.'], " ");
     let trimmed = s.trim().trim_matches(|c: char| c == '-' || c == ' ');
     if trimmed.len() >= 2 && trimmed.len() <= 38 {
         trimmed.to_string()

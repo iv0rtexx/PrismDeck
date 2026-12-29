@@ -54,14 +54,13 @@ pub fn apply_custom_icon(entry_id: &str, source_path: &Path) -> Option<Extracted
     Some(ExtractedIcon { rgba, accent })
 }
 
-pub fn apply_custom_icon_bytes(entry_id: &str, bytes: &[u8]) -> Result<ExtractedIcon, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Invalid image data: {e}"))?;
+pub fn apply_custom_icon_bytes(entry_id: &str, bytes: &[u8]) -> Option<ExtractedIcon> {
+    let img = image::load_from_memory(bytes).ok()?;
     let rgba = resize_square(img.to_rgba8(), TARGET_SIZE);
     let cache = icon_cache_path(entry_id);
-    rgba.save(&cache)
-        .map_err(|e| format!("Failed to cache icon: {e}"))?;
+    let _ = rgba.save(&cache);
     let accent = dominant_accent(&rgba);
-    Ok(ExtractedIcon { rgba, accent })
+    Some(ExtractedIcon { rgba, accent })
 }
 
 pub fn rgba_to_texture(ctx: &Context, id: &str, rgba: &RgbaImage) -> TextureHandle {
@@ -218,7 +217,7 @@ unsafe fn read_bitmap_rgba(color_bmp: HBITMAP, mask_bmp: HBITMAP) -> Option<Rgba
         return None;
     }
 
-    let any_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let any_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     let mut mask_bgra = Vec::new();
     if !any_alpha && !mask_bmp.0.is_null() {
         mask_bgra.resize((width * height * 4) as usize, 0);

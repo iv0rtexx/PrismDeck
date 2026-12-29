@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a focused improvement for PrismDeck
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Keep in mind PrismDeck is strictly for video games & game launchers and stays offline by default.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Optional notes or references

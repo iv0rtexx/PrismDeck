@@ -2,6 +2,68 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.8] - 2026-12-29
+
+### Added
+- **Build-Provenance Attestation (`.github/workflows/release.yml`):** Added `actions/attest-build-provenance@v2` (with `id-token: write` & `attestations: write`) on version tags for `dist/PrismDeck.exe` and `dist/SHA256SUMS.txt`.
+- **Security Policy (`SECURITY.md`):** Documented supported versions, vulnerability/false-positive reporting instructions, offline-by-default model, and DPAPI key storage.
+
+### Fixed
+- **Mojibake Title Repair (`src/storage.rs`):** Added `repair_mojibake()` on `games.json` / `.bak` load to automatically fix double-encoded UTF-8 titles (e.g. `Rocket LeagueÂ®` -> `Rocket League®`, `PokÃ©mon` -> `Pokémon`) while leaving Arabic and clean UTF-8 titles untouched. Covered by unit test `repairs_mojibake_without_corrupting_arabic_or_clean_utf8`.
+- **Vertical Dock Overflow Fade Mask (`src/ui/dock.rs`):** Added a 10-band soft alpha fade mask at overflowing top/bottom edges of vertical docks when a menu hides scroll chevrons, replacing the hard bottom clip.
+
+## [1.3.0-beta.7] - 2026-12-29
+
+### Added
+- **Multi-Controller Support (`src/gamepad.rs`, `src/win_utils.rs::hid_gamepad`):** Added zero-dependency dynamic Windows HID support (`hid.dll` + `setupapi.dll` + overlapped `ReadFile`) alongside XInput: Xbox (`LB/RB/View/Menu/A/B/X/Y`), Sony DualShock 4 (USB `0x01` / BT `0x11`) & DualSense / Edge (USB `0x01` / BT `0x31`), Nintendo Switch Pro (`0x30` / BT `0x3F`, positional `B=Confirm, A=Back, X=Spin`), and generic USB/BT HID gamepads. Automatically displays detected pad family + matching button labels and nav hint.
+- **Remappable Gamepad Summon Combo (`games.json` `gamepad_summon_mask`):** Added in-menu **Rebind** recorder (hold 2+ buttons simultaneously, release to save, `Esc` to cancel, **Default** to restore `LB+RB+View` equivalent). Defaults seamlessly for legacy `games.json` files.
+- **Complete Arabic Localization & RTL Layout (`src/i18n.rs`, `src/ui/*.rs`):** Translated all remaining UI surfaces (`draw_dock_menu`, `Glass Style & Blur`, `SteamGridDB`, all 9 `draw_entry_menu` modes, `scan_picker`, `hud`, `dock` empty prompt & tooltips, `GlassTheme::label_for`, `format_last_played_lang`). Added RTL row alignment (`align_label`, mirrored chevrons) with live `EN / العربية` switching (no restart). Extended `i18n` unit tests for Lam-Alef ligatures, bracket mirroring, shortcuts/numbers, and multiline text.
+
+### Fixed
+- **RTL Menu Height & Dock Menu Clipping:** Wrapped `Layout::right_to_left` inside tight `allocate_ui_with_layout(..., 13.5px)` / `ui.horizontal(...)` so Arabic menus never stretch vertically, and bumped `VP_HORIZ_H` (`604 -> 632`, still DPI-clamped) so `إغلاق PrismDeck` / `Quit PrismDeck` remain fully visible when a connected controller adds the extra nav-hint line.
+
+## [1.3.0-beta.6] - 2026-12-29
+
+### Changed
+- **Extracted `src/capture.rs` & `src/sessions.rs`:** Moved the `prismdeck-bg` capture thread (preserving all 5 DPI/multi-monitor invariants and throttling) into `src/capture.rs` with `Arc<[u8]>` backdrop buffers (eliminating `~8.3 MB` full-monitor clones on window switch / periodic refresh), and moved session polling + a unified generation-token `SweepCoordinator` into `src/sessions.rs` (eliminating the dual `pending_sweeps` + detached-thread ambiguity).
+- **Open-Dock GPU Usage Reductions (`capture.rs`, `liquid_glass.rs`, `app.rs`):** Raised the blind background `PrintWindow(PW_RENDERFULLCONTENT)` refresh cadence from `2.4 s` to `12 s` (window switches/moves still refresh immediately), reused the GL backdrop texture in place via `gl.tex_sub_image_2d` when dimensions match (eliminating per-capture `tex_image_2d` reallocations), and capped open-dock animation/hover redraws to `~60 FPS` (`16 ms`) instead of driving `144/180 Hz` transparent swapchains.
+- **Clippy Clean-Up (25 -> 0):** Fixed all 25 baseline Clippy lints (`type_complexity`, `collapsible_if`, `missing_transmute_annotations`, `if_same_then_else`, `chunks_exact_to_as_chunks`, `collapsible_str_replace`, `redundant_closure`, `unnecessary_mut_passed`) and made CI `cargo clippy --all-targets --locked -- -D warnings` blocking.
+
+### Fixed
+- **Mixed-DPI Monitor Scaling:** Added `monitor_dpi_scale_for_point()` via dynamic `shcore.dll!GetDpiForMonitor` (with `system_dpi_scale()` fallback) and initialized `main.rs`'s `ViewportBuilder` directly on the saved monitor anchor to prevent the 1-frame primary-monitor flash.
+
+## [1.3.0-beta.5] - 2026-12-29
+
+> *Supersedes the unpublished `1.3.0-beta.4` build.*
+
+### Security
+- **DPAPI-Encrypted SteamGridDB API Key:** Moved `steamgriddb_api_key` out of portable `games.json` into `%LOCALAPPDATA%\PrismDeck\sgdb_key.dpapi` encrypted via Windows DPAPI (`crypt32.dll` `CryptProtectData` / `CryptUnprotectData`, zero new crates). Legacy plaintext keys in `games.json` migrate automatically on first launch and are scrubbed immediately (`skip_serializing`).
+
+### Fixed
+- **Dock Menu Clipping (`Quit PrismDeck`) & Submenu `< Back` Shrink:** Set explicit `.default_size(...)` and distinct per-mode `egui::Area` IDs (`main`, `Glass Style & Blur...`, `SteamGridDB Key...`) so `egui`'s default `400.0` area height never locks `ScrollArea` and returning via `< Back` never re-clips. Widened dock menu inner width (`244.0 -> 268.0`), bumped `VP_HORIZ_H` (`520.0 -> 604.0`), added `.id_salt(area_id)` + `ScrollBarVisibility::AlwaysHidden` (mouse-wheel still scrolls if constrained), and tightened `Left`/`Right` anchor clamps (`215.0 -> 240.0`).
+- **DPI / Multi-Monitor Viewport Clamping:** Added `viewport_logical_for_work_area()` so nominal viewport dimensions never overflow high-DPI monitors (e.g. `1080p @ 150%` vertical dock) or narrow portrait secondary displays.
+- **Version Drift (`menus.rs` & `build.rs`):** Dock menu header now displays `env!("CARGO_PKG_VERSION")` instead of hardcoded `"v1.3.0"`, and `build.rs` derives `FILEVERSION`, `PRODUCTVERSION`, `FileVersion`, and `ProductVersion` dynamically from `CARGO_PKG_VERSION`.
+
+### Changed
+- **Evolved Diamond App Icon & Matching Banner (`assets/icon.svg`, `assets/prismdeck-logo.png`, `assets/prismdeck.ico`, `assets/prismdeck-banner.png`):** Asymmetric flat cyan/violet hand-cut prism facets, bold white incident beam, 3 spectrum rays (cyan, magenta, amber) landing on a matte dock pill over dark indigo with subtle grain (no glossy gradient). Regenerated all 9 Windows DPI sizes (`16..256px`) with a simplified bold small-size render at `16/20/24px`.
+- **Modular Architecture Refactor:** Split `src/main.rs` (`4,801 -> 61` lines) into `src/app.rs` and `src/ui/{mod,dock,menus,scan_picker,hud,helpers}.rs` with zero behavior change.
+
+### Added
+- **Storage & Viewport Unit Tests (`src/storage.rs`, `src/ui/helpers.rs`):** Offline tests covering save/load round-trip, `.bak` recovery (corrupt & missing main file), legacy API key migration/scrubbing, unknown-field tolerance, Windows DPAPI round-trip, and DPI/portrait viewport clamping.
+- **CI Safety Net (`.github/workflows/release.yml`):** Added blocking `cargo test --locked` and non-blocking `cargo clippy --all-targets --locked`.
+
+## [1.3.0-beta.3] - 2026-12-29
+
+### Added
+- **Capped-Pill Scrolling:** Pill length stays capped (`580px` horizontal / `520px` vertical) so large game libraries scroll smoothly with mouse wheel, clickable vector `‹` / `›` chevrons, and a subtle hairline progress thumb.
+- **Xbox / XInput Controller Navigation (`src/gamepad.rs`):** Zero-dependency dynamic `xinput1_4.dll` listener (`1.5s` sleep when disconnected). Toggle with **`LB + RB + View`**, navigate with D-pad / Left Stick (auto-scroll + focus ring), launch with **`A`**, close with **`B`**, and spin Roulette with **`Y`**.
+- **Arabic & English Localization (`src/i18n.rs`):** Toggle **`EN` / `العربية`** inside the dock menu. Uses Windows system font fallback (`Segoe UI` → `Tahoma` → `Arial`) plus pure-Rust Arabic contextual glyph shaping and RTL reordering (preserving Latin/numeric runs LTR).
+- **Opt-In SteamGridDB Cover Art (`src/cover_art.rs`):** Zero background calls and zero extra crates (`winhttp.dll`). Add your own API key in **Dock Menu → SteamGridDB Key...** and click **Fetch Art** in an entry's `Options` menu.
+- **WinGet Manifests & Issue Templates:** Added WinGet `1.6.0` portable manifests (`winget/manifests/i/iv0rtexx/PrismDeck/`) and structured YAML bug/feature forms (`.github/ISSUE_TEMPLATE/`).
+
+### Changed
+- **README & Real 8s Demo GIF:** Embedded `docs/preview-demo.gif` above the fold, trimmed marketing adjectives, added a factual comparison table (PrismDeck vs Winstep Nexus, Rainmeter, Playnite), honest DPI/multi-monitor test notes, and a concise roadmap.
+
 ## [1.3.0-beta.2] - 2026-12-29
 
 ### Fixed

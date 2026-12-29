@@ -311,7 +311,7 @@ impl WgcCaptureSession {
         Some(BackdropFrame {
             width: crop_w,
             height: crop_h,
-            rgba,
+            rgba: std::sync::Arc::from(rgba),
             version,
             screen_x: self.mon_rect.0 + rel_l,
             screen_y: self.mon_rect.1 + rel_t,

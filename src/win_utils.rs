@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
-use windows::core::{w, GUID, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL, HWND, LPARAM,
@@ -111,7 +111,109 @@ static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
 static TRAY_HWND: OnceLock<isize> = OnceLock::new();
 static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
 static SUPPRESS_HOTKEY_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static POWER_PLAN_STATE: OnceLock<Mutex<PowerPlanGuard>> = OnceLock::new();
 static AUDIO_DEVICE_STATE: OnceLock<Mutex<AudioDeviceGuard>> = OnceLock::new();
+
+/// Standard Windows "High Performance" power scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+const GUID_HIGH_PERFORMANCE: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
+
+#[derive(Default)]
+struct PowerPlanGuard {
+    previous_scheme: Option<GUID>,
+    active_entries: HashSet<String>,
+}
+
+pub fn activate_high_perf_power_plan(entry_id: &str) -> bool {
+    let guard_lock = POWER_PLAN_STATE.get_or_init(|| Mutex::new(PowerPlanGuard::default()));
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+    if guard.previous_scheme.is_none() {
+        unsafe {
+            let mut active_ptr: *mut GUID = std::ptr::null_mut();
+            if PowerGetActiveScheme(None, &mut active_ptr).is_ok() && !active_ptr.is_null() {
+                let prev = *active_ptr;
+                let _ = LocalFree(HLOCAL(active_ptr.cast()));
+                guard.previous_scheme = Some(prev);
+            }
+        }
+    }
+    let ok = unsafe { PowerSetActiveScheme(None, Some(&GUID_HIGH_PERFORMANCE)).is_ok() };
+    if ok {
+        guard.active_entries.insert(entry_id.to_string());
+    }
+    ok
+}
+
+pub fn release_high_perf_power_plan(entry_id: &str) -> bool {
+    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
+        return false;
+    };
+    let Ok(mut guard) = guard_lock.lock() else {
+        return false;
+    };
+    if !guard.active_entries.remove(entry_id) {
+        return false;
+    }
+    if guard.active_entries.is_empty() {
+        if let Some(prev) = guard.previous_scheme.take() {
+            unsafe {
+                return PowerSetActiveScheme(None, Some(&prev)).is_ok();
+            }
+        }
+    }
+    false
+}
+
+pub fn restore_power_plan_if_active() {
+    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = guard_lock.lock() {
+        guard.active_entries.clear();
+        if let Some(prev) = guard.previous_scheme.take() {
+            unsafe {
+                let _ = PowerSetActiveScheme(None, Some(&prev));
+            }
+        }
+    }
+}
+
+pub fn run_hook_command_async(cmd_str: String, working_dir: Option<String>) {
+    let trimmed = cmd_str.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("prismdeck-hook".to_string())
+        .spawn(move || {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = Command::new("cmd.exe");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.raw_arg(format!("/C {trimmed}"));
+            if let Some(ref wd) = working_dir {
+                let w = wd.trim();
+                if !w.is_empty() && Path::new(w).is_dir() {
+                    cmd.current_dir(w);
+                }
+            }
+            let _ = cmd.status();
+        })
+        .ok();
+}
+
+pub fn set_suppress_hotkey_in_fullscreen(enabled: bool) {
+    SUPPRESS_HOTKEY_FULLSCREEN.store(enabled, AtomicOrdering::Relaxed);
+}
+
+pub fn is_exclusive_fullscreen() -> bool {
+    unsafe {
+        match SHQueryUserNotificationState() {
+            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY,
+            Err(_) => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AudioOutputDevice {
@@ -125,7 +227,6 @@ struct AudioDeviceGuard {
     active_entries: HashSet<String>,
 }
 
-/// Lists all active Windows audio playback (render) devices.
 pub fn list_audio_output_devices() -> Vec<AudioOutputDevice> {
     let mut out = Vec::new();
     unsafe {
@@ -181,11 +282,7 @@ fn get_default_audio_output_id() -> Option<String> {
             let id_pwstr = dev.GetId().ok()?;
             let id = id_pwstr.to_string().ok()?;
             CoTaskMemFree(Some(id_pwstr.0.cast()));
-            if id.is_empty() {
-                None
-            } else {
-                Some(id)
-            }
+            if id.is_empty() { None } else { Some(id) }
         })();
         if should_uninit {
             CoUninitialize();
@@ -194,23 +291,16 @@ fn get_default_audio_output_id() -> Option<String> {
     }
 }
 
-/// Switches the Windows default audio playback endpoint using the undocumented-but-standard
-/// `IPolicyConfig` COM interface (`CLSID_CPolicyConfigClient`).
 pub fn set_default_audio_output_device(device_id: &str) -> bool {
-    // CLSID_CPolicyConfigClient = {870af99c-171d-4f9e-af0d-e63df40c2bc9}
     const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-    // IID_IPolicyConfig = {f8679f50-850a-41cf-9c72-430f290290c8}
     const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
 
     #[repr(C)]
     struct IPolicyConfigVtbl {
-        // IUnknown (0..2)
         query_interface: usize,
         add_ref: usize,
         release: unsafe extern "system" fn(*mut core::ffi::c_void) -> u32,
-        // IPolicyConfig (3..12)
         _pad: [usize; 10],
-        // 13: SetDefaultEndpoint(PCWSTR wszDeviceId, ERole eRole) -> HRESULT
         set_default_endpoint:
             unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, ERole) -> windows::core::HRESULT,
     }
@@ -219,14 +309,12 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let should_uninit = init.is_ok();
         let mut ok = false;
-
         let mut raw_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-        let hr = windows::Win32::System::Com::CoCreateInstance::<_, windows::core::IUnknown>(
+        if let Ok(unk) = windows::Win32::System::Com::CoCreateInstance::<_, windows::core::IUnknown>(
             &CLSID_POLICY_CONFIG,
             None,
             CLSCTX_INPROC_SERVER,
-        );
-        if let Ok(unk) = hr {
+        ) {
             if unk.query(&IID_POLICY_CONFIG, &mut raw_ptr).is_ok() && !raw_ptr.is_null() {
                 let vtbl = *(raw_ptr as *const *const IPolicyConfigVtbl);
                 let dev_w = HSTRING::from(device_id);
@@ -237,7 +325,6 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
                 ok = r1.is_ok() || r2.is_ok();
             }
         }
-
         if should_uninit {
             CoUninitialize();
         }
@@ -245,7 +332,6 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
     }
 }
 
-/// Switches to a game's preferred audio output device and remembers the user's previous default.
 pub fn activate_game_audio_device(entry_id: &str, device_id: &str) -> bool {
     let guard_lock = AUDIO_DEVICE_STATE.get_or_init(|| Mutex::new(AudioDeviceGuard::default()));
     let Ok(mut guard) = guard_lock.lock() else {
@@ -261,7 +347,6 @@ pub fn activate_game_audio_device(entry_id: &str, device_id: &str) -> bool {
     ok
 }
 
-/// Restores the user's previous default audio device once no tracked games need a custom output.
 pub fn release_game_audio_device(entry_id: &str) -> bool {
     let Some(guard_lock) = AUDIO_DEVICE_STATE.get() else {
         return false;
@@ -280,7 +365,6 @@ pub fn release_game_audio_device(entry_id: &str) -> bool {
     false
 }
 
-/// Unconditionally restores the user's original audio output device (e.g. on app exit).
 pub fn restore_audio_device_if_active() {
     let Some(guard_lock) = AUDIO_DEVICE_STATE.get() else {
         return;
@@ -293,122 +377,6 @@ pub fn restore_audio_device_if_active() {
     }
 }
 
-/// Updates whether the global hotkey should be suppressed while an exclusive fullscreen app is active.
-pub fn set_suppress_hotkey_in_fullscreen(enabled: bool) {
-    SUPPRESS_HOTKEY_FULLSCREEN.store(enabled, AtomicOrdering::Relaxed);
-}
-
-/// Returns `true` when Windows reports an Exclusive Fullscreen D3D application (`QUNS_RUNNING_D3D_FULL_SCREEN` or `QUNS_BUSY`).
-pub fn is_exclusive_fullscreen() -> bool {
-    unsafe {
-        match SHQueryUserNotificationState() {
-            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY,
-            Err(_) => false,
-        }
-    }
-}
-static POWER_PLAN_STATE: OnceLock<Mutex<PowerPlanGuard>> = OnceLock::new();
-
-/// Standard Windows "High Performance" power scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
-const GUID_HIGH_PERFORMANCE: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
-
-#[derive(Default)]
-struct PowerPlanGuard {
-    previous_scheme: Option<GUID>,
-    active_entries: HashSet<String>,
-}
-
-/// Switches Windows Power Plan to High Performance and remembers the user's previous scheme.
-/// Safe to call for multiple concurrent games (ref-counted by `entry_id`).
-pub fn activate_high_perf_power_plan(entry_id: &str) -> bool {
-    let guard_lock = POWER_PLAN_STATE.get_or_init(|| Mutex::new(PowerPlanGuard::default()));
-    let Ok(mut guard) = guard_lock.lock() else {
-        return false;
-    };
-
-    if guard.previous_scheme.is_none() {
-        unsafe {
-            let mut active_ptr: *mut GUID = std::ptr::null_mut();
-            if PowerGetActiveScheme(None, &mut active_ptr).is_ok() && !active_ptr.is_null() {
-                let prev = *active_ptr;
-                let _ = LocalFree(HLOCAL(active_ptr.cast()));
-                guard.previous_scheme = Some(prev);
-            }
-        }
-    }
-
-    let ok = unsafe { PowerSetActiveScheme(None, Some(&GUID_HIGH_PERFORMANCE)).is_ok() };
-    if ok {
-        guard.active_entries.insert(entry_id.to_string());
-    }
-    ok
-}
-
-/// Releases a game's High Performance power plan hold; restores the user's previous scheme
-/// once no remaining games need High Performance.
-pub fn release_high_perf_power_plan(entry_id: &str) -> bool {
-    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
-        return false;
-    };
-    let Ok(mut guard) = guard_lock.lock() else {
-        return false;
-    };
-    if !guard.active_entries.remove(entry_id) {
-        return false;
-    }
-    if guard.active_entries.is_empty() {
-        if let Some(prev) = guard.previous_scheme.take() {
-            unsafe {
-                return PowerSetActiveScheme(None, Some(&prev)).is_ok();
-            }
-        }
-    }
-    false
-}
-
-/// Restores the user's original Windows Power Plan unconditionally (e.g. on PrismDeck exit).
-pub fn restore_power_plan_if_active() {
-    let Some(guard_lock) = POWER_PLAN_STATE.get() else {
-        return;
-    };
-    if let Ok(mut guard) = guard_lock.lock() {
-        guard.active_entries.clear();
-        if let Some(prev) = guard.previous_scheme.take() {
-            unsafe {
-                let _ = PowerSetActiveScheme(None, Some(&prev));
-            }
-        }
-    }
-}
-
-/// Runs a shell command/script asynchronously without blocking the UI thread and without
-/// flashing a console window (`CREATE_NO_WINDOW`).
-pub fn run_hook_command_async(cmd_str: String, working_dir: Option<String>) {
-    let trimmed = cmd_str.trim().to_string();
-    if trimmed.is_empty() {
-        return;
-    }
-    std::thread::Builder::new()
-        .name("prismdeck-hook".to_string())
-        .spawn(move || {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut cmd = Command::new("cmd.exe");
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.raw_arg(format!("/C {trimmed}"));
-            if let Some(ref wd) = working_dir {
-                let w = wd.trim();
-                if !w.is_empty() && Path::new(w).is_dir() {
-                    cmd.current_dir(w);
-                }
-            }
-            let _ = cmd.status();
-        })
-        .ok();
-}
-
-const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
-
-/// Parses CLI arguments for `--launch <game_id>` or `prismdeck://launch/<game_id>`.
 pub fn parse_cli_launch_arg() -> Option<String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -426,20 +394,144 @@ pub fn parse_cli_launch_arg() -> Option<String> {
             if !id.is_empty() {
                 return Some(id.to_string());
             }
-        } else {
-            let lower = a.to_ascii_lowercase();
-            if lower.starts_with("prismdeck://launch/") {
-                let raw = &a["prismdeck://launch/".len()..];
-                let trimmed = raw.trim().trim_end_matches('/');
-                if !trimmed.is_empty() {
-                    return Some(trimmed.replace("%20", " "));
-                }
+        } else if a.to_ascii_lowercase().starts_with("prismdeck://launch/") {
+            let raw = &a["prismdeck://launch/".len()..];
+            let trimmed = raw.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Some(trimmed.replace("%20", " "));
             }
         }
         i += 1;
     }
     None
 }
+
+pub fn is_uri_protocol_registered() -> bool {
+    unsafe {
+        let subkey = HSTRING::from(format!("{URI_CLASSES_ROOT}\\shell\\open\\command"));
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let mut size: u32 = 0;
+        let ok = RegQueryValueExW(key, PCWSTR::null(), None, None, None, Some(&mut size)).is_ok()
+            && size > 0;
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
+fn reg_set_hkcu_sz(subkey_path: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sk.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+        .ok()
+        .map_err(|e| format!("RegCreateKeyExW failed: {e}"))?;
+        let wide: Vec<u16> = data.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
+        let vn_hstring = value_name.map(HSTRING::from);
+        let vn_ptr = match &vn_hstring {
+            Some(h) => PCWSTR(h.as_ptr()),
+            None => PCWSTR::null(),
+        };
+        let res = RegSetValueExW(key, vn_ptr, 0, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(key);
+        res.ok().map_err(|e| format!("RegSetValueExW failed: {e}"))
+    }
+}
+
+pub fn register_uri_protocol() -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .to_string();
+    reg_set_hkcu_sz(URI_CLASSES_ROOT, None, "URL:PrismDeck Protocol")?;
+    reg_set_hkcu_sz(URI_CLASSES_ROOT, Some("URL Protocol"), "")?;
+    reg_set_hkcu_sz(&format!("{URI_CLASSES_ROOT}\\DefaultIcon"), None, &format!("\"{exe}\",0"))?;
+    reg_set_hkcu_sz(&format!("{URI_CLASSES_ROOT}\\shell\\open\\command"), None, &format!("\"{exe}\" \"%1\""))?;
+    Ok(())
+}
+
+pub fn unregister_uri_protocol() -> Result<(), String> {
+    unsafe {
+        let sk = HSTRING::from(URI_CLASSES_ROOT);
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()));
+        Ok(())
+    }
+}
+
+pub fn browse_save_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let default_name: Vec<u16> = "prismdeck-backup.zip".encode_utf16().collect();
+        file_buf[..default_name.len()].copy_from_slice(&default_name);
+        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let def_ext = HSTRING::from("zip");
+        let title = HSTRING::from("Export Portable Backup - PrismDeck");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+            Flags: OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetSaveFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+pub fn browse_open_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title = HSTRING::from("Import Portable Backup - PrismDeck");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
 
 /// Acquires a single-instance mutex. If another PrismDeck is already running,
 /// forwards any CLI launch target via `WM_COPYDATA` (or wakes/toggles that instance)
@@ -475,83 +567,6 @@ pub fn acquire_single_instance_or_wake(launch_target: Option<&str>) -> bool {
         }
         let _ = INSTANCE_MUTEX.set(mutex.0 as isize);
         true
-    }
-}
-
-/// Checks whether the `prismdeck://` URI protocol is registered under `HKCU\Software\Classes\prismdeck`.
-pub fn is_uri_protocol_registered() -> bool {
-    unsafe {
-        let subkey = HSTRING::from(format!("{URI_CLASSES_ROOT}\\shell\\open\\command"));
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut key).is_err() {
-            return false;
-        }
-        let mut size: u32 = 0;
-        let ok = RegQueryValueExW(key, PCWSTR::null(), None, None, None, Some(&mut size)).is_ok()
-            && size > 0;
-        let _ = RegCloseKey(key);
-        ok
-    }
-}
-
-fn reg_set_hkcu_sz(subkey_path: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
-    unsafe {
-        let sk = HSTRING::from(subkey_path);
-        let mut key = HKEY::default();
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(sk.as_ptr()),
-            0,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut key,
-            None,
-        )
-        .ok()
-        .map_err(|e| format!("RegCreateKeyExW failed: {e}"))?;
-
-        let wide: Vec<u16> = data.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
-        let vn_hstring = value_name.map(HSTRING::from);
-        let vn_ptr = match &vn_hstring {
-            Some(h) => PCWSTR(h.as_ptr()),
-            None => PCWSTR::null(),
-        };
-        let res = RegSetValueExW(key, vn_ptr, 0, REG_SZ, Some(bytes));
-        let _ = RegCloseKey(key);
-        res.ok().map_err(|e| format!("RegSetValueExW failed: {e}"))
-    }
-}
-
-/// Registers `prismdeck://` URI protocol in `HKCU\Software\Classes\prismdeck` (no admin required).
-pub fn register_uri_protocol() -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
-    reg_set_hkcu_sz(URI_CLASSES_ROOT, None, "URL:PrismDeck Protocol")?;
-    reg_set_hkcu_sz(URI_CLASSES_ROOT, Some("URL Protocol"), "")?;
-    reg_set_hkcu_sz(
-        &format!("{URI_CLASSES_ROOT}\\DefaultIcon"),
-        None,
-        &format!("\"{exe}\",0"),
-    )?;
-    reg_set_hkcu_sz(
-        &format!("{URI_CLASSES_ROOT}\\shell\\open\\command"),
-        None,
-        &format!("\"{exe}\" \"%1\""),
-    )?;
-    Ok(())
-}
-
-/// Unregisters `prismdeck://` URI protocol from `HKCU\Software\Classes\prismdeck`.
-pub fn unregister_uri_protocol() -> Result<(), String> {
-    unsafe {
-        let sk = HSTRING::from(URI_CLASSES_ROOT);
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()));
-        Ok(())
     }
 }
 
@@ -683,6 +698,39 @@ pub fn system_dpi_scale() -> f32 {
             (dpi as f32 / 96.0).clamp(1.0, 4.0)
         }
     }
+}
+
+/// Queries the effective DPI scale for the monitor containing `(x, y)` via
+/// `shcore.dll!GetDpiForMonitor` (Windows 8.1+ / 10 / 11), falling back to
+/// [`system_dpi_scale`] if unavailable.
+pub fn monitor_dpi_scale_for_point(x: i32, y: i32) -> f32 {
+    use windows::core::s;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const MDT_EFFECTIVE_DPI: u32 = 0;
+    type FarProc = unsafe extern "system" fn() -> isize;
+    type GetDpiForMonitorFn = unsafe extern "system" fn(HMONITOR, u32, *mut u32, *mut u32) -> i32;
+
+    unsafe {
+        let pt = POINT { x, y };
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if mon.0.is_null() {
+            return system_dpi_scale();
+        }
+        if let Ok(shcore) = LoadLibraryW(w!("shcore.dll")) {
+            if let Some(proc) = GetProcAddress(shcore, s!("GetDpiForMonitor")) {
+                let func: GetDpiForMonitorFn =
+                    std::mem::transmute::<FarProc, GetDpiForMonitorFn>(proc);
+                let mut dpi_x: u32 = 0;
+                let mut dpi_y: u32 = 0;
+                if func(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
+                    return (dpi_x as f32 / 96.0).clamp(1.0, 4.0);
+                }
+            }
+        }
+    }
+    system_dpi_scale()
 }
 
 pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
@@ -1213,71 +1261,7 @@ pub fn browse_icon_file(owner_hwnd: isize) -> Option<PathBuf> {
     }
 }
 
-/// Opens a native Windows Save dialog to export a portable `.zip` backup.
-pub fn browse_save_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
-    unsafe {
-        let mut file_buf = vec![0u16; 1024];
-        let default_name: Vec<u16> = "prismdeck-backup.zip".encode_utf16().collect();
-        file_buf[..default_name.len()].copy_from_slice(&default_name);
-        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let def_ext = HSTRING::from("zip");
-        let title = HSTRING::from("Export Portable Backup - PrismDeck");
-
-        let mut ofn = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: hwnd_from_isize(owner_hwnd),
-            lpstrFilter: PCWSTR(filter.as_ptr()),
-            nFilterIndex: 1,
-            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
-            nMaxFile: file_buf.len() as u32,
-            lpstrTitle: PCWSTR(title.as_ptr()),
-            lpstrDefExt: PCWSTR(def_ext.as_ptr()),
-            Flags: OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
-            ..Default::default()
-        };
-
-        if GetSaveFileNameW(&mut ofn).as_bool() {
-            let path_str = utf16_z_to_string(&file_buf);
-            if !path_str.is_empty() {
-                return Some(PathBuf::from(path_str));
-            }
-        }
-        None
-    }
-}
-
-/// Opens a native Windows Open dialog to import a portable `.zip` backup.
-pub fn browse_open_backup_zip(owner_hwnd: isize) -> Option<PathBuf> {
-    unsafe {
-        let mut file_buf = vec![0u16; 1024];
-        let filter: Vec<u16> = "PrismDeck Backup (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let title = HSTRING::from("Import Portable Backup - PrismDeck");
-
-        let mut ofn = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: hwnd_from_isize(owner_hwnd),
-            lpstrFilter: PCWSTR(filter.as_ptr()),
-            nFilterIndex: 1,
-            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
-            nMaxFile: file_buf.len() as u32,
-            lpstrTitle: PCWSTR(title.as_ptr()),
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
-            ..Default::default()
-        };
-
-        if GetOpenFileNameW(&mut ofn).as_bool() {
-            let path_str = utf16_z_to_string(&file_buf);
-            if !path_str.is_empty() {
-                return Some(PathBuf::from(path_str));
-            }
-        }
-        None
-    }
-}
+/// Opens the official GitHub Releases page manually in the default browser (zero background HTTP).
 pub fn open_releases_page() {
     unsafe {
         let url = HSTRING::from(RELEASES_URL);
@@ -1360,8 +1344,10 @@ pub fn read_hklm_string(subkey_path: &str, value_name: &str) -> Option<String> {
             return None;
         }
         let u16s: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let s = utf16_z_to_string(&u16s);
         if s.is_empty() {
@@ -1840,7 +1826,7 @@ unsafe fn create_prism_tray_icon() -> HICON {
                 }
             }
         }
-        for (i, chunk) in rgba.chunks_exact(4).enumerate() {
+        for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
             let idx = i * 4;
             bgra[idx] = chunk[2];
             bgra[idx + 1] = chunk[1];
@@ -2364,11 +2350,743 @@ fn utf16_z_to_string(buf: &[u16]) -> String {
 fn decode_text_lossy(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&u16s)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[repr(C)]
+struct DataBlob {
+    cb_data: u32,
+    pb_data: *mut u8,
+}
+
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+type CryptProtectDataFn = unsafe extern "system" fn(
+    *const DataBlob,
+    PCWSTR,
+    *const DataBlob,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    u32,
+    *mut DataBlob,
+) -> i32;
+
+type CryptUnprotectDataFn = unsafe extern "system" fn(
+    *const DataBlob,
+    *mut PWSTR,
+    *const DataBlob,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    u32,
+    *mut DataBlob,
+) -> i32;
+
+type LocalFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
+/// Encrypts bytes bound to the current Windows user account using DPAPI (`crypt32.dll`).
+/// Loaded dynamically so no extra crate dependencies or link flags are needed.
+pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    unsafe {
+        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
+        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let protect: CryptProtectDataFn =
+            std::mem::transmute(GetProcAddress(crypt, s!("CryptProtectData"))?);
+        let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
+
+        let input = DataBlob {
+            cb_data: u32::try_from(plaintext.len()).ok()?,
+            pb_data: plaintext.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = protect(
+            &input,
+            PCWSTR::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+        let result = slice.to_vec();
+        let _ = local_free(output.pb_data.cast());
+        Some(result)
+    }
+}
+
+
+/// Decrypts DPAPI ciphertext created by [`dpapi_protect`] for the current Windows user.
+pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    if ciphertext.is_empty() {
+        return None;
+    }
+    unsafe {
+        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
+        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let unprotect: CryptUnprotectDataFn =
+            std::mem::transmute(GetProcAddress(crypt, s!("CryptUnprotectData"))?);
+        let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
+
+        let input = DataBlob {
+            cb_data: u32::try_from(ciphertext.len()).ok()?,
+            pb_data: ciphertext.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = unprotect(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+        let result = slice.to_vec();
+        let _ = local_free(output.pb_data.cast());
+        Some(result)
+    }
+}
+
+/// Zero-dependency dynamic Windows HID gamepad backend (`hid.dll` + `setupapi.dll` + `kernel32.dll`).
+///
+/// Supports Sony DualShock 4 (`0x054C`), DualSense / DualSense Edge (`0x054C`),
+/// Nintendo Switch Pro Controller (`0x057E:0x2009`), and generic USB/BT DirectInput HID gamepads
+/// via overlapped `ReadFile` without adding any crates. All `unsafe` FFI stays inside `win_utils.rs`.
+pub(crate) mod hid_gamepad {
+    use core::ffi::c_void;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{s, w, GUID};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum HidKind {
+        DualShock4,
+        DualSense,
+        SwitchPro,
+        Generic,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SpDeviceInterfaceData {
+        cb_size: u32,
+        interface_class_guid: GUID,
+        flags: u32,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HiddAttributes {
+        size: u32,
+        vendor_id: u16,
+        product_id: u16,
+        version_number: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HidpCaps {
+        usage: u16,
+        usage_page: u16,
+        input_report_byte_length: u16,
+        output_report_byte_length: u16,
+        feature_report_byte_length: u16,
+        reserved: [u16; 17],
+        number_link_collection_nodes: u16,
+        number_input_button_caps: u16,
+        number_input_value_caps: u16,
+        number_input_data_indices: u16,
+        number_output_button_caps: u16,
+        number_output_value_caps: u16,
+        number_output_data_indices: u16,
+        number_feature_button_caps: u16,
+        number_feature_value_caps: u16,
+        number_feature_data_indices: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut c_void,
+    }
+
+    type FarProc = unsafe extern "system" fn() -> isize;
+    type HidDGetHidGuidFn = unsafe extern "system" fn(*mut GUID);
+    type HidDGetAttributesFn = unsafe extern "system" fn(*mut c_void, *mut HiddAttributes) -> u8;
+    type HidDGetPreparsedDataFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> u8;
+    type HidDFreePreparsedDataFn = unsafe extern "system" fn(*mut c_void) -> u8;
+    type HidPGetCapsFn = unsafe extern "system" fn(*mut c_void, *mut HidpCaps) -> i32;
+    type HidPGetUsagesFn = unsafe extern "system" fn(
+        i32,
+        u16,
+        u16,
+        *mut u16,
+        *mut u32,
+        *mut c_void,
+        *const u8,
+        u32,
+    ) -> i32;
+    type HidPGetUsageValueFn = unsafe extern "system" fn(
+        i32,
+        u16,
+        u16,
+        u16,
+        *mut u32,
+        *mut c_void,
+        *const u8,
+        u32,
+    ) -> i32;
+
+    type SetupDiGetClassDevsWFn =
+        unsafe extern "system" fn(*const GUID, *const u16, *mut c_void, u32) -> *mut c_void;
+    type SetupDiEnumDeviceInterfacesFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const c_void,
+        *const GUID,
+        u32,
+        *mut SpDeviceInterfaceData,
+    ) -> i32;
+    type SetupDiGetDeviceInterfaceDetailWFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const SpDeviceInterfaceData,
+        *mut c_void,
+        u32,
+        *mut u32,
+        *mut c_void,
+    ) -> i32;
+    type SetupDiDestroyDeviceInfoListFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+    type CreateFileWFn = unsafe extern "system" fn(
+        *const u16,
+        u32,
+        u32,
+        *const c_void,
+        u32,
+        u32,
+        *mut c_void,
+    ) -> *mut c_void;
+    type ReadFileFn = unsafe extern "system" fn(
+        *mut c_void,
+        *mut u8,
+        u32,
+        *mut u32,
+        *mut Overlapped,
+    ) -> i32;
+    type CloseHandleFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type CreateEventWFn = unsafe extern "system" fn(*const c_void, i32, i32, *const u16) -> *mut c_void;
+    type ResetEventFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type WaitForSingleObjectFn = unsafe extern "system" fn(*mut c_void, u32) -> u32;
+    type GetOverlappedResultFn =
+        unsafe extern "system" fn(*mut c_void, *const Overlapped, *mut u32, i32) -> i32;
+    type CancelIoFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type GetLastErrorFn = unsafe extern "system" fn() -> u32;
+
+    const DIGCF_PRESENT: u32 = 0x02;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x10;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 0x01;
+    const FILE_SHARE_WRITE: u32 = 0x02;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    const ERROR_IO_PENDING: u32 = 997;
+    const WAIT_OBJECT_0: u32 = 0;
+    const INVALID_HANDLE: isize = -1;
+    const HIDP_INPUT: i32 = 0;
+    const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
+
+    pub(crate) struct HidApi {
+        get_hid_guid: HidDGetHidGuidFn,
+        get_attrs: HidDGetAttributesFn,
+        get_preparsed: HidDGetPreparsedDataFn,
+        free_preparsed: HidDFreePreparsedDataFn,
+        get_caps: HidPGetCapsFn,
+        get_usages: HidPGetUsagesFn,
+        get_usage_value: HidPGetUsageValueFn,
+        di_get_devs: SetupDiGetClassDevsWFn,
+        di_enum: SetupDiEnumDeviceInterfacesFn,
+        di_detail: SetupDiGetDeviceInterfaceDetailWFn,
+        di_destroy: SetupDiDestroyDeviceInfoListFn,
+        create_file: CreateFileWFn,
+        read_file: ReadFileFn,
+        close_handle: CloseHandleFn,
+        create_event: CreateEventWFn,
+        reset_event: ResetEventFn,
+        wait_single: WaitForSingleObjectFn,
+        get_overlapped: GetOverlappedResultFn,
+        cancel_io: CancelIoFn,
+        get_last_error: GetLastErrorFn,
+    }
+
+    // Function pointers resolved from system DLLs are thread-safe to retain.
+    unsafe impl Send for HidApi {}
+
+    impl HidApi {
+        pub(crate) fn load() -> Option<Self> {
+            unsafe {
+                let hid = LoadLibraryW(w!("hid.dll")).ok()?;
+                let setup = LoadLibraryW(w!("setupapi.dll")).ok()?;
+                let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+                Some(Self {
+                    get_hid_guid: std::mem::transmute::<FarProc, HidDGetHidGuidFn>(GetProcAddress(
+                        hid,
+                        s!("HidD_GetHidGuid"),
+                    )?),
+                    get_attrs: std::mem::transmute::<FarProc, HidDGetAttributesFn>(GetProcAddress(
+                        hid,
+                        s!("HidD_GetAttributes"),
+                    )?),
+                    get_preparsed: std::mem::transmute::<FarProc, HidDGetPreparsedDataFn>(
+                        GetProcAddress(hid, s!("HidD_GetPreparsedData"))?,
+                    ),
+                    free_preparsed: std::mem::transmute::<FarProc, HidDFreePreparsedDataFn>(
+                        GetProcAddress(hid, s!("HidD_FreePreparsedData"))?,
+                    ),
+                    get_caps: std::mem::transmute::<FarProc, HidPGetCapsFn>(GetProcAddress(
+                        hid,
+                        s!("HidP_GetCaps"),
+                    )?),
+                    get_usages: std::mem::transmute::<FarProc, HidPGetUsagesFn>(GetProcAddress(
+                        hid,
+                        s!("HidP_GetUsages"),
+                    )?),
+                    get_usage_value: std::mem::transmute::<FarProc, HidPGetUsageValueFn>(
+                        GetProcAddress(hid, s!("HidP_GetUsageValue"))?,
+                    ),
+                    di_get_devs: std::mem::transmute::<FarProc, SetupDiGetClassDevsWFn>(
+                        GetProcAddress(setup, s!("SetupDiGetClassDevsW"))?,
+                    ),
+                    di_enum: std::mem::transmute::<FarProc, SetupDiEnumDeviceInterfacesFn>(
+                        GetProcAddress(setup, s!("SetupDiEnumDeviceInterfaces"))?,
+                    ),
+                    di_detail: std::mem::transmute::<FarProc, SetupDiGetDeviceInterfaceDetailWFn>(
+                        GetProcAddress(setup, s!("SetupDiGetDeviceInterfaceDetailW"))?,
+                    ),
+                    di_destroy: std::mem::transmute::<FarProc, SetupDiDestroyDeviceInfoListFn>(
+                        GetProcAddress(setup, s!("SetupDiDestroyDeviceInfoList"))?,
+                    ),
+                    create_file: std::mem::transmute::<FarProc, CreateFileWFn>(GetProcAddress(
+                        kern,
+                        s!("CreateFileW"),
+                    )?),
+                    read_file: std::mem::transmute::<FarProc, ReadFileFn>(GetProcAddress(
+                        kern,
+                        s!("ReadFile"),
+                    )?),
+                    close_handle: std::mem::transmute::<FarProc, CloseHandleFn>(GetProcAddress(
+                        kern,
+                        s!("CloseHandle"),
+                    )?),
+                    create_event: std::mem::transmute::<FarProc, CreateEventWFn>(GetProcAddress(
+                        kern,
+                        s!("CreateEventW"),
+                    )?),
+                    reset_event: std::mem::transmute::<FarProc, ResetEventFn>(GetProcAddress(
+                        kern,
+                        s!("ResetEvent"),
+                    )?),
+                    wait_single: std::mem::transmute::<FarProc, WaitForSingleObjectFn>(
+                        GetProcAddress(kern, s!("WaitForSingleObject"))?,
+                    ),
+                    get_overlapped: std::mem::transmute::<FarProc, GetOverlappedResultFn>(
+                        GetProcAddress(kern, s!("GetOverlappedResult"))?,
+                    ),
+                    cancel_io: std::mem::transmute::<FarProc, CancelIoFn>(GetProcAddress(
+                        kern,
+                        s!("CancelIo"),
+                    )?),
+                    get_last_error: std::mem::transmute::<FarProc, GetLastErrorFn>(GetProcAddress(
+                        kern,
+                        s!("GetLastError"),
+                    )?),
+                })
+            }
+        }
+    }
+
+    pub(crate) struct HidDevice {
+        handle: *mut c_void,
+        event: *mut c_void,
+        preparsed: *mut c_void,
+        kind: HidKind,
+        report_len: usize,
+        read_buf: Vec<u8>,
+        pending: bool,
+        overlapped: Overlapped,
+        close_handle: CloseHandleFn,
+        free_preparsed: HidDFreePreparsedDataFn,
+        cancel_io: CancelIoFn,
+    }
+
+    unsafe impl Send for HidDevice {}
+
+    impl Drop for HidDevice {
+        fn drop(&mut self) {
+            unsafe {
+                if self.pending {
+                    let _ = (self.cancel_io)(self.handle);
+                }
+                if !self.preparsed.is_null() {
+                    let _ = (self.free_preparsed)(self.preparsed);
+                }
+                if !self.event.is_null() {
+                    let _ = (self.close_handle)(self.event);
+                }
+                if !self.handle.is_null() && self.handle as isize != INVALID_HANDLE {
+                    let _ = (self.close_handle)(self.handle);
+                }
+            }
+        }
+    }
+
+    impl HidDevice {
+        pub(crate) fn kind(&self) -> HidKind {
+            self.kind
+        }
+
+        /// Reads the latest available HID report without blocking indefinitely.
+        /// Returns `Ok(Some(bytes))` when a fresh report arrived, `Ok(None)` on idle timeout,
+        /// and `Err(())` when the device was disconnected.
+        pub(crate) fn poll_report(&mut self, api: &HidApi, wait_ms: u32) -> Result<Option<Vec<u8>>, ()> {
+            unsafe {
+                if !self.pending {
+                    let _ = (api.reset_event)(self.event);
+                    self.overlapped = Overlapped {
+                        h_event: self.event,
+                        ..Overlapped::default()
+                    };
+                    let mut got: u32 = 0;
+                    let ok = (api.read_file)(
+                        self.handle,
+                        self.read_buf.as_mut_ptr(),
+                        self.report_len as u32,
+                        &mut got,
+                        &mut self.overlapped,
+                    );
+                    if ok != 0 {
+                        if got > 0 {
+                            return Ok(Some(self.read_buf[..got as usize].to_vec()));
+                        }
+                        return Ok(None);
+                    }
+                    let err = (api.get_last_error)();
+                    if err == ERROR_IO_PENDING {
+                        self.pending = true;
+                    } else {
+                        return Err(());
+                    }
+                }
+
+                let wr = (api.wait_single)(self.event, wait_ms);
+                if wr == WAIT_OBJECT_0 {
+                    let mut got: u32 = 0;
+                    let ok = (api.get_overlapped)(self.handle, &self.overlapped, &mut got, 0);
+                    self.pending = false;
+                    if ok == 0 {
+                        return Err(());
+                    }
+                    if got > 0 {
+                        return Ok(Some(self.read_buf[..got as usize].to_vec()));
+                    }
+                }
+                Ok(None)
+            }
+        }
+
+        /// Decodes a generic HID report into `(buttons_mask, stick_lx, stick_ly)` using `HidP_*`.
+        pub(crate) fn parse_generic_report(&self, api: &HidApi, report: &[u8]) -> Option<(u16, i16, i16)> {
+            if self.preparsed.is_null() || report.is_empty() {
+                return None;
+            }
+            unsafe {
+                let mut usages = [0u16; 24];
+                let mut usage_len = usages.len() as u32;
+                let mut buttons: u16 = 0;
+                if (api.get_usages)(
+                    HIDP_INPUT,
+                    0x09, // Button page
+                    0,
+                    usages.as_mut_ptr(),
+                    &mut usage_len,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS
+                {
+                    for &u in usages.iter().take((usage_len as usize).min(usages.len())) {
+                        // Standard DirectInput order: 1=West/X, 2=South/A, 3=East/B, 4=North/Y,
+                        // 5=L1, 6=R1, 9=Select, 10=Start, 11=L3, 12=R3
+                        buttons |= match u {
+                            1 => 0x4000,
+                            2 => 0x1000,
+                            3 => 0x2000,
+                            4 => 0x8000,
+                            5 => 0x0100,
+                            6 => 0x0200,
+                            9 => 0x0020,
+                            10 => 0x0010,
+                            11 => 0x0040,
+                            12 => 0x0080,
+                            _ => 0,
+                        };
+                    }
+                }
+
+                let mut hat: u32 = 0x0F;
+                if (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x39, // Hat switch
+                    &mut hat,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS
+                {
+                    buttons |= match hat {
+                        0 => 0x0001,
+                        1 => 0x0001 | 0x0008,
+                        2 => 0x0008,
+                        3 => 0x0002 | 0x0008,
+                        4 => 0x0002,
+                        5 => 0x0002 | 0x0004,
+                        6 => 0x0004,
+                        7 => 0x0001 | 0x0004,
+                        _ => 0,
+                    };
+                }
+
+                let mut raw_x: u32 = 128;
+                let mut raw_y: u32 = 128;
+                let has_x = (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x30,
+                    &mut raw_x,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS;
+                let has_y = (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x31,
+                    &mut raw_y,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS;
+
+                let norm = |v: u32| -> i16 {
+                    if v > 255 {
+                        // 16-bit axis (0..=65535)
+                        (v.min(65535) as i32 - 32768).clamp(-32768, 32767) as i16
+                    } else {
+                        ((v as i32 - 128) * 256).clamp(-32768, 32767) as i16
+                    }
+                };
+                let lx = if has_x { norm(raw_x) } else { 0 };
+                let ly = if has_y { -norm(raw_y) } else { 0 };
+                Some((buttons, lx, ly))
+            }
+        }
+    }
+
+    fn classify_hid_kind(vid: u16, pid: u16, path_lower: &str, usage_page: u16, usage: u16) -> Option<HidKind> {
+        // Skip XInput-managed Xbox controllers so they are never double-read via HID.
+        if path_lower.contains("ig_") || (vid == 0x045E && path_lower.contains("xinput")) {
+            return None;
+        }
+        if vid == 0x054C {
+            return match pid {
+                0x05C4 | 0x09CC | 0x0BA0 => Some(HidKind::DualShock4),
+                0x0CE6 | 0x0DF2 => Some(HidKind::DualSense),
+                _ if usage_page == 0x01 && (usage == 0x04 || usage == 0x05) => Some(HidKind::Generic),
+                _ => None,
+            };
+        }
+        if vid == 0x057E && pid == 0x2009 {
+            return Some(HidKind::SwitchPro);
+        }
+        if usage_page == 0x01 && (usage == 0x04 || usage == 0x05) {
+            return Some(HidKind::Generic);
+        }
+        None
+    }
+
+    /// Probes connected non-XInput HID gamepads and opens the first matching device
+    /// (preferring known PlayStation / Switch Pro pads over generic HID).
+    pub(crate) fn open_first_gamepad(api: &HidApi) -> Option<HidDevice> {
+        unsafe {
+            let mut guid = GUID::zeroed();
+            (api.get_hid_guid)(&mut guid);
+            let dev_info = (api.di_get_devs)(
+                &guid,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            );
+            if dev_info.is_null() || dev_info as isize == INVALID_HANDLE {
+                return None;
+            }
+
+            let mut best: Option<HidDevice> = None;
+            let mut idx: u32 = 0;
+            loop {
+                let mut if_data = SpDeviceInterfaceData {
+                    cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                    ..SpDeviceInterfaceData::default()
+                };
+                if (api.di_enum)(dev_info, std::ptr::null(), &guid, idx, &mut if_data) == 0 {
+                    break;
+                }
+                idx += 1;
+
+                let mut req_len: u32 = 0;
+                let _ = (api.di_detail)(dev_info, &if_data, std::ptr::null_mut(), 0, &mut req_len, std::ptr::null_mut());
+                if !(6..=2048).contains(&req_len) {
+                    continue;
+                }
+                let mut detail_buf = vec![0u8; req_len as usize];
+                // SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize = 8 on 64-bit Windows, 6 on 32-bit
+                let cb = if cfg!(target_pointer_width = "64") { 8u32 } else { 6u32 };
+                detail_buf[0..4].copy_from_slice(&cb.to_le_bytes());
+                if (api.di_detail)(
+                    dev_info,
+                    &if_data,
+                    detail_buf.as_mut_ptr().cast(),
+                    req_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    continue;
+                }
+
+                let path_bytes = &detail_buf[4..];
+                let mut wide = Vec::with_capacity(path_bytes.len() / 2);
+                for chunk in path_bytes.as_chunks::<2>().0 {
+                    let ch = u16::from_le_bytes(*chunk);
+                    if ch == 0 {
+                        break;
+                    }
+                    wide.push(ch);
+                }
+                if wide.is_empty() {
+                    continue;
+                }
+                let path_lower = OsString::from_wide(&wide).to_string_lossy().to_ascii_lowercase();
+                wide.push(0);
+
+                let handle = (api.create_file)(
+                    wide.as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    std::ptr::null_mut(),
+                );
+                if handle.is_null() || handle as isize == INVALID_HANDLE {
+                    continue;
+                }
+
+                let mut attrs = HiddAttributes {
+                    size: std::mem::size_of::<HiddAttributes>() as u32,
+                    ..HiddAttributes::default()
+                };
+                if (api.get_attrs)(handle, &mut attrs) == 0 {
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let mut preparsed: *mut c_void = std::ptr::null_mut();
+                if (api.get_preparsed)(handle, &mut preparsed) == 0 || preparsed.is_null() {
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let mut caps = HidpCaps::default();
+                let caps_ok = (api.get_caps)(preparsed, &mut caps) == HIDP_STATUS_SUCCESS;
+                let kind = if caps_ok {
+                    classify_hid_kind(attrs.vendor_id, attrs.product_id, &path_lower, caps.usage_page, caps.usage)
+                } else {
+                    None
+                };
+
+                let Some(kind) = kind else {
+                    let _ = (api.free_preparsed)(preparsed);
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                };
+
+                let report_len = (caps.input_report_byte_length as usize).clamp(64, 512);
+                let event = (api.create_event)(std::ptr::null(), 1, 0, std::ptr::null());
+                if event.is_null() {
+                    let _ = (api.free_preparsed)(preparsed);
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let dev = HidDevice {
+                    handle,
+                    event,
+                    preparsed,
+                    kind,
+                    report_len,
+                    read_buf: vec![0u8; report_len],
+                    pending: false,
+                    overlapped: Overlapped::default(),
+                    close_handle: api.close_handle,
+                    free_preparsed: api.free_preparsed,
+                    cancel_io: api.cancel_io,
+                };
+                if kind != HidKind::Generic {
+                    let _ = (api.di_destroy)(dev_info);
+                    return Some(dev);
+                }
+                if best.is_none() {
+                    best = Some(dev);
+                }
+            }
+
+            let _ = (api.di_destroy)(dev_info);
+            best
+        }
     }
 }

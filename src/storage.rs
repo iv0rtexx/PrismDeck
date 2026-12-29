@@ -107,18 +107,19 @@ impl GlassTheme {
         GlassTheme::Custom,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            GlassTheme::Adaptive => "Auto",
-            GlassTheme::Aurora => "Aurora",
-            GlassTheme::Prism => "Cyan",
-            GlassTheme::Violet => "Violet",
-            GlassTheme::Rose => "Rose",
-            GlassTheme::Emerald => "Mint",
-            GlassTheme::Amber => "Gold",
-            GlassTheme::Frost => "Frost",
-            GlassTheme::Custom => "Custom",
-        }
+    pub fn label_for(self, lang: crate::i18n::Language) -> String {
+        let (en, ar) = match self {
+            GlassTheme::Adaptive => ("Auto", "تلقائي"),
+            GlassTheme::Aurora => ("Aurora", "أورورا"),
+            GlassTheme::Prism => ("Cyan", "سماوي"),
+            GlassTheme::Violet => ("Violet", "بنفسجي"),
+            GlassTheme::Rose => ("Rose", "وردي"),
+            GlassTheme::Emerald => ("Mint", "نعناعي"),
+            GlassTheme::Amber => ("Gold", "ذهبي"),
+            GlassTheme::Frost => ("Frost", "جليدي"),
+            GlassTheme::Custom => ("Custom", "مخصّص"),
+        };
+        crate::i18n::tr(lang, en, ar)
     }
 
     pub fn rgb(self, custom_hue: f32) -> [f32; 3] {
@@ -254,6 +255,13 @@ pub fn guess_companion_launcher(entry: &GameEntry) -> Option<&'static str> {
     }
 }
 
+/// Default gamepad summon combo bitmask: LB/L1/L (0x0100) + RB/R1/R (0x0200) + View/Create/Minus (0x0020).
+pub const DEFAULT_GAMEPAD_SUMMON_MASK: u16 = 0x0320;
+
+fn default_gamepad_summon_mask() -> u16 {
+    DEFAULT_GAMEPAD_SUMMON_MASK
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -270,6 +278,8 @@ pub struct AppConfig {
     pub capture_backend: CaptureBackend,
     #[serde(default)]
     pub hotkey: HotkeyConfig,
+    #[serde(default = "default_gamepad_summon_mask")]
+    pub gamepad_summon_mask: u16,
     #[serde(default)]
     pub glass_theme: GlassTheme,
     #[serde(default = "default_custom_hue")]
@@ -278,14 +288,24 @@ pub struct AppConfig {
     pub glass_tint: f32,
     #[serde(default = "default_glass_frost")]
     pub glass_frost: f32,
+    #[serde(default)]
+    pub language: crate::i18n::Language,
+    #[serde(default, skip_serializing)]
+    pub steamgriddb_api_key: String,
     #[serde(default = "default_collections")]
     pub collections: Vec<String>,
     #[serde(default)]
     pub active_collection: Option<String>,
     #[serde(default)]
-    pub steamgriddb_api_key: Option<String>,
-    #[serde(default)]
     pub entries: Vec<GameEntry>,
+}
+
+fn default_collections() -> Vec<String> {
+    vec![
+        "Competitive".to_string(),
+        "Co-op".to_string(),
+        "Singleplayer".to_string(),
+    ]
 }
 
 impl Default for AppConfig {
@@ -298,24 +318,18 @@ impl Default for AppConfig {
             suppress_hotkey_in_fullscreen: false,
             capture_backend: CaptureBackend::BitBlt,
             hotkey: HotkeyConfig::default(),
+            gamepad_summon_mask: DEFAULT_GAMEPAD_SUMMON_MASK,
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
             glass_frost: 0.78,
+            language: crate::i18n::Language::En,
+            steamgriddb_api_key: String::new(),
             collections: default_collections(),
             active_collection: None,
-            steamgriddb_api_key: None,
             entries: Vec::new(),
         }
     }
-}
-
-fn default_collections() -> Vec<String> {
-    vec![
-        "Competitive".to_string(),
-        "Co-op".to_string(),
-        "Singleplayer".to_string(),
-    ]
 }
 
 fn default_true() -> bool {
@@ -369,10 +383,8 @@ pub fn icon_cache_dir() -> PathBuf {
                     if let Some(name) = src.file_name() {
                         let dst = dir.join(name);
                         if !dst.exists() {
-                            if fs::rename(&src, &dst).is_err() {
-                                if fs::copy(&src, &dst).is_ok() {
-                                    let _ = fs::remove_file(&src);
-                                }
+                            if fs::rename(&src, &dst).is_err() && fs::copy(&src, &dst).is_ok() {
+                                let _ = fs::remove_file(&src);
                             }
                         } else {
                             let _ = fs::remove_file(&src);
@@ -391,34 +403,217 @@ pub fn icon_cache_path(id: &str) -> PathBuf {
     icon_cache_dir().join(format!("{id}.png"))
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_path();
-    if let Ok(text) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
+pub fn app_local_data_dir() -> PathBuf {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| base.join("PrismDeck"))
+        .unwrap_or_else(exe_dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn sgdb_key_path() -> PathBuf {
+    app_local_data_dir().join("sgdb_key.dpapi")
+}
+
+pub fn save_sgdb_key(key: &str) -> Result<(), String> {
+    save_sgdb_key_to(&sgdb_key_path(), key, |raw| {
+        crate::win_utils::dpapi_protect(raw)
+            .ok_or_else(|| "Windows DPAPI encryption unavailable".to_string())
+    })
+}
+
+fn save_sgdb_key_to<F>(path: &Path, key: &str, protect: F) -> Result<(), String>
+where
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+{
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let sealed = protect(trimmed.as_bytes())?;
+    let tmp = path.with_extension("dpapi.tmp");
+    fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn load_sgdb_key_from<F>(path: &Path, unprotect: F) -> String
+where
+    F: FnOnce(&[u8]) -> Option<Vec<u8>>,
+{
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let Some(plain) = unprotect(&bytes) else {
+        return String::new();
+    };
+    String::from_utf8(plain).unwrap_or_default().trim().to_string()
+}
+
+/// Repairs double-encoded UTF-8 ("mojibake") strings such as `"Rocket LeagueÂ®"` -> `"Rocket League®"`
+/// caused when UTF-8 bytes were mistakenly decoded as Latin-1/Windows-1252 and re-saved as UTF-8.
+/// Immediately returns legitimate non-ASCII scripts (e.g. Arabic, CJK, emoji) untouched.
+pub fn repair_mojibake(input: &str) -> String {
+    if input.is_ascii() {
+        return input.to_string();
+    }
+    let mut bytes = Vec::with_capacity(input.len());
+    let mut has_high = false;
+    for ch in input.chars() {
+        let Some(b) = char_to_win1252_byte(ch) else {
+            return input.to_string();
+        };
+        if b >= 0x80 {
+            has_high = true;
+        }
+        bytes.push(b);
+    }
+    if !has_high {
+        return input.to_string();
+    }
+    let Ok(repaired) = String::from_utf8(bytes) else {
+        return input.to_string();
+    };
+    if repaired.chars().count() < input.chars().count()
+        && !repaired.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        repaired
+    } else {
+        input.to_string()
+    }
+}
+
+fn char_to_win1252_byte(ch: char) -> Option<u8> {
+    let code = ch as u32;
+    if code <= 0xFF {
+        return Some(code as u8);
+    }
+    let b = match ch {
+        '\u{20AC}' => 0x80,
+        '\u{201A}' => 0x82,
+        '\u{0192}' => 0x83,
+        '\u{201E}' => 0x84,
+        '\u{2026}' => 0x85,
+        '\u{2020}' => 0x86,
+        '\u{2021}' => 0x87,
+        '\u{02C6}' => 0x88,
+        '\u{2030}' => 0x89,
+        '\u{0160}' => 0x8A,
+        '\u{2039}' => 0x8B,
+        '\u{0152}' => 0x8C,
+        '\u{017D}' => 0x8E,
+        '\u{2018}' => 0x91,
+        '\u{2019}' => 0x92,
+        '\u{201C}' => 0x93,
+        '\u{201D}' => 0x94,
+        '\u{2022}' => 0x95,
+        '\u{2013}' => 0x96,
+        '\u{2014}' => 0x97,
+        '\u{02DC}' => 0x98,
+        '\u{2122}' => 0x99,
+        '\u{0161}' => 0x9A,
+        '\u{203A}' => 0x9B,
+        '\u{0153}' => 0x9C,
+        '\u{017E}' => 0x9E,
+        '\u{0178}' => 0x9F,
+        _ => return None,
+    };
+    Some(b)
+}
+
+fn repair_config_mojibake(cfg: &mut AppConfig) {
+    for entry in &mut cfg.entries {
+        let fixed = repair_mojibake(&entry.title);
+        if fixed != entry.title {
+            entry.title = fixed;
+        }
+    }
+}
+
+pub fn load_config_from(path: &Path) -> AppConfig {
+    if let Ok(text) = fs::read_to_string(path) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
+            repair_config_mojibake(&mut cfg);
             return cfg;
         }
     }
-    // Auto-recover from the last good backup if games.json was corrupted.
+    // Auto-recover from the last good backup if games.json was corrupted or missing.
     let bak = path.with_extension("json.bak");
     if let Ok(text) = fs::read_to_string(&bak) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
+            repair_config_mojibake(&mut cfg);
             return cfg;
         }
     }
     AppConfig::default()
 }
 
-pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_path();
+pub fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let tmp = path.with_extension("json.tmp");
     let bak = path.with_extension("json.bak");
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
     if path.exists() {
-        let _ = fs::copy(&path, &bak);
-        let _ = fs::remove_file(&path);
+        let _ = fs::copy(path, &bak);
+        let _ = fs::remove_file(path);
     }
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn load_and_migrate_sgdb_key<P, U>(
+    cfg_path: &Path,
+    key_path: &Path,
+    cfg: &mut AppConfig,
+    protect: P,
+    unprotect: U,
+) where
+    P: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    U: FnOnce(&[u8]) -> Option<Vec<u8>>,
+{
+    let legacy = cfg.steamgriddb_api_key.trim().to_string();
+    if !legacy.is_empty() {
+        // Move legacy plaintext key out of games.json into the DPAPI secret store
+        // and immediately rewrite games.json (which skips serializing the key).
+        if save_sgdb_key_to(key_path, &legacy, protect).is_ok() {
+            let _ = save_config_to(cfg_path, cfg);
+        }
+        cfg.steamgriddb_api_key = legacy;
+    } else {
+        cfg.steamgriddb_api_key = load_sgdb_key_from(key_path, unprotect);
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    let cfg_path = config_path();
+    let key_path = sgdb_key_path();
+    let mut cfg = load_config_from(&cfg_path);
+    load_and_migrate_sgdb_key(
+        &cfg_path,
+        &key_path,
+        &mut cfg,
+        |raw| {
+            crate::win_utils::dpapi_protect(raw)
+                .ok_or_else(|| "Windows DPAPI encryption unavailable".to_string())
+        },
+        crate::win_utils::dpapi_unprotect,
+    );
+    cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_to(&config_path(), cfg)
 }
 
 pub fn remove_cached_icon(id: &str) {
@@ -520,29 +715,233 @@ pub fn format_session_timer(secs: u64) -> String {
     }
 }
 
-pub fn format_last_played(last_unix: Option<u64>, is_running: bool) -> String {
+pub fn format_last_played_lang(
+    last_unix: Option<u64>,
+    is_running: bool,
+    lang: crate::i18n::Language,
+) -> String {
     if is_running {
-        return "Playing now".to_string();
+        return crate::i18n::tr(lang, "Playing now", "قيد اللعب الآن");
     }
     let Some(ts) = last_unix else {
-        return "Never played".to_string();
+        return crate::i18n::tr(lang, "Never played", "لم تُلعب بعد");
     };
     let now = now_unix();
-    if now <= ts {
-        return "Just now".to_string();
+    if now <= ts || now - ts < 60 {
+        return crate::i18n::tr(lang, "Just now", "الآن");
     }
     let diff = now - ts;
-    if diff < 60 {
-        "Just now".to_string()
-    } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
+    if diff < 3600 {
+        let m = diff / 60;
+        crate::i18n::tr(lang, &format!("{m}m ago"), &format!("قبل {m} د"))
     } else if diff < 86_400 {
-        format!("{}h ago", diff / 3600)
+        let h = diff / 3600;
+        crate::i18n::tr(lang, &format!("{h}h ago"), &format!("قبل {h} س"))
     } else if diff < 172_800 {
-        "Yesterday".to_string()
+        crate::i18n::tr(lang, "Yesterday", "أمس")
     } else if diff < 2_592_000 {
-        format!("{}d ago", diff / 86_400)
+        let d = diff / 86_400;
+        crate::i18n::tr(lang, &format!("{d}d ago"), &format!("قبل {d} ي"))
     } else {
-        format!("{}mo ago", diff / 2_592_000)
+        let mo = diff / 2_592_000;
+        crate::i18n::tr(lang, &format!("{mo}mo ago"), &format!("قبل {mo} ش"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "prismdeck_test_{label}_{}_{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = fs::create_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_config() -> AppConfig {
+        AppConfig {
+            dock_edge: DockEdge::Right,
+            glass_theme: GlassTheme::Rose,
+            language: crate::i18n::Language::Ar,
+            entries: vec![GameEntry {
+                id: "abc123".to_string(),
+                title: "Test Game".to_string(),
+                target: "C:\\Games\\Test.exe".to_string(),
+                args: "-novid".to_string(),
+                working_dir: Some("C:\\Games".to_string()),
+                icon_path: None,
+                icon_index: 0,
+                category: EntryCategory::Game,
+                accent_rgb: [10, 20, 30],
+                is_uri: false,
+                exe_name: Some("test.exe".to_string()),
+                tracked_process: None,
+                tag: Some("FPS".to_string()),
+                run_as_admin: false,
+                high_priority: true,
+                save_dir: None,
+                auto_close_launcher: None,
+                total_play_secs: 3600,
+                last_played_unix: Some(1_700_000_000),
+                launch_count: 3,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let tmp = TempDir::new("roundtrip");
+        let cfg_path = tmp.0.join("games.json");
+        let orig = sample_config();
+        save_config_to(&cfg_path, &orig).expect("save should succeed");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.dock_edge, DockEdge::Right);
+        assert_eq!(loaded.glass_theme, GlassTheme::Rose);
+        assert_eq!(loaded.language, crate::i18n::Language::Ar);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Test Game");
+        assert_eq!(loaded.entries[0].total_play_secs, 3600);
+        assert!(loaded.entries[0].high_priority);
+    }
+
+    #[test]
+    fn recovers_from_bak_when_main_is_corrupt() {
+        let tmp = TempDir::new("bak_corrupt");
+        let cfg_path = tmp.0.join("games.json");
+        let bak_path = tmp.0.join("games.json.bak");
+        let orig = sample_config();
+        let json = serde_json::to_string_pretty(&orig).expect("serialize");
+        fs::write(&bak_path, json).expect("write bak");
+        fs::write(&cfg_path, "{ not valid json !!!").expect("write corrupt");
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, "abc123");
+    }
+
+    #[test]
+    fn recovers_from_bak_when_main_is_missing() {
+        let tmp = TempDir::new("bak_missing");
+        let cfg_path = tmp.0.join("games.json");
+        let bak_path = tmp.0.join("games.json.bak");
+        let orig = sample_config();
+        let json = serde_json::to_string_pretty(&orig).expect("serialize");
+        fs::write(&bak_path, json).expect("write bak");
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Test Game");
+    }
+
+    #[test]
+    fn legacy_key_migrates_and_is_scrubbed_from_games_json() {
+        let tmp = TempDir::new("migrate_key");
+        let cfg_path = tmp.0.join("games.json");
+        let key_path = tmp.0.join("sgdb_key.dpapi");
+        let legacy_json = r#"{
+  "dock_edge": "Bottom",
+  "steamgriddb_api_key": "legacy-secret-123",
+  "entries": []
+}"#;
+        fs::write(&cfg_path, legacy_json).expect("write legacy");
+
+        // Simple deterministic reversible seal for offline unit test
+        let seal = |b: &[u8]| -> Result<Vec<u8>, String> { Ok(b.iter().map(|x| x ^ 0x5A).collect()) };
+        let unseal = |b: &[u8]| -> Option<Vec<u8>> { Some(b.iter().map(|x| x ^ 0x5A).collect()) };
+
+        let mut cfg = load_config_from(&cfg_path);
+        assert_eq!(cfg.steamgriddb_api_key, "legacy-secret-123");
+        load_and_migrate_sgdb_key(&cfg_path, &key_path, &mut cfg, seal, unseal);
+
+        assert!(key_path.exists(), "secret file must be created");
+        let scrubbed = fs::read_to_string(&cfg_path).expect("read scrubbed games.json");
+        assert!(
+            !scrubbed.contains("legacy-secret-123"),
+            "plaintext API key must be scrubbed from games.json"
+        );
+        assert!(
+            !scrubbed.contains("steamgriddb_api_key"),
+            "steamgriddb_api_key field must not be serialized to games.json"
+        );
+
+        let mut reloaded = load_config_from(&cfg_path);
+        load_and_migrate_sgdb_key(&cfg_path, &key_path, &mut reloaded, seal, unseal);
+        assert_eq!(reloaded.steamgriddb_api_key, "legacy-secret-123");
+    }
+
+    #[test]
+    fn tolerates_unknown_fields_in_games_json() {
+        let tmp = TempDir::new("unknown_fields");
+        let cfg_path = tmp.0.join("games.json");
+        let fixture = r#"{
+  "future_flag": true,
+  "unknown_object": { "nested": 42 },
+  "dock_edge": "Left",
+  "entries": [
+    {
+      "id": "e1",
+      "title": "Unknown Proof",
+      "target": "C:\\g.exe",
+      "some_new_v2_field": "hello"
+    }
+  ]
+}"#;
+        fs::write(&cfg_path, fixture).expect("write fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.dock_edge, DockEdge::Left);
+        assert_eq!(loaded.gamepad_summon_mask, DEFAULT_GAMEPAD_SUMMON_MASK);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Unknown Proof");
+    }
+
+    #[test]
+    fn gamepad_summon_mask_round_trips() {
+        let tmp = TempDir::new("pad_mask");
+        let cfg_path = tmp.0.join("games.json");
+        let mut cfg = sample_config();
+        cfg.gamepad_summon_mask = 0x0100 | 0x0200; // LB+RB
+        save_config_to(&cfg_path, &cfg).expect("save should succeed");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.gamepad_summon_mask, 0x0300);
+    }
+
+    #[test]
+    fn repairs_mojibake_without_corrupting_arabic_or_clean_utf8() {
+        // Double-encoded UTF-8 cases
+        assert_eq!(repair_mojibake("Rocket League\u{00C2}\u{00AE}"), "Rocket League\u{00AE}");
+        assert_eq!(repair_mojibake("Game\u{00E2}\u{201E}\u{00A2}"), "Game\u{2122}");
+        assert_eq!(repair_mojibake("Pok\u{00C3}\u{00A9}mon"), "Pok\u{00E9}mon");
+        // Already-clean UTF-8 and Arabic titles must remain byte-for-byte untouched
+        assert_eq!(repair_mojibake("Rocket League\u{00AE}"), "Rocket League\u{00AE}");
+        assert_eq!(repair_mojibake("Cyberpunk 2077"), "Cyberpunk 2077");
+        assert_eq!(repair_mojibake("لعبة عربية"), "لعبة عربية");
+        assert_eq!(repair_mojibake("إضافة GoWR ®"), "إضافة GoWR ®");
+    }
+
+    #[test]
+    fn dpapi_round_trip_on_windows() {
+        let secret = b"sgdb_dpapi_test_key_9876";
+        let sealed = crate::win_utils::dpapi_protect(secret).expect("dpapi_protect should work");
+        assert_ne!(sealed.as_slice(), secret, "ciphertext must differ from plaintext");
+        let opened = crate::win_utils::dpapi_unprotect(&sealed).expect("dpapi_unprotect should work");
+        assert_eq!(opened.as_slice(), secret);
     }
 }
