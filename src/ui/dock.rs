@@ -665,11 +665,39 @@ impl PrismDeckApp {
             [Pos2::new(add_center.x, add_center.y - arm), Pos2::new(add_center.x, add_center.y + arm)],
             Stroke::new(1.9_f32, plus_col),
         );
+        let detected_count = self.pending_detected_games.len();
+        if detected_count > 0 {
+            let badge_pos = Pos2::new(add_center.x + 11.0, add_center.y - 11.0);
+            let badge_txt = format!("+{detected_count}");
+            let badge_w = if detected_count >= 10 { 22.0 } else { 18.0 };
+            let badge_r = Rect::from_center_size(badge_pos, Vec2::new(badge_w, 13.0));
+            ui.painter().rect_filled(
+                badge_r,
+                CornerRadius::same(7),
+                Color32::from_rgba_unmultiplied(56, 189, 248, alpha),
+            );
+            ui.painter().text(
+                badge_r.center(),
+                Align2::CENTER_CENTER,
+                badge_txt,
+                FontId::proportional(8.8),
+                Color32::from_rgba_unmultiplied(8, 16, 28, alpha),
+            );
+        }
         if add_hover && !menu_open {
-            self.draw_inward_label(ui.painter(), add_center, pill, "Add Game / Launcher");
+            let tip = if detected_count > 0 {
+                format!("Review {detected_count} New Detected Game(s)")
+            } else {
+                "Add Game / Launcher".to_string()
+            };
+            self.draw_inward_label(ui.painter(), add_center, pill, &tip);
         }
         if add_resp.clicked() && !menu_open {
-            self.pending_browse = true;
+            if detected_count > 0 {
+                self.open_detected_games_picker(ctx);
+            } else {
+                self.pending_browse = true;
+            }
         } else if add_resp.secondary_clicked() {
             self.dock_menu_pos = local_ptr.or(Some(add_center));
             self.dock_menu_just_opened = true;
@@ -974,12 +1002,33 @@ impl PrismDeckApp {
             );
         }
 
+        let is_broken = self.broken_entry_ids.contains(&entry.id);
         if let Some(tex) = self.textures.get(&entry.id) {
+            let img_alpha = if is_broken {
+                (f32::from(slot_alpha) * 0.42).round() as u8
+            } else {
+                slot_alpha
+            };
             painter.image(
                 tex.id(),
                 icon_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::from_rgba_unmultiplied(255, 255, 255, slot_alpha),
+                Color32::from_rgba_unmultiplied(255, 255, 255, img_alpha),
+            );
+        }
+        if is_broken {
+            let warn_pos = Pos2::new(icon_rect.max.x - 3.0, icon_rect.min.y + 3.0);
+            painter.circle_filled(
+                warn_pos,
+                5.0,
+                Color32::from_rgba_unmultiplied(245, 158, 11, slot_alpha),
+            );
+            painter.text(
+                warn_pos,
+                Align2::CENTER_CENTER,
+                "!",
+                FontId::proportional(8.5),
+                Color32::from_rgba_unmultiplied(15, 18, 28, slot_alpha),
             );
         }
 

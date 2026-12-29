@@ -86,6 +86,16 @@ pub(crate) struct RouletteState {
     pub(crate) landed_at: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Appearance,
+    Performance,
+    Controls,
+    Data,
+    About,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuMode {
     Main,
@@ -163,6 +173,17 @@ pub(crate) struct PrismDeckApp {
     pub(crate) audio_peak_cache: f32,
     pub(crate) playtime_dashboard_open: bool,
     pub(crate) new_preset_buf: String,
+    pub(crate) settings_tab: SettingsTab,
+    pub(crate) settings_search: String,
+    pub(crate) settings_adv_perf: bool,
+    pub(crate) settings_adv_data: bool,
+    pub(crate) pending_detected_games: Vec<scanner::ScannedCandidate>,
+    pub(crate) auto_detect_results:
+        Arc<Mutex<Option<(Vec<scanner::ScannedCandidate>, HashSet<String>)>>>,
+    pub(crate) auto_detect_running: Arc<AtomicBool>,
+    pub(crate) last_auto_detect: Option<Instant>,
+    pub(crate) broken_entry_ids: HashSet<String>,
+    pub(crate) scan_picker_from_autodetect: bool,
 
     // Toggle-only visibility state
     pub(crate) dock_edge: DockEdge,
@@ -456,6 +477,16 @@ impl PrismDeckApp {
             audio_peak_cache: 0.0,
             playtime_dashboard_open: false,
             new_preset_buf: String::new(),
+            settings_tab: SettingsTab::Appearance,
+            settings_search: String::new(),
+            settings_adv_perf: false,
+            settings_adv_data: false,
+            pending_detected_games: Vec::new(),
+            auto_detect_results: Arc::new(Mutex::new(None)),
+            auto_detect_running: Arc::new(AtomicBool::new(false)),
+            last_auto_detect: None,
+            broken_entry_ids: HashSet::new(),
+            scan_picker_from_autodetect: false,
             dock_edge: edge,
             is_open: true,
             window_hidden: false,
@@ -793,7 +824,68 @@ impl PrismDeckApp {
         ctx.request_repaint();
     }
 
+    pub(crate) fn trigger_fast_auto_detect(&mut self, ctx: &Context, force: bool) {
+        if !self.config.auto_detect_games {
+            return;
+        }
+        const THROTTLE: Duration = Duration::from_secs(45 * 60);
+        if !force {
+            if let Some(last) = self.last_auto_detect {
+                if last.elapsed() < THROTTLE {
+                    return;
+                }
+            }
+        }
+        if self.auto_detect_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.last_auto_detect = Some(Instant::now());
+        let existing = self.config.entries.clone();
+        let ignored = self.config.ignored_detected_paths.clone();
+        let results_arc = Arc::clone(&self.auto_detect_results);
+        let running_flag = Arc::clone(&self.auto_detect_running);
+        let ctx_bg = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("prismdeck-autodetect".to_string())
+            .spawn(move || {
+                let new_games = scanner::scan_fast_manifests(&existing, &ignored);
+                let broken = scanner::detect_broken_entry_ids(&existing);
+                if let Ok(mut g) = results_arc.lock() {
+                    *g = Some((new_games, broken));
+                }
+                running_flag.store(false, Ordering::SeqCst);
+                ctx_bg.request_repaint();
+            })
+            .ok();
+    }
+
+    pub(crate) fn open_detected_games_picker(&mut self, ctx: &Context) {
+        if self.pending_detected_games.is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut self.pending_detected_games);
+        self.entry_menu = None;
+        self.dock_menu_pos = None;
+        self.scan_filter.clear();
+        self.scan_picker = Some(items);
+        self.scan_picker_focus = true;
+        self.scan_picker_from_autodetect = true;
+        focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+        ctx.request_repaint();
+    }
+
     pub(crate) fn drain_scan_results(&mut self, ctx: &Context) {
+        if let Some((detected, broken)) = self
+            .auto_detect_results
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            self.pending_detected_games = detected;
+            self.broken_entry_ids = broken;
+            ctx.request_repaint();
+        }
         let pending = self.scan_results.lock().ok().and_then(|mut r| r.take());
         let Some(found) = pending else {
             return;
@@ -1419,6 +1511,7 @@ impl PrismDeckApp {
             self.apply_window_geometry(ctx, self.config.smart_monitor_summon);
             self.capture_backdrop_now();
             raise_topmost(self.hwnd_raw.load(Ordering::Relaxed), true);
+            self.trigger_fast_auto_detect(ctx, false);
         } else {
             self.playtime_dashboard_open = false;
             self.entry_menu = None;
@@ -1792,6 +1885,7 @@ impl eframe::App for PrismDeckApp {
                 raise_topmost(hwnd, false);
                 self.capture_backdrop_now();
                 self.positioned_hwnd = true;
+                self.trigger_fast_auto_detect(ctx, true);
             }
         }
 

@@ -71,6 +71,11 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn draw_dock_menu(&mut self, ctx: &Context) {
+        self.draw_settings_panel(ctx);
+    }
+
+    #[allow(dead_code)]
+    fn _legacy_draw_dock_menu(&mut self, ctx: &Context) {
         let Some(pos) = self.dock_menu_pos else {
             return;
         };
@@ -1602,6 +1607,44 @@ impl PrismDeckApp {
                                     keep_open = false;
                                 }
 
+                                if self.broken_entry_ids.contains(&entry.id) {
+                                    if menu_row(
+                                        ui,
+                                        lang,
+                                        &tr(lang, "Relocate .exe...", "تحديد موقع .exe..."),
+                                        "!",
+                                        Color32::from_rgb(250, 204, 21),
+                                    ) {
+                                        if let Some(new_path) = browse_game_file(hwnd_owner) {
+                                            let path_str = new_path.to_string_lossy().to_string();
+                                            entry.target = path_str.clone();
+                                            entry.is_uri = false;
+                                            entry.working_dir = new_path
+                                                .parent()
+                                                .map(|p| p.to_string_lossy().to_string());
+                                            entry.exe_name = new_path
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_ascii_lowercase());
+                                            entry.icon_path = Some(path_str);
+                                            let extracted = icons::extract_icon_fresh(entry);
+                                            entry.accent_rgb = extracted.accent;
+                                            let tex = icons::rgba_to_texture(
+                                                ctx,
+                                                &entry.id,
+                                                &extracted.rgba,
+                                            );
+                                            self.textures.insert(entry.id.clone(), tex);
+                                            self.broken_entry_ids.remove(&entry.id);
+                                            dirty = true;
+                                            self.toast = Some((
+                                                tr(lang, "Relocated game executable", "تم تحديث مسار اللعبة"),
+                                                Instant::now(),
+                                            ));
+                                        }
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                }
                                 let pin_lbl = if entry.pinned {
                                     tr(lang, "Unpin from Front", "إلغاء التثبيت")
                                 } else {
@@ -3103,7 +3146,7 @@ impl GlassMenuStyle {
     }
 }
 
-fn align_label(ui: &mut egui::Ui, is_rtl: bool, text: egui::RichText) {
+pub(crate) fn align_label(ui: &mut egui::Ui, is_rtl: bool, text: egui::RichText) {
     if is_rtl {
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 13.5),

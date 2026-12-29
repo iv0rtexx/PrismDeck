@@ -373,6 +373,10 @@ pub struct AppConfig {
     pub audio_reactive_rim: bool,
     #[serde(default)]
     pub discord_rpc_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_detect_games: bool,
+    #[serde(default)]
+    pub ignored_detected_paths: Vec<String>,
     #[serde(default)]
     pub glass_presets: Vec<GlassPreset>,
     #[serde(default)]
@@ -441,6 +445,8 @@ impl Default for AppConfig {
             smart_monitor_summon: false,
             audio_reactive_rim: false,
             discord_rpc_enabled: false,
+            auto_detect_games: true,
+            ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
             daily_play_secs: std::collections::HashMap::new(),
             capture_backend: CaptureBackend::BitBlt,
