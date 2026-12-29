@@ -253,6 +253,39 @@ pub fn system_dpi_scale() -> f32 {
     }
 }
 
+/// Queries the effective DPI scale for the monitor containing `(x, y)` via
+/// `shcore.dll!GetDpiForMonitor` (Windows 8.1+ / 10 / 11), falling back to
+/// [`system_dpi_scale`] if unavailable.
+pub fn monitor_dpi_scale_for_point(x: i32, y: i32) -> f32 {
+    use windows::core::s;
+    use windows::Win32::Graphics::Gdi::HMONITOR;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const MDT_EFFECTIVE_DPI: u32 = 0;
+    type FarProc = unsafe extern "system" fn() -> isize;
+    type GetDpiForMonitorFn = unsafe extern "system" fn(HMONITOR, u32, *mut u32, *mut u32) -> i32;
+
+    unsafe {
+        let pt = POINT { x, y };
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if mon.0.is_null() {
+            return system_dpi_scale();
+        }
+        if let Ok(shcore) = LoadLibraryW(w!("shcore.dll")) {
+            if let Some(proc) = GetProcAddress(shcore, s!("GetDpiForMonitor")) {
+                let func: GetDpiForMonitorFn =
+                    std::mem::transmute::<FarProc, GetDpiForMonitorFn>(proc);
+                let mut dpi_x: u32 = 0;
+                let mut dpi_y: u32 = 0;
+                if func(mon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
+                    return (dpi_x as f32 / 96.0).clamp(1.0, 4.0);
+                }
+            }
+        }
+    }
+    system_dpi_scale()
+}
+
 pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
     if hwnd_raw == 0 {
         return;
@@ -864,8 +897,10 @@ pub fn read_hklm_string(subkey_path: &str, value_name: &str) -> Option<String> {
             return None;
         }
         let u16s: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let s = utf16_z_to_string(&u16s);
         if s.is_empty() {
@@ -1303,7 +1338,7 @@ unsafe fn create_prism_tray_icon() -> HICON {
                 }
             }
         }
-        for (i, chunk) in rgba.chunks_exact(4).enumerate() {
+        for (i, chunk) in rgba.as_chunks::<4>().0.iter().enumerate() {
             let idx = i * 4;
             bgra[idx] = chunk[2];
             bgra[idx + 1] = chunk[1];
@@ -1812,8 +1847,10 @@ fn utf16_z_to_string(buf: &[u16]) -> String {
 fn decode_text_lossy(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&u16s)
     } else {
@@ -1864,7 +1901,7 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
             std::mem::transmute(GetProcAddress(crypt, s!("CryptProtectData"))?);
         let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
 
-        let mut input = DataBlob {
+        let input = DataBlob {
             cb_data: u32::try_from(plaintext.len()).ok()?,
             pb_data: plaintext.as_ptr() as *mut u8,
         };
@@ -1873,7 +1910,7 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
             pb_data: std::ptr::null_mut(),
         };
         let ok = protect(
-            &mut input,
+            &input,
             PCWSTR::null(),
             std::ptr::null(),
             std::ptr::null_mut(),
@@ -1906,7 +1943,7 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
             std::mem::transmute(GetProcAddress(crypt, s!("CryptUnprotectData"))?);
         let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
 
-        let mut input = DataBlob {
+        let input = DataBlob {
             cb_data: u32::try_from(ciphertext.len()).ok()?,
             pb_data: ciphertext.as_ptr() as *mut u8,
         };
@@ -1915,7 +1952,7 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
             pb_data: std::ptr::null_mut(),
         };
         let ok = unprotect(
-            &mut input,
+            &input,
             std::ptr::null_mut(),
             std::ptr::null(),
             std::ptr::null_mut(),

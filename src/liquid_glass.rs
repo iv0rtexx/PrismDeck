@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 pub struct BackdropFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<[u8]>,
     pub version: u64,
     /// Physical screen coordinates covered by this backdrop image.
     /// Allows the shader to sample exact live desktop pixels during dragging
@@ -320,6 +320,7 @@ pub struct LiquidGlassRenderer {
     vao: glow::VertexArray,
     backdrop_tex: glow::Texture,
     uploaded_version: u64,
+    uploaded_size: (u32, u32),
     has_backdrop: bool,
     u_backdrop: Option<glow::UniformLocation>,
     u_has_backdrop: Option<glow::UniformLocation>,
@@ -396,6 +397,7 @@ impl LiquidGlassRenderer {
                 vao,
                 backdrop_tex,
                 uploaded_version: 0,
+                uploaded_size: (0, 0),
                 has_backdrop: false,
             })
         }
@@ -414,17 +416,33 @@ impl LiquidGlassRenderer {
                     unsafe {
                         gl.bind_texture(glow::TEXTURE_2D, Some(self.backdrop_tex));
                         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-                        gl.tex_image_2d(
-                            glow::TEXTURE_2D,
-                            0,
-                            glow::RGBA8 as i32,
-                            frame.width as i32,
-                            frame.height as i32,
-                            0,
-                            glow::RGBA,
-                            glow::UNSIGNED_BYTE,
-                            glow::PixelUnpackData::Slice(Some(&frame.rgba)),
-                        );
+                        let new_size = (frame.width, frame.height);
+                        if self.has_backdrop && self.uploaded_size == new_size {
+                            gl.tex_sub_image_2d(
+                                glow::TEXTURE_2D,
+                                0,
+                                0,
+                                0,
+                                frame.width as i32,
+                                frame.height as i32,
+                                glow::RGBA,
+                                glow::UNSIGNED_BYTE,
+                                glow::PixelUnpackData::Slice(Some(&frame.rgba)),
+                            );
+                        } else {
+                            gl.tex_image_2d(
+                                glow::TEXTURE_2D,
+                                0,
+                                glow::RGBA8 as i32,
+                                frame.width as i32,
+                                frame.height as i32,
+                                0,
+                                glow::RGBA,
+                                glow::UNSIGNED_BYTE,
+                                glow::PixelUnpackData::Slice(Some(&frame.rgba)),
+                            );
+                            self.uploaded_size = new_size;
+                        }
                         gl.bind_texture(glow::TEXTURE_2D, None);
                     }
                     self.uploaded_version = frame.version;
@@ -577,7 +595,7 @@ pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version
                 DIB_RGB_COLORS,
             );
             if rows > 0 {
-                for chunk in bgra.chunks_exact_mut(4) {
+                for chunk in bgra.as_chunks_mut::<4>().0 {
                     chunk.swap(0, 2);
                     chunk[3] = 255;
                 }
@@ -596,7 +614,7 @@ pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version
         Some(BackdropFrame {
             width: width as u32,
             height: height as u32,
-            rgba,
+            rgba: Arc::from(rgba),
             version,
             screen_x: x,
             screen_y: y,
@@ -729,7 +747,7 @@ pub fn capture_window_region_rgba(
                         i += step;
                     }
                     if samples > 0 && (sum_luma / samples) >= 4 {
-                        for chunk in bgra.chunks_exact_mut(4) {
+                        for chunk in bgra.as_chunks_mut::<4>().0 {
                             chunk.swap(0, 2);
                             chunk[3] = 255;
                         }
@@ -772,7 +790,7 @@ pub fn capture_window_region_rgba(
                 }
             }
         } else {
-            for px in out_rgba.chunks_exact_mut(4) {
+            for px in out_rgba.as_chunks_mut::<4>().0 {
                 px[0] = 16;
                 px[1] = 20;
                 px[2] = 34;
@@ -796,7 +814,7 @@ pub fn capture_window_region_rgba(
         Some(BackdropFrame {
             width: out_w as u32,
             height: out_h as u32,
-            rgba: out_rgba,
+            rgba: Arc::from(out_rgba),
             version,
             screen_x: target_rc.0,
             screen_y: target_rc.1,

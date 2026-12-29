@@ -2,6 +2,16 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.6] - 2026-12-29
+
+### Changed
+- **Extracted `src/capture.rs` & `src/sessions.rs`:** Moved the `prismdeck-bg` capture thread (preserving all 5 DPI/multi-monitor invariants and throttling) into `src/capture.rs` with `Arc<[u8]>` backdrop buffers (eliminating `~8.3 MB` full-monitor clones on window switch / periodic refresh), and moved session polling + a unified generation-token `SweepCoordinator` into `src/sessions.rs` (eliminating the dual `pending_sweeps` + detached-thread ambiguity).
+- **Open-Dock GPU Usage Reductions (`capture.rs`, `liquid_glass.rs`, `app.rs`):** Raised the blind background `PrintWindow(PW_RENDERFULLCONTENT)` refresh cadence from `2.4 s` to `12 s` (window switches/moves still refresh immediately), reused the GL backdrop texture in place via `gl.tex_sub_image_2d` when dimensions match (eliminating per-capture `tex_image_2d` reallocations), and capped open-dock animation/hover redraws to `~60 FPS` (`16 ms`) instead of driving `144/180 Hz` transparent swapchains.
+- **Clippy Clean-Up (25 -> 0):** Fixed all 25 baseline Clippy lints (`type_complexity`, `collapsible_if`, `missing_transmute_annotations`, `if_same_then_else`, `chunks_exact_to_as_chunks`, `collapsible_str_replace`, `redundant_closure`, `unnecessary_mut_passed`) and made CI `cargo clippy --all-targets --locked -- -D warnings` blocking.
+
+### Fixed
+- **Mixed-DPI Monitor Scaling:** Added `monitor_dpi_scale_for_point()` via dynamic `shcore.dll!GetDpiForMonitor` (with `system_dpi_scale()` fallback) and initialized `main.rs`'s `ViewportBuilder` directly on the saved monitor anchor to prevent the 1-frame primary-monitor flash.
+
 ## [1.3.0-beta.5] - 2026-12-29
 
 > *Supersedes the unpublished `1.3.0-beta.4` build.*

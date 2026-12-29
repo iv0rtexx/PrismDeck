@@ -56,7 +56,10 @@ fn load_xinput() -> Option<XInputGetStateFn> {
             .or_else(|_| LoadLibraryW(w!("xinput1_3.dll")))
             .ok()?;
         let proc = GetProcAddress(lib, s!("XInputGetState"))?;
-        Some(std::mem::transmute::<_, XInputGetStateFn>(proc))
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            XInputGetStateFn,
+        >(proc))
     }
 }
 
@@ -125,16 +128,8 @@ pub fn start_gamepad_thread(
                 if chord_fire {
                     emit.push(GamepadAction::Toggle);
                 } else if open {
-                    let nav_prev_edge = if vertical {
-                        (pressed & (DPAD_UP | DPAD_LEFT)) != 0
-                    } else {
-                        (pressed & (DPAD_LEFT | DPAD_UP)) != 0
-                    };
-                    let nav_next_edge = if vertical {
-                        (pressed & (DPAD_DOWN | DPAD_RIGHT)) != 0
-                    } else {
-                        (pressed & (DPAD_RIGHT | DPAD_DOWN)) != 0
-                    };
+                    let nav_prev_edge = (pressed & (DPAD_UP | DPAD_LEFT)) != 0;
+                    let nav_next_edge = (pressed & (DPAD_DOWN | DPAD_RIGHT)) != 0;
 
                     let stick_axis = if vertical {
                         -i32::from(state.gamepad.thumb_ly)

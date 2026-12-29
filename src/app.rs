@@ -1,30 +1,30 @@
+use crate::capture::{self, BgThreadHandles};
 use crate::gamepad::{self, GamepadAction};
 use crate::i18n;
 use crate::icons;
-use crate::liquid_glass::{
-    capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame, LiquidGlassRenderer,
-};
+use crate::liquid_glass::{capture_screen_rect_rgba, BackdropFrame, LiquidGlassRenderer};
 use crate::scanner;
+use crate::sessions::{SweepCoordinator, TrackedSession};
 use crate::storage::{
     now_unix, save_config, AppConfig, BottomAnchor, DockEdge, EntryCategory, GameEntry, GlassTheme,
 };
 use crate::ui::helpers::{
-    is_vertical_edge, spring_step, viewport_logical_for_work_area, window_top_left_for, ACTION_BTN_SPAN,
-    AUTOSAVE_SECS, CENTER_SNAP_PX, DIVIDER_SPAN, EDGE_MORPH_ZONE_PX, ICON_STEP, LAUNCH_PULSE_SECS,
-    MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_COLLAPSED_LEN, PILL_COLLAPSED_THICK,
-    PILL_EDGE_PAD, PILL_THICKNESS, RIPPLE_SECS, ROULETTE_HOLD_SECS, ROULETTE_SPIN_SECS,
-    SCREEN_GAP_LOGICAL, VP_HORIZ_H, VP_HORIZ_W,
+    is_vertical_edge, spring_step, viewport_logical_for_work_area, window_top_left_for,
+    ACTION_BTN_SPAN, AUTOSAVE_SECS, CENTER_SNAP_PX, DIVIDER_SPAN, EDGE_MORPH_ZONE_PX, ICON_STEP,
+    LAUNCH_PULSE_SECS, MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_COLLAPSED_LEN,
+    PILL_COLLAPSED_THICK, PILL_EDGE_PAD, PILL_THICKNESS, RIPPLE_SECS, ROULETTE_HOLD_SECS,
+    ROULETTE_SPIN_SECS, SCREEN_GAP_LOGICAL,
 };
 use crate::win_utils::{
-    apply_tool_window_style, browse_game_file, clamp_bottom_anchor, cursor_pos,
-    find_window_under_rect, focus_window, force_kill_by_exe_name, foreground_exe_name,
-    hide_window_for_capture, is_autostart_enabled,
-    launch_entry, monitor_bounds_for_point, primary_work_area, raise_topmost,
-    resolve_dropped_path, set_autostart_enabled, set_window_bounds_physical,
-    set_window_pos_physical, show_window_after_capture, snapshot_running_exes, start_shell_thread,
-    system_dpi_scale, window_rect_physical, work_area_for_point, JobTracker, ScreenPoint,
-    ShellAction,
+    apply_tool_window_style, browse_game_file, clamp_bottom_anchor, cursor_pos, focus_window,
+    hide_window_for_capture, is_autostart_enabled, launch_entry, monitor_bounds_for_point,
+    monitor_dpi_scale_for_point, primary_work_area, raise_topmost, resolve_dropped_path,
+    set_autostart_enabled, set_window_bounds_physical, set_window_pos_physical,
+    show_window_after_capture, start_shell_thread, work_area_for_point,
+    ScreenPoint, ShellAction,
 };
+
+pub(crate) type CoverArtResult = Arc<Mutex<Option<(String, Result<Vec<u8>, String>)>>>;
 use egui::{Color32, Context, Frame, Pos2, Rect, TextureHandle, Vec2, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,17 +50,6 @@ pub(crate) struct SharedState {
     pub(crate) playtime_deltas: HashMap<String, u64>,
     pub(crate) ended_entry_ids: Vec<String>,
     pub(crate) launched_game_focused: bool,
-}
-
-pub(crate) struct TrackedSession {
-    pub(crate) entry_id: String,
-    pub(crate) job: Option<JobTracker>,
-    pub(crate) tracked_exe: Option<String>,
-    pub(crate) seen_process_alive: bool,
-    pub(crate) started_at: Instant,
-    pub(crate) started_unix: u64,
-    pub(crate) last_tick_at: Instant,
-    pub(crate) unflushed_secs: u64,
 }
 
 pub(crate) struct LaunchingInfo {
@@ -122,7 +111,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) running_ids_cache: HashSet<String>,
     pub(crate) session_unix_cache: HashMap<String, u64>,
     pub(crate) muted_entry_ids: HashSet<String>,
-    pub(crate) pending_sweeps: Vec<(String, String, Instant)>,
+    pub(crate) sweeper: SweepCoordinator,
     pub(crate) active_tag: Option<String>,
     pub(crate) confirm_kill_id: Option<String>,
     pub(crate) search_query: String,
@@ -139,7 +128,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) is_open_flag: Arc<AtomicBool>,
     pub(crate) is_vertical_flag: Arc<AtomicBool>,
     pub(crate) gamepad_focus_idx: Option<usize>,
-    pub(crate) cover_art_result: Arc<Mutex<Option<(String, Result<Vec<u8>, String>)>>>,
+    pub(crate) cover_art_result: CoverArtResult,
     pub(crate) dock_menu_sgdb_mode: bool,
     pub(crate) sgdb_key_buf: String,
 
@@ -206,10 +195,13 @@ impl PrismDeckApp {
             .unwrap_or(0);
 
         let edge = config.dock_edge;
-        let dpi = system_dpi_scale();
         let work = match config.bottom_anchor {
             Some(ref a) => work_area_for_point(a.center_x, a.bottom_y),
             None => primary_work_area(),
+        };
+        let dpi = match config.bottom_anchor {
+            Some(ref a) => monitor_dpi_scale_for_point(a.center_x, a.bottom_y),
+            None => monitor_dpi_scale_for_point((work.left + work.right) / 2, (work.top + work.bottom) / 2),
         };
         let (vp_w, vp_h) = viewport_logical_for_work_area(
             edge,
@@ -337,187 +329,17 @@ impl PrismDeckApp {
             );
         }
 
-        {
-            let shared_bg = Arc::clone(&shared);
-            let sessions_bg = Arc::clone(&sessions);
-            let hwnd_bg = Arc::clone(&hwnd_raw);
-            let inside_bg = Arc::clone(&cursor_inside_local);
-            let cur_bg = Arc::clone(&cursor_local);
-            let backdrop_bg = Arc::clone(&backdrop_slot);
-            let base_mon_bg = Arc::clone(&base_monitor_slot);
-            let ver_bg = Arc::clone(&backdrop_ver);
-            let ctx_bg = cc.egui_ctx.clone();
-
-            std::thread::Builder::new()
-                .name("prismdeck-bg".to_string())
-                .spawn(move || {
-                    let mut last_inside = true;
-                    let mut last_under_sig: Option<(isize, u64)> = None;
-                    let mut last_pw_tick: u32 = 0;
-                    let mut ticks: u32 = 0;
-
-                    loop {
-                        let (is_open, show_in_streams, is_dragging, vp_log, rect_opt, pill_opt, active_exes) =
-                            match shared_bg.lock() {
-                                Ok(s) => (
-                                    s.is_open,
-                                    s.show_in_streams,
-                                    s.is_dragging,
-                                    s.viewport_logical,
-                                    s.interactive_rect_local,
-                                    s.pill_rect_local,
-                                    s.active_game_exes.clone(),
-                                ),
-                                Err(_) => (false, true, false, [VP_HORIZ_W, VP_HORIZ_H], None, None, Vec::new()),
-                            };
-
-                        let mut wake = false;
-
-                        if ticks % 15 == 0 {
-                            if poll_tracked_sessions(&sessions_bg, &shared_bg) {
-                                wake = true;
-                            }
-                            if is_open && !active_exes.is_empty() {
-                                if let Some(fg) = foreground_exe_name() {
-                                    if active_exes.iter().any(|g| g == &fg) {
-                                        if let Ok(mut s) = shared_bg.lock() {
-                                            s.launched_game_focused = true;
-                                        }
-                                        wake = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if is_open {
-                            let hwnd = hwnd_bg.load(Ordering::Relaxed);
-                            if let Some(win_rc) = window_rect_physical(hwnd) {
-                                let win_w_phys = (win_rc.2 - win_rc.0).max(1);
-                                let win_h_phys = (win_rc.3 - win_rc.1).max(1);
-
-                                if !show_in_streams {
-                                    // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
-                                    // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
-                                    if ticks % 6 == 0 {
-                                        let sx = win_w_phys as f32 / vp_log[0].max(1.0);
-                                        let sy = win_h_phys as f32 / vp_log[1].max(1.0);
-                                        let pad_px = (32.0 * sx).round() as i32;
-                                        let pill_rc = match pill_opt {
-                                            Some(pr) => (
-                                                (win_rc.0 + (pr[0] * sx).floor() as i32 - pad_px).max(win_rc.0),
-                                                (win_rc.1 + (pr[1] * sy).floor() as i32 - pad_px).max(win_rc.1),
-                                                (win_rc.0 + (pr[2] * sx).ceil() as i32 + pad_px).min(win_rc.2),
-                                                (win_rc.1 + (pr[3] * sy).ceil() as i32 + pad_px).min(win_rc.3),
-                                            ),
-                                            None => win_rc,
-                                        };
-                                        let pw = (pill_rc.2 - pill_rc.0).max(1);
-                                        let ph = (pill_rc.3 - pill_rc.1).max(1);
-                                        let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
-                                        if let Some(frame) = capture_screen_rect_rgba(
-                                            pill_rc.0, pill_rc.1, pw, ph, v,
-                                        ) {
-                                            if let Ok(mut slot) = backdrop_bg.lock() {
-                                                *slot = Some(frame);
-                                            }
-                                            wake = true;
-                                        }
-                                    }
-                                } else if !is_dragging {
-                                    // Stream-visible (WDA_NONE): capture underlying tab on switch/move
-                                    // OR lazy 2.5s refresh so DWM isn't hammered with 1080p readbacks!
-                                    if ticks % 5 == 0 {
-                                        let sx = win_w_phys as f32 / vp_log[0].max(1.0);
-                                        let sy = win_h_phys as f32 / vp_log[1].max(1.0);
-                                        let pad_px = (36.0 * sx).round() as i32;
-                                        let pill_rc = match pill_opt {
-                                            Some(pr) => (
-                                                (win_rc.0 + (pr[0] * sx).floor() as i32 - pad_px).max(win_rc.0),
-                                                (win_rc.1 + (pr[1] * sy).floor() as i32 - pad_px).max(win_rc.1),
-                                                (win_rc.0 + (pr[2] * sx).ceil() as i32 + pad_px).min(win_rc.2),
-                                                (win_rc.1 + (pr[3] * sy).ceil() as i32 + pad_px).min(win_rc.3),
-                                            ),
-                                            None => win_rc,
-                                        };
-                                        let under = find_window_under_rect(hwnd, pill_rc);
-                                        let sig_changed = under != last_under_sig;
-                                        let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 60;
-
-                                        if let Some((under_hwnd, _sig)) = under {
-                                            if sig_changed || periodic_due {
-                                                let base_copy = base_mon_bg.lock().ok().and_then(|g| g.clone());
-                                                let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
-                                                if let Some(frame) = capture_window_region_rgba(
-                                                    under_hwnd,
-                                                    pill_rc,
-                                                    v,
-                                                    base_copy.as_ref(),
-                                                ) {
-                                                    if let Ok(mut slot) = backdrop_bg.lock() {
-                                                        *slot = Some(frame);
-                                                    }
-                                                    last_under_sig = under;
-                                                    last_pw_tick = ticks;
-                                                    wake = true;
-                                                }
-                                            }
-                                        } else if sig_changed {
-                                            // No app window under the pill (Desktop): restore clean base wallpaper!
-                                            last_under_sig = None;
-                                            let base_copy = base_mon_bg.lock().ok().and_then(|g| g.clone());
-                                            if let Some(mut b) = base_copy {
-                                                b.version = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
-                                                if let Ok(mut slot) = backdrop_bg.lock() {
-                                                    *slot = Some(b);
-                                                }
-                                                wake = true;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if let (Some(pt), Some(rect)) = (cursor_pos(), rect_opt) {
-                                    let lx =
-                                        (pt.x - win_rc.0) as f32 * (vp_log[0] / win_w_phys as f32);
-                                    let ly =
-                                        (pt.y - win_rc.1) as f32 * (vp_log[1] / win_h_phys as f32);
-                                    let inside = lx >= rect[0]
-                                        && lx <= rect[2]
-                                        && ly >= rect[1]
-                                        && ly <= rect[3];
-                                    if let Ok(mut cp) = cur_bg.lock() {
-                                        *cp = Some([lx, ly]);
-                                    }
-                                    if inside != last_inside {
-                                        last_inside = inside;
-                                        inside_bg.store(inside, Ordering::Relaxed);
-                                        wake = true;
-                                    }
-                                }
-                            }
-                        } else {
-                            last_under_sig = None;
-                            if last_inside {
-                                last_inside = false;
-                                inside_bg.store(false, Ordering::Relaxed);
-                            }
-                        }
-
-                        ticks = ticks.wrapping_add(1);
-                        if wake {
-                            ctx_bg.request_repaint();
-                        }
-
-                        if is_open {
-                            std::thread::sleep(Duration::from_millis(40));
-                        } else {
-                            std::thread::sleep(Duration::from_millis(500));
-                        }
-                    }
-                })
-                .ok();
-        }
-
+        capture::spawn_bg_thread(BgThreadHandles {
+            shared: Arc::clone(&shared),
+            sessions: Arc::clone(&sessions),
+            hwnd_raw: Arc::clone(&hwnd_raw),
+            cursor_inside_local: Arc::clone(&cursor_inside_local),
+            cursor_local: Arc::clone(&cursor_local),
+            backdrop_slot: Arc::clone(&backdrop_slot),
+            base_monitor_slot: Arc::clone(&base_monitor_slot),
+            backdrop_ver: Arc::clone(&backdrop_ver),
+            ctx: cc.egui_ctx.clone(),
+        });
         let now = Instant::now();
         let gamepad_queue: Arc<Mutex<Vec<GamepadAction>>> = Arc::new(Mutex::new(Vec::new()));
         let is_open_flag = Arc::new(AtomicBool::new(true));
@@ -551,7 +373,7 @@ impl PrismDeckApp {
             running_ids_cache: HashSet::new(),
             session_unix_cache: HashMap::new(),
             muted_entry_ids: HashSet::new(),
-            pending_sweeps: Vec::new(),
+            sweeper: SweepCoordinator::new(),
             active_tag: None,
             confirm_kill_id: None,
             search_query: String::new(),
@@ -623,7 +445,7 @@ impl PrismDeckApp {
                 return (s.viewport_logical[0], s.viewport_logical[1]);
             }
         }
-        let dpi = system_dpi_scale();
+        let dpi = monitor_dpi_scale_for_point(self.anchor_center_x, self.anchor_center_y);
         let work = work_area_for_point(self.anchor_center_x, self.anchor_center_y);
         viewport_logical_for_work_area(
             self.dock_edge,
@@ -720,38 +542,17 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn capture_backdrop_now(&self) {
-        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
-        let v = self.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
-        let frame = if self.config.show_in_streams {
-            // Momentarily hide only during capture when already opaque so our own glass
-            // never gets photographed into the backdrop!
-            let need_hide = self.opacity > 0.005;
-            if need_hide {
-                hide_window_for_capture(hwnd);
-            }
-            let (mx, my, mw, mh) = monitor_bounds_for_point(self.anchor_center_x, self.anchor_center_y);
-            let f = capture_screen_rect_rgba(mx, my, mw, mh, v);
-            if need_hide {
-                show_window_after_capture(hwnd);
-            }
-            f
-        } else if let Some(rc) = window_rect_physical(hwnd) {
-            capture_screen_rect_rgba(rc.0, rc.1, rc.2 - rc.0, rc.3 - rc.1, v)
-        } else {
-            None
-        };
-        if let Some(f) = frame {
-            if self.config.show_in_streams {
-                if let Ok(mut b) = self.base_monitor_slot.lock() {
-                    *b = Some(f.clone());
-                }
-            }
-            if let Ok(mut slot) = self.backdrop_slot.lock() {
-                *slot = Some(f);
-            }
-        }
+        capture::capture_backdrop_now(
+            self.hwnd_raw.load(Ordering::Relaxed),
+            self.config.show_in_streams,
+            self.opacity,
+            self.anchor_center_x,
+            self.anchor_center_y,
+            &self.backdrop_ver,
+            &self.base_monitor_slot,
+            &self.backdrop_slot,
+        );
     }
-
     pub(crate) fn apply_glass_theme(&mut self, theme: GlassTheme, ctx: &Context) {
         self.config.glass_theme = theme;
         if theme == GlassTheme::Adaptive {
@@ -960,44 +761,21 @@ impl PrismDeckApp {
             }
         }
 
-        // Companion Launcher Sweeper: schedule 15s grace timer after game exits!
+        // Companion Launcher Sweeper: single generation-token coordinator (safe across SW_HIDE & relaunch).
         for eid in &ended_ids {
             self.muted_entry_ids.remove(eid);
             if let Some(entry) = self.config.entries.iter().find(|e| &e.id == eid) {
                 if let Some(ref launcher_exe) = entry.auto_close_launcher {
-                    let clean = launcher_exe.trim().to_ascii_lowercase();
-                    if !clean.is_empty() {
-                        let due = Instant::now() + Duration::from_secs(15);
-                        self.pending_sweeps.retain(|(id, _, _)| id != eid);
-                        self.pending_sweeps.push((eid.clone(), clean.clone(), due));
+                    let trimmed = launcher_exe.trim();
+                    if !trimmed.is_empty() {
+                        self.sweeper.schedule(eid, trimmed, &self.shared, Duration::from_secs(15));
                         self.toast = Some((
-                            format!("Closing {} in 15s...", launcher_exe.trim()),
+                            format!("Closing {trimmed} in 15s..."),
                             Instant::now(),
                         ));
-                        // Dedicated one-shot timer so the sweep executes reliably even while SW_HIDE!
-                        let shared_sw = Arc::clone(&self.shared);
-                        let eid_sw = eid.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_secs(15));
-                            let relaunched = shared_sw
-                                .lock()
-                                .map(|s| s.running_entry_ids.contains(&eid_sw))
-                                .unwrap_or(false);
-                            if !relaunched {
-                                let _ = force_kill_by_exe_name(&clean);
-                            }
-                        });
                     }
                 }
             }
-        }
-
-        // Prune completed or relaunched sweep records
-        if !self.pending_sweeps.is_empty() {
-            let now = Instant::now();
-            self.pending_sweeps.retain(|(eid, _, due)| {
-                !self.running_ids_cache.contains(eid) && now < *due
-            });
         }
 
         let ended = !ended_ids.is_empty();
@@ -1152,7 +930,7 @@ impl PrismDeckApp {
             started: Instant::now(),
         });
         self.roulette = None;
-        self.pending_sweeps.retain(|(id, _, _)| id != entry_id);
+        self.sweeper.cancel(entry_id);
 
         match launch_entry(&entry) {
             Ok(result) => {
@@ -1712,10 +1490,12 @@ impl eframe::App for PrismDeckApp {
                 for ev in &i.events {
                     if let egui::Event::Text(txt) = ev {
                         for ch in txt.chars() {
-                            if ch.is_ascii_alphabetic() || ch == ' ' || (ch.is_ascii_digit() && !self.search_query.is_empty()) {
-                                if self.search_query.len() < 32 {
-                                    self.search_query.push(ch);
-                                }
+                            if (ch.is_ascii_alphabetic()
+                                || ch == ' '
+                                || (ch.is_ascii_digit() && !self.search_query.is_empty()))
+                                && self.search_query.len() < 32
+                            {
+                                self.search_query.push(ch);
                             }
                         }
                     }
@@ -1824,105 +1604,8 @@ impl eframe::App for PrismDeckApp {
         self.sync_passthrough(ctx);
 
         if state_anim || spring_anim || ui_anim || menu_anim {
-            ctx.request_repaint();
+            // Cap open-dock animations to ~60 FPS instead of spinning 144/180 Hz transparent swapchains!
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
-}
-
-pub(crate) fn poll_tracked_sessions(
-    sessions_arc: &Arc<Mutex<Vec<TrackedSession>>>,
-    shared_arc: &Arc<Mutex<SharedState>>,
-) -> bool {
-    let Ok(mut sessions) = sessions_arc.lock() else {
-        return false;
-    };
-    if sessions.is_empty() {
-        return false;
-    }
-
-    let need_snap = sessions.iter().any(|s| s.tracked_exe.is_some());
-    let snap = if need_snap {
-        Some(snapshot_running_exes())
-    } else {
-        None
-    };
-
-    let now = Instant::now();
-    let mut still_running = Vec::new();
-    let mut active_exes = Vec::new();
-    let mut running_ids = HashSet::new();
-    let mut session_started = HashMap::new();
-    let mut deltas: HashMap<String, u64> = HashMap::new();
-    let mut ended_ids = Vec::new();
-    let mut changed = false;
-
-    for mut sess in sessions.drain(..) {
-        let job_alive = sess
-            .job
-            .as_ref()
-            .map(|j| j.active_process_count() > 0)
-            .unwrap_or(false);
-        let proc_alive = match (&sess.tracked_exe, &snap) {
-            (Some(exe), Some(set)) => set.contains(exe),
-            _ => false,
-        };
-        let alive = job_alive || proc_alive;
-        if alive {
-            sess.seen_process_alive = true;
-        }
-
-        let grace_active =
-            !sess.seen_process_alive && sess.started_at.elapsed() < Duration::from_secs(25);
-
-        if alive || grace_active {
-            if alive {
-                let elapsed_secs = (now - sess.last_tick_at).as_secs();
-                if elapsed_secs > 0 {
-                    sess.last_tick_at = now;
-                    sess.unflushed_secs = sess.unflushed_secs.saturating_add(elapsed_secs);
-                }
-                if sess.unflushed_secs >= 10 {
-                    let flush = std::mem::take(&mut sess.unflushed_secs);
-                    *deltas.entry(sess.entry_id.clone()).or_insert(0) += flush;
-                }
-            }
-            if let Some(ref exe) = sess.tracked_exe {
-                if !active_exes.contains(exe) {
-                    active_exes.push(exe.clone());
-                }
-            }
-            running_ids.insert(sess.entry_id.clone());
-            session_started.insert(sess.entry_id.clone(), sess.started_unix);
-            still_running.push(sess);
-        } else {
-            let final_delta = (now - sess.last_tick_at).as_secs();
-            let total = sess.unflushed_secs.saturating_add(if sess.seen_process_alive {
-                final_delta.min(5)
-            } else {
-                0
-            });
-            if total > 0 {
-                *deltas.entry(sess.entry_id.clone()).or_insert(0) += total;
-            }
-            ended_ids.push(sess.entry_id);
-            changed = true;
-        }
-    }
-
-    *sessions = still_running;
-
-    if let Ok(mut shared) = shared_arc.lock() {
-        if shared.running_entry_ids != running_ids {
-            changed = true;
-        }
-        shared.running_entry_ids = running_ids;
-        shared.session_started_unix = session_started;
-        shared.active_game_exes = active_exes;
-        for (id, secs) in deltas {
-            *shared.playtime_deltas.entry(id).or_insert(0) += secs;
-        }
-        shared.ended_entry_ids.extend(ended_ids);
-    }
-
-    changed
 }

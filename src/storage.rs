@@ -332,10 +332,8 @@ pub fn icon_cache_dir() -> PathBuf {
                     if let Some(name) = src.file_name() {
                         let dst = dir.join(name);
                         if !dst.exists() {
-                            if fs::rename(&src, &dst).is_err() {
-                                if fs::copy(&src, &dst).is_ok() {
-                                    let _ = fs::remove_file(&src);
-                                }
+                            if fs::rename(&src, &dst).is_err() && fs::copy(&src, &dst).is_ok() {
+                                let _ = fs::remove_file(&src);
                             }
                         } else {
                             let _ = fs::remove_file(&src);
@@ -476,7 +474,7 @@ pub fn load_config() -> AppConfig {
             crate::win_utils::dpapi_protect(raw)
                 .ok_or_else(|| "Windows DPAPI encryption unavailable".to_string())
         },
-        |ct| crate::win_utils::dpapi_unprotect(ct),
+        crate::win_utils::dpapi_unprotect,
     );
     cfg
 }

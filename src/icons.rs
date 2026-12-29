@@ -217,7 +217,7 @@ unsafe fn read_bitmap_rgba(color_bmp: HBITMAP, mask_bmp: HBITMAP) -> Option<Rgba
         return None;
     }
 
-    let any_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let any_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     let mut mask_bgra = Vec::new();
     if !any_alpha && !mask_bmp.0.is_null() {
         mask_bgra.resize((width * height * 4) as usize, 0);

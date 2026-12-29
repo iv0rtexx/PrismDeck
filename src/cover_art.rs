@@ -38,16 +38,17 @@ struct WinHttp {
 impl WinHttp {
     fn load() -> Option<Self> {
         unsafe {
+            type FarProc = unsafe extern "system" fn() -> isize;
             let lib = LoadLibraryW(w!("winhttp.dll")).ok()?;
             Some(Self {
-                open: std::mem::transmute(GetProcAddress(lib, s!("WinHttpOpen"))?),
-                connect: std::mem::transmute(GetProcAddress(lib, s!("WinHttpConnect"))?),
-                open_request: std::mem::transmute(GetProcAddress(lib, s!("WinHttpOpenRequest"))?),
-                send_request: std::mem::transmute(GetProcAddress(lib, s!("WinHttpSendRequest"))?),
-                receive_response: std::mem::transmute(GetProcAddress(lib, s!("WinHttpReceiveResponse"))?),
-                query_available: std::mem::transmute(GetProcAddress(lib, s!("WinHttpQueryDataAvailable"))?),
-                read_data: std::mem::transmute(GetProcAddress(lib, s!("WinHttpReadData"))?),
-                close_handle: std::mem::transmute(GetProcAddress(lib, s!("WinHttpCloseHandle"))?),
+                open: std::mem::transmute::<FarProc, WinHttpOpenFn>(GetProcAddress(lib, s!("WinHttpOpen"))?),
+                connect: std::mem::transmute::<FarProc, WinHttpConnectFn>(GetProcAddress(lib, s!("WinHttpConnect"))?),
+                open_request: std::mem::transmute::<FarProc, WinHttpOpenRequestFn>(GetProcAddress(lib, s!("WinHttpOpenRequest"))?),
+                send_request: std::mem::transmute::<FarProc, WinHttpSendRequestFn>(GetProcAddress(lib, s!("WinHttpSendRequest"))?),
+                receive_response: std::mem::transmute::<FarProc, WinHttpReceiveResponseFn>(GetProcAddress(lib, s!("WinHttpReceiveResponse"))?),
+                query_available: std::mem::transmute::<FarProc, WinHttpQueryDataAvailableFn>(GetProcAddress(lib, s!("WinHttpQueryDataAvailable"))?),
+                read_data: std::mem::transmute::<FarProc, WinHttpReadDataFn>(GetProcAddress(lib, s!("WinHttpReadData"))?),
+                close_handle: std::mem::transmute::<FarProc, WinHttpCloseHandleFn>(GetProcAddress(lib, s!("WinHttpCloseHandle"))?),
             })
         }
     }
