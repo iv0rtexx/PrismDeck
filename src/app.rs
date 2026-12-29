@@ -76,6 +76,7 @@ pub(crate) struct SharedState {
     pub(crate) anchor_phys: (i32, i32),
     pub(crate) discord_rpc_enabled: bool,
     pub(crate) is_dragging: bool,
+    pub(crate) overlay_open: bool,
     pub(crate) viewport_logical: [f32; 2],
     pub(crate) interactive_rect_local: Option<[f32; 4]>,
     pub(crate) pill_rect_local: Option<[f32; 4]>,
@@ -246,6 +247,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) separator_label_buf: String,
     pub(crate) discord_app_id_buf: String,
     pub(crate) auto_hide_leave_since: Option<Instant>,
+    pub(crate) was_focused: bool,
 }
 
 impl PrismDeckApp {
@@ -558,6 +560,7 @@ impl PrismDeckApp {
             separator_label_buf: String::new(),
             discord_app_id_buf,
             auto_hide_leave_since: None,
+            was_focused: true,
         }
     }
 
@@ -736,6 +739,11 @@ impl PrismDeckApp {
             }
             self.add_entry_from_path(ctx, &path);
         }
+        // Refresh backdrop cleanly after modal Win32 dialog closes
+        if self.is_open {
+            self.capture_backdrop_now();
+            ctx.request_repaint();
+        }
     }
 
     pub(crate) fn open_folder_browser(&mut self, ctx: &Context) {
@@ -747,6 +755,11 @@ impl PrismDeckApp {
                 self.set_open(true, ctx);
             }
             self.add_entry_from_path(ctx, &path);
+        }
+        // Refresh backdrop cleanly after modal Win32 dialog closes
+        if self.is_open {
+            self.capture_backdrop_now();
+            ctx.request_repaint();
         }
     }
 
@@ -1912,10 +1925,21 @@ impl eframe::App for PrismDeckApp {
             }
         }
 
-        // Keep SharedState dock_edge & anchor_phys synced for Ambient Edge Auto-Hide
+        // Keep SharedState dock_edge, anchor_phys & overlay_open synced, and re-capture
+        // backdrop cleanly whenever the window regains OS focus after another dialog/app.
+        let now_focused = ctx.input(|i| i.focused);
+        if now_focused && !self.was_focused && self.is_open {
+            self.capture_backdrop_now();
+        }
+        self.was_focused = now_focused;
+        let overlay_open = self.dock_menu_pos.is_some()
+            || self.entry_menu.is_some()
+            || self.scan_picker.is_some()
+            || self.playtime_dashboard_open;
         if let Ok(mut s) = self.shared.lock() {
             s.dock_edge = self.dock_edge;
             s.anchor_phys = (self.anchor_center_x, self.anchor_center_y);
+            s.overlay_open = overlay_open;
         }
 
         // Ambient Edge Auto-Hide: once open and idle outside the dock for >= 650ms,

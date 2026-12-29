@@ -69,13 +69,33 @@ impl PrismDeckApp {
                         .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
                 }),
             ) {
-                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
-                    (wrc.0 - bx) as f32 / bw as f32,
-                    (wrc.1 - by) as f32 / bh as f32,
-                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
-                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
-                ],
-                _ => [0.0, 0.0, 1.0, 1.0],
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => {
+                    let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                    let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                    let sx = win_w / vp_w.max(1.0);
+                    let sy = win_h / vp_h.max(1.0);
+                    let p_l = wrc.0 + (pill.min.x * sx).floor() as i32;
+                    let p_t = wrc.1 + (pill.min.y * sy).floor() as i32;
+                    let p_r = wrc.0 + (pill.max.x * sx).ceil() as i32;
+                    let p_b = wrc.1 + (pill.max.y * sy).ceil() as i32;
+                    let covers_panel = p_l >= bx - 4
+                        && p_t >= by - 4
+                        && p_r <= bx + bw + 4
+                        && p_b <= by + bh + 4;
+                    if covers_panel {
+                        [
+                            (wrc.0 - bx) as f32 / bw as f32,
+                            (wrc.1 - by) as f32 / bh as f32,
+                            win_w / bw as f32,
+                            win_h / bh as f32,
+                        ]
+                    } else {
+                        // Backdrop does not cover this panel (e.g. cropped Dock pill or modal dialog):
+                        // fall back cleanly to smooth obsidian frosted glass instead of streaking!
+                        [-1.0, -1.0, 0.0, 0.0]
+                    }
+                }
+                _ => [-1.0, -1.0, 0.0, 0.0],
             }
         };
 
@@ -181,13 +201,33 @@ impl PrismDeckApp {
                         .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
                 }),
             ) {
-                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
-                    (wrc.0 - bx) as f32 / bw as f32,
-                    (wrc.1 - by) as f32 / bh as f32,
-                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
-                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
-                ],
-                _ => [0.0, 0.0, 1.0, 1.0],
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => {
+                    let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                    let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                    let sx = win_w / vp_w.max(1.0);
+                    let sy = win_h / vp_h.max(1.0);
+                    let p_l = wrc.0 + (pill.min.x * sx).floor() as i32;
+                    let p_t = wrc.1 + (pill.min.y * sy).floor() as i32;
+                    let p_r = wrc.0 + (pill.max.x * sx).ceil() as i32;
+                    let p_b = wrc.1 + (pill.max.y * sy).ceil() as i32;
+                    let covers_panel = p_l >= bx - 4
+                        && p_t >= by - 4
+                        && p_r <= bx + bw + 4
+                        && p_b <= by + bh + 4;
+                    if covers_panel {
+                        [
+                            (wrc.0 - bx) as f32 / bw as f32,
+                            (wrc.1 - by) as f32 / bh as f32,
+                            win_w / bw as f32,
+                            win_h / bh as f32,
+                        ]
+                    } else {
+                        // Backdrop does not cover this panel (e.g. cropped Dock pill or modal dialog):
+                        // fall back cleanly to smooth obsidian frosted glass instead of streaking!
+                        [-1.0, -1.0, 0.0, 0.0]
+                    }
+                }
+                _ => [-1.0, -1.0, 0.0, 0.0],
             }
         };
         let theme = self.config.glass_theme;

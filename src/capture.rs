@@ -66,6 +66,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     dock_edge,
                     anchor_phys,
                     is_dragging,
+                    overlay_open,
                     vp_log,
                     rect_opt,
                     pill_opt,
@@ -78,6 +79,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         s.dock_edge,
                         s.anchor_phys,
                         s.is_dragging,
+                        s.overlay_open,
                         s.viewport_logical,
                         s.interactive_rect_local,
                         s.pill_rect_local,
@@ -89,6 +91,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         false,
                         DockEdge::Bottom,
                         (0, 0),
+                        false,
                         false,
                         [VP_HORIZ_W, VP_HORIZ_H],
                         None,
@@ -125,19 +128,26 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
                             // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
                             if ticks.is_multiple_of(6) {
-                                let pill_rc = compute_pill_capture_rect(
-                                    win_rc,
-                                    win_w_phys,
-                                    win_h_phys,
-                                    vp_log,
-                                    pill_opt,
-                                    32.0,
-                                );
-                                let pw = (pill_rc.2 - pill_rc.0).max(1);
-                                let ph = (pill_rc.3 - pill_rc.1).max(1);
+                                // When Settings / Context Menu / Picker is open, capture the full
+                                // viewport rect so panels above/beside the Dock never sample
+                                // out-of-bounds UVs or smear vertically.
+                                let cap_rc = if overlay_open {
+                                    win_rc
+                                } else {
+                                    compute_pill_capture_rect(
+                                        win_rc,
+                                        win_w_phys,
+                                        win_h_phys,
+                                        vp_log,
+                                        pill_opt,
+                                        32.0,
+                                    )
+                                };
+                                let pw = (cap_rc.2 - cap_rc.0).max(1);
+                                let ph = (cap_rc.3 - cap_rc.1).max(1);
                                 let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
                                 if let Some(frame) =
-                                    capture_screen_rect_rgba(pill_rc.0, pill_rc.1, pw, ph, v)
+                                    capture_screen_rect_rgba(cap_rc.0, cap_rc.1, pw, ph, v)
                                 {
                                     if let Ok(mut slot) = h.backdrop_slot.lock() {
                                         *slot = Some(frame);

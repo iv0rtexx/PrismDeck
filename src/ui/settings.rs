@@ -103,9 +103,23 @@ impl PrismDeckApp {
                 ui.visuals_mut().widgets.active.fg_stroke.color = Color32::WHITE;
 
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let is_frost = self.config.glass_theme == GlassTheme::Frost;
+                let panel_veil = if is_frost {
+                    Color32::from_rgba_unmultiplied(245, 248, 255, 196)
+                } else {
+                    Color32::from_rgba_unmultiplied(12, 16, 26, 178)
+                };
+                let panel_rim = if is_frost {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, 34)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+                };
 
-                let frame_resp = Frame::NONE
-                    .inner_margin(Margin::symmetric(14, 12))
+                let frame_resp = Frame::new()
+                    .fill(panel_veil)
+                    .stroke(Stroke::new(1.0_f32, panel_rim))
+                    .corner_radius(CornerRadius::same(20))
+                    .inner_margin(Margin::symmetric(18, 14))
                     .show(ui, |ui| {
                         ui.set_width(total_w);
 
@@ -113,7 +127,7 @@ impl PrismDeckApp {
                         glass_divider(ui);
 
                         ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.spacing_mut().item_spacing.x = 10.0;
                             if is_rtl {
                                 ui.vertical(|ui| {
                                     ui.set_width(content_w);
@@ -157,7 +171,7 @@ impl PrismDeckApp {
                 if has_shader {
                     let cb = self.build_glass_pill_callback(
                         panel_rect,
-                        24.0,
+                        20.0,
                         eased * self.opacity,
                         local_ptr,
                     );
@@ -373,10 +387,12 @@ impl PrismDeckApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let q = self.settings_search.trim().to_ascii_lowercase();
+                ui.add_space(3.0);
                 if !q.is_empty() {
                     self.draw_settings_search_results(
                         ui, ctx, &q, lang, is_rtl, style, accent_col, recording_pad, act,
                     );
+                    ui.add_space(12.0);
                     return;
                 }
                 match self.settings_tab {
@@ -398,6 +414,7 @@ impl PrismDeckApp {
                         self.draw_tab_about(ui, ctx, lang, is_rtl, style, act);
                     }
                 }
+                ui.add_space(12.0);
             });
     }
 
@@ -1839,7 +1856,7 @@ fn glass_text_input(
     let mut cleared = false;
     let mut te_resp: Option<egui::Response> = None;
     let frame_resp = Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 20))
+        .fill(Color32::from_rgba_unmultiplied(15, 18, 28, 154))
         .stroke(Stroke::new(
             1.0_f32,
             Color32::from_rgba_unmultiplied(255, 255, 255, 36),

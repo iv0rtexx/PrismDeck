@@ -1490,21 +1490,23 @@ pub(crate) fn color_swatch_dot(
 pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
     let fill = if active {
-        Color32::from_rgba_unmultiplied(56, 189, 248, 72)
+        Color32::from_rgba_unmultiplied(56, 189, 248, 86)
     } else if resp.hovered() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 30)
+        Color32::from_rgba_unmultiplied(26, 33, 50, 198)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        Color32::from_rgba_unmultiplied(15, 18, 28, 158) // rich frosted obsidian (~0.62)
     };
     let stroke_col = if active {
-        Color32::from_rgba_unmultiplied(125, 211, 252, 180)
+        Color32::from_rgba_unmultiplied(125, 211, 252, 195)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 56)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36) // rgba(255,255,255,0.14)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(8),
         Stroke::new(1.0_f32, stroke_col),
         StrokeKind::Inside,
     );
@@ -1516,7 +1518,7 @@ pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32
         if active {
             Color32::WHITE
         } else {
-            Color32::from_rgb(200, 214, 238)
+            Color32::from_rgba_unmultiplied(245, 247, 255, 235) // rgba(245,247,255,0.92)
         },
     );
     resp.clicked()
