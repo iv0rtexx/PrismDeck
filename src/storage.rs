@@ -338,6 +338,37 @@ fn default_gamepad_summon_mask() -> u16 {
     DEFAULT_GAMEPAD_SUMMON_MASK
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScrollAnimStyle {
+    #[default]
+    SmoothGlide,
+    SpringBounce,
+    WaveMagnify,
+    CarouselFocus,
+    InstantSnap,
+}
+
+impl ScrollAnimStyle {
+    pub const ALL: [Self; 5] = [
+        Self::SmoothGlide,
+        Self::SpringBounce,
+        Self::WaveMagnify,
+        Self::CarouselFocus,
+        Self::InstantSnap,
+    ];
+
+    pub fn label(self, lang: crate::i18n::Language) -> String {
+        use crate::i18n::tr;
+        match self {
+            Self::SmoothGlide => tr(lang, "Smooth Glide", "انزلاق سلس"),
+            Self::SpringBounce => tr(lang, "Spring Bounce", "ارتداد مرن"),
+            Self::WaveMagnify => tr(lang, "Wave Magnify", "موجة تكبير"),
+            Self::CarouselFocus => tr(lang, "Carousel Focus", "تركيز دائري"),
+            Self::InstantSnap => tr(lang, "Instant Snap", "فوري"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppearanceConfig {
     #[serde(default = "default_icon_size")]
@@ -376,6 +407,8 @@ pub struct AppearanceConfig {
     pub show_tooltips: bool,
     #[serde(default = "default_separator_opacity")]
     pub separator_opacity: f32,
+    #[serde(default)]
+    pub scroll_anim: ScrollAnimStyle,
 }
 
 fn default_icon_size() -> f32 { 46.0 }
@@ -413,6 +446,7 @@ impl Default for AppearanceConfig {
             label_scale: default_label_scale(),
             show_tooltips: true,
             separator_opacity: default_separator_opacity(),
+            scroll_anim: ScrollAnimStyle::SmoothGlide,
         }
     }
 }
@@ -1307,5 +1341,16 @@ mod tests {
         assert_eq!(loaded.appearance.icon_size, 32.0);
         assert_eq!(loaded.appearance.glass_opacity, 0.35);
         assert_eq!(loaded.appearance.dock_edge_offset, 48.0);
+        assert_eq!(loaded.appearance.scroll_anim, ScrollAnimStyle::SmoothGlide);
+
+        // ScrollAnimStyle round-trip persistence
+        let mut cfg_anim = AppConfig::default();
+        cfg_anim.appearance.scroll_anim = ScrollAnimStyle::SpringBounce;
+        save_config_to(&cfg_path, &cfg_anim).expect("save scroll anim");
+        let loaded_anim = load_config_from(&cfg_path);
+        assert_eq!(
+            loaded_anim.appearance.scroll_anim,
+            ScrollAnimStyle::SpringBounce
+        );
     }
 }

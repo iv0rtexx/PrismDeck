@@ -3,10 +3,10 @@ use crate::i18n::tr;
 use crate::liquid_glass::GlassUniforms;
 use crate::storage::{
     format_last_played_lang, format_playtime, format_session_timer, now_unix, save_config,
-    DockEdge, EntryCategory, GameEntry, GlassTheme, SortOrder,
+    DockEdge, EntryCategory, GameEntry, GlassTheme, ScrollAnimStyle, SortOrder,
 };
 use crate::ui::helpers::{
-    ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN,
+    ease_out_back, is_vertical_edge, spring_step, step_scroll_anim, ACTION_BTN_SPAN, DIVIDER_SPAN,
     ICON_STEP, LAUNCH_PULSE_SECS, MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_THICKNESS,
     RIPPLE_SECS,
 };
@@ -550,13 +550,16 @@ impl PrismDeckApp {
             }
         }
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
-        let s_diff = self.scroll_target - self.scroll_offset;
-        if s_diff.abs() > 0.4 {
-            self.scroll_offset += s_diff * (dt * 14.0).clamp(0.0, 1.0);
+        if step_scroll_anim(
+            &mut self.scroll_offset,
+            &mut self.scroll_vel,
+            self.scroll_target,
+            self.config.appearance.scroll_anim,
+            dt,
+        ) {
             needs_anim = true;
-        } else {
-            self.scroll_offset = self.scroll_target;
         }
+        self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll.max(0.0));
 
         // Track configurable hold-to-reorder icon drag lifecycle
         let hold_reorder_secs = self.config.hold_reorder_secs.clamp(0.3, 5.0);
@@ -993,32 +996,50 @@ impl PrismDeckApp {
                 Color32::from_rgba_unmultiplied(232, 242, 255, (next_a * self.opacity) as u8),
             );
             if prev_resp.clicked() && can_prev {
-                self.scroll_target = (self.scroll_target - ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                self.scroll_target = (self.scroll_target - icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
             }
             if next_resp.clicked() && can_next {
-                self.scroll_target = (self.scroll_target + ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                self.scroll_target = (self.scroll_target + icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
             }
 
-            // Ultra-subtle hairline scroll thumb along bottom (or inner vertical) edge
-            let ratio = (inner_avail / total_span).clamp(0.16, 0.92);
-            let frac = (self.scroll_offset / max_scroll).clamp(0.0, 1.0);
-            let track_len = (inner_avail - 24.0).max(40.0);
-            let thumb_len = track_len * ratio;
-            let thumb_off = (track_len - thumb_len) * frac;
-            let track_col = Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * self.opacity) as u8);
-            let thumb_col = Color32::from_rgba_unmultiplied(220, 238, 255, (118.0 * self.opacity) as u8);
-            if vertical {
-                let x = if self.dock_edge == DockEdge::Left { pill.max.x - 5.5 } else { pill.min.x + 5.5 };
-                let t0 = pill.center().y - track_len * 0.5;
-                ui.painter().line_segment([Pos2::new(x, t0), Pos2::new(x, t0 + track_len)], Stroke::new(2.0_f32, track_col));
-                ui.painter().line_segment([Pos2::new(x, t0 + thumb_off), Pos2::new(x, t0 + thumb_off + thumb_len)], Stroke::new(2.2_f32, thumb_col));
-            } else {
-                let y = pill.max.y - 5.5;
-                let x0 = pill.center().x - track_len * 0.5;
-                ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x0 + track_len, y)], Stroke::new(2.0_f32, track_col));
-                ui.painter().line_segment([Pos2::new(x0 + thumb_off, y), Pos2::new(x0 + thumb_off + thumb_len, y)], Stroke::new(2.2_f32, thumb_col));
+            // Subtle horizontal edge fade when overflowing (replaces bottom scrollbar line)
+            if !vertical {
+                let fade_w = 24.0;
+                let bands = 8;
+                let theme_rgb = self.config.glass_theme.rgb(self.config.glass_custom_hue);
+                let fr = (14.0 + theme_rgb[0] * 28.0).round() as u8;
+                let fg = (18.0 + theme_rgb[1] * 28.0).round() as u8;
+                let fb = (30.0 + theme_rgb[2] * 32.0).round() as u8;
+                let y0 = pill.min.y + 4.0;
+                let y1 = pill.max.y - 4.0;
+                if can_prev {
+                    let x_start = pill.min.x + 2.0;
+                    for i in 0..bands {
+                        let t0 = i as f32 / bands as f32;
+                        let t1 = (i + 1) as f32 / bands as f32;
+                        let a = ((1.0 - t0) * (1.0 - t0) * 145.0 * self.opacity).round() as u8;
+                        let r = Rect::from_min_max(
+                            Pos2::new(x_start + fade_w * t0, y0),
+                            Pos2::new(x_start + fade_w * t1, y1),
+                        );
+                        ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                    }
+                }
+                if can_next {
+                    let x_end = pill.max.x - 2.0;
+                    for i in 0..bands {
+                        let t0 = i as f32 / bands as f32;
+                        let t1 = (i + 1) as f32 / bands as f32;
+                        let a = (t1 * t1 * 145.0 * self.opacity).round() as u8;
+                        let r = Rect::from_min_max(
+                            Pos2::new(x_end - fade_w * (1.0 - t0), y0),
+                            Pos2::new(x_end - fade_w * (1.0 - t1), y1),
+                        );
+                        ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                    }
+                }
             }
         }
 
@@ -1293,11 +1314,43 @@ impl PrismDeckApp {
                 }
             })
             .unwrap_or(999.0);
+        let anim_style = self.config.appearance.scroll_anim;
         let mag_delta = (self.config.appearance.hover_scale.clamp(1.0, 1.55) - 1.0).max(0.0);
-        let mut hover_mag = if dist < 96.0 {
-            1.0 + mag_delta * (1.0 - dist / 96.0).powi(2)
-        } else {
-            1.0
+        let mut hover_mag = match anim_style {
+            ScrollAnimStyle::WaveMagnify => {
+                // Wider parabolic Mac-style wave rippling across neighboring icons
+                let wave_r = 140.0;
+                if dist < wave_r {
+                    1.0 + (mag_delta * 1.18) * (1.0 - dist / wave_r).powi(2)
+                } else {
+                    1.0
+                }
+            }
+            ScrollAnimStyle::CarouselFocus => {
+                // Active/hovered item lifts & scales up while distant items soften gently
+                let focus_r = 108.0;
+                if dist < focus_r {
+                    0.90 + (mag_delta + 0.14) * (1.0 - dist / focus_r).powi(2)
+                } else if ptr.map(|p| pill.expand(36.0).contains(p)).unwrap_or(false) {
+                    0.88
+                } else {
+                    1.0
+                }
+            }
+            ScrollAnimStyle::InstantSnap => {
+                if dist < 52.0 {
+                    1.0 + mag_delta * 0.65
+                } else {
+                    1.0
+                }
+            }
+            _ => {
+                if dist < 96.0 {
+                    1.0 + mag_delta * (1.0 - dist / 96.0).powi(2)
+                } else {
+                    1.0
+                }
+            }
         };
         if is_roulette_pick {
             hover_mag = hover_mag.max(1.28);
@@ -1310,7 +1363,18 @@ impl PrismDeckApp {
 
         let smooth = self.config.appearance.hover_smoothness.clamp(0.4, 2.0);
         let (scale, vel) = self.icon_scales.entry(entry.id.clone()).or_insert((1.0, 0.0));
-        let moving = spring_step(scale, vel, target_scale, 340.0 * smooth, 21.0 * smooth.sqrt(), dt);
+        let moving = if anim_style == ScrollAnimStyle::InstantSnap {
+            *scale = target_scale;
+            *vel = 0.0;
+            false
+        } else {
+            let (stiff, damp) = if anim_style == ScrollAnimStyle::SpringBounce {
+                (360.0 * smooth, 17.0 * smooth.sqrt())
+            } else {
+                (340.0 * smooth, 21.0 * smooth.sqrt())
+            };
+            spring_step(scale, vel, target_scale, stiff, damp, dt)
+        };
         let s = *scale * entrance.max(0.6);
 
         let base_sz = self.config.appearance.icon_size.clamp(32.0, 62.0);

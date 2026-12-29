@@ -1,4 +1,4 @@
-use crate::storage::DockEdge;
+use crate::storage::{DockEdge, ScrollAnimStyle};
 
 pub(crate) const VP_HORIZ_W: f32 = 1160.0;
 pub(crate) const VP_HORIZ_H: f32 = 632.0;
@@ -137,6 +137,49 @@ pub(crate) fn spring_step(
         true
     }
 }
+/// Frame-rate independent scroll/switch animation stepper.
+/// Returns `true` while motion is active and `false` once settled (preserving ~0% idle).
+pub(crate) fn step_scroll_anim(
+    offset: &mut f32,
+    vel: &mut f32,
+    target: f32,
+    style: ScrollAnimStyle,
+    dt: f32,
+) -> bool {
+    let dt = dt.clamp(0.001, 0.05);
+    match style {
+        ScrollAnimStyle::InstantSnap => {
+            *offset = target;
+            *vel = 0.0;
+            false
+        }
+        ScrollAnimStyle::SpringBounce => {
+            let moving = spring_step(offset, vel, target, 290.0, 17.5, dt);
+            if !moving {
+                *offset = target;
+                *vel = 0.0;
+            }
+            moving
+        }
+        ScrollAnimStyle::SmoothGlide
+        | ScrollAnimStyle::WaveMagnify
+        | ScrollAnimStyle::CarouselFocus => {
+            let diff = target - *offset;
+            if diff.abs() <= 0.25 {
+                *offset = target;
+                *vel = 0.0;
+                false
+            } else {
+                let k = 1.0 - (-13.5 * dt).exp();
+                let step = diff * k;
+                *offset += step;
+                *vel = step / dt;
+                true
+            }
+        }
+    }
+}
+
 /// Returns `true` when physical cursor `(pt_x, pt_y)` is within `trigger_px` of the
 /// anchored monitor edge `(mon_x, mon_y, mon_w, mon_h)` for Ambient Edge Auto-Hide.
 pub(crate) fn is_cursor_at_dock_edge(
@@ -219,6 +262,25 @@ mod tests {
 
             // Points outside this monitor never trigger
             assert!(!is_cursor_at_dock_edge(mx - 1, my + mh / 2, mon, DockEdge::Left, trig));
+        }
+    }
+
+    #[test]
+    fn all_scroll_animations_settle_cleanly_to_zero_idle() {
+        for style in ScrollAnimStyle::ALL {
+            let mut offset = 0.0_f32;
+            let mut vel = 0.0_f32;
+            let target = 240.0_f32;
+            let mut settled = false;
+            for _ in 0..240 {
+                if !step_scroll_anim(&mut offset, &mut vel, target, style, 1.0 / 60.0) {
+                    settled = true;
+                    break;
+                }
+            }
+            assert!(settled, "{style:?} failed to settle within 4s");
+            assert!((offset - target).abs() < 0.01, "{style:?} offset mismatch");
+            assert_eq!(vel, 0.0, "{style:?} velocity should zero on settle");
         }
     }
 }
