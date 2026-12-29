@@ -4,6 +4,8 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0-beta.1] - 2026-12-30
+
 ### Added
 - **Liquid Glass UI Overhaul (`src/ui/menus.rs`, `src/ui/settings.rs`, `src/liquid_glass.rs`, `src/capture.rs`):**
   - Redesigned right-click Context Menu and `Options >` submenu with frosted obsidian Liquid Glass cards, Fresnel rim border, crisp vector icons, hover pills, and shortcut badges.
