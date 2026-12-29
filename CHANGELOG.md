@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to **PrismDeck** are documented in this file.
+
+## [1.3.0-beta.2] - 2026-12-29
+
+### Fixed
+- **Missing EXE Icon & `VERSIONINFO` on GitHub MSVC Builds:** `build.rs` previously invoked bare `rc.exe` which is not on `PATH` on `windows-latest` runners, silently leaving CI release EXEs without icons or version metadata (`RT_GROUP_ICON=0`, `RT_VERSION=0`). `build.rs` now auto-scans `C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\rc.exe` (newest first), and `.github/workflows/release.yml` now hard-verifies both `RT_GROUP_ICON >= 1` and `RT_VERSION >= 1`.
+
+### Improved
+- **Razor-Sharp 9-Size Windows DPI Icon & Taskbar/Tray Quality:** Regenerated `assets/prismdeck.ico` with all 9 Windows DPI frames (`16, 20, 24, 32, 40, 48, 64, 128, 256`) and crisp sharpening on `16..48px`. Updated system tray icon creation to match the exact OS taskbar metric (`SM_CXSMICON`) with crisp edge sharpening, and upgraded the window/Alt-Tab icon to `256×256`.
+
+## [1.3.0-beta.1] - 2026-12-29
+
+### Fixed
+- **True `SW_HIDE` Idle GPU Fix (`~0%` GPU when hidden):** Unmaps the transparent OpenGL swapchain via `ShowWindow(SW_HIDE)` once fade-out finishes, and wakes `ShowWindow(SW_SHOW)` directly from the Win32 shell thread before `request_repaint()` so `Alt + G`, tray clicks, and re-launches always open the dock instantly.
+- **`Open Install Folder` / `Open Save Folder`:** Fixed Explorer argument quoting (`raw_arg("/select,\"...\"")`), switched folder opens to Win32 `ShellExecuteW(..., "explore", ...)`, added `target → working_dir → icon_path` fallback for URI storefront games, and added a `"folder not found"` toast.
+- **GPU Spike Fix While Open:** Throttled `Aurora` shimmer to `~8 FPS` (`125ms`), switched `PrintWindow` live tab capture to on-change + lazy `2.5s` refresh, cropped live `BitBlt` to the small pill rect at `4 FPS`, reduced blur taps `25 → 13`, and trimmed `VP_HORIZ_H` `560 → 520`.
+- **Companion Launcher Sweeper While Hidden:** Moved the 15-second launcher sweeper to a dedicated one-shot timer thread so it executes even while PrismDeck is hidden.
+
+### Added
+- **Theme-Matched Scan Review Picker:** Upgraded `draw_scan_picker` to match your active `GlassTheme` (top glass sheen, Fresnel border, colored halo) with `.constrain_to(...)` clamping.
+- **Beta Badge & Real Preview Captures:** Added `BETA` badge inside the dock header and real product preview images in `docs/`.
+
+## [1.2.2] - 2026-12-29
+
+### Fixed
+- **Right-Click Menu Clipping:** Increased horizontal viewport headroom (`VP_HORIZ_H` `380 → 560`, `VP_VERT_W` `380 → 460`), tightened row density, grouped `Data` / `Updates` / `Hide` into one crisp 3-chip row, and added `.constrain_to(...)` + `ScrollArea::vertical()` fallback so no menu can ever clip off-screen on Bottom, Left, or Right.
+
+### Added
+- **Theme-Matched Liquid-Glass Menus & Animations:** Right-click dock & entry menus now inherit your active `GlassTheme` (`Auto`, `Aurora` live color shifting, `Cyan`, `Violet`, `Rose`, `Mint`, `Gold`, `Frost`, `Custom`) with a curved top glass sheen, colored outer halo, Fresnel border, and smooth slide/fade open & close animations.
+
+## [1.2.1] - 2026-12-29
+
+### Changed
+- **Clean Icon Cache Relocation:** Moved rebuildable `icon_cache/` from beside `PrismDeck.exe` to `%LOCALAPPDATA%\PrismDeck\icon_cache\` with automatic one-time migration and cleanup of the legacy folder (keeps the executable folder spotless with only `games.json` / `games.json.bak`).
+- **Release Notes Formatting:** Fixed fenced PowerShell code block formatting in GitHub Release verification notes.
+
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Customizable Global Hotkey Recorder:** Rebind `Alt + G` to any `Ctrl`/`Alt`/`Shift` + key combo (or `F1`–`F12`) directly from the dock menu (`Hotkey: ... → Rebind`), persisted in `games.json` and re-registered live on the Win32 shell thread (`WM_REBIND_HOTKEY`).
+- **One-Click Per-Game Audio Mute (`IAudioSessionManager2`):** Mute/Unmute strictly the running game's PID directly from the **Now Playing** HUD strip without touching Discord, music, or browser audio.
+- **Companion Launcher Sweeper:** Optional per-game **`Auto-close Launcher...`** toggle (`Options`) that cleanly closes lingering storefront launchers (`epicgameslauncher.exe`, `eadesktop.exe`, `upc.exe`, etc.) **15 seconds** after the game exits (cancels automatically if you relaunch).
+- **Expanded PC Scanner (`src/scanner.rs`):** Added **GOG Galaxy** (registry + `GalaxyClient.exe`), **Ubisoft Connect** (registry + `UbisoftConnect.exe`), **Battle.net**, and **Xbox / PC Game Pass** (`X:\XboxGames\*\MicrosoftGame.Config`).
+- **Custom Icon Override:** Pick any `.png`, `.ico`, `.bmp`, or `.exe` in `Options → Custom Icon...` (with instant adaptive aura color resampling and **`Reset Icon`**).
+- **Smooth Mouse-Wheel Scroll Overflow:** Libraries with 20+ games now scroll smoothly with the mouse wheel inside the pill with subtle edge overflow indicators.
+- **Manual `Check for Updates...`:** 100% offline link in both the system tray menu and dock menu that opens GitHub Releases in your browser.
+- **Release Automation & Scoop Manifest:** `.github/workflows/release.yml` now embeds the live `PrismDeck.exe` SHA-256 checksum and VirusTotal lookup URL directly into every GitHub Release body; added `scoop/prismdeck.json` manifest.
+
+## [1.1.1] - 2026-12-29
+
+### Added
+- **Live Underlying-Tab Blur (`PrintWindow`):** Even while `Appear in Live Streams` (`WDA_NONE`) is enabled, PrismDeck now renders the actual tab/window directly behind the pill via `PrintWindow(PW_RENDERFULLCONTENT)` whenever you switch tabs, Alt-Tab, or scroll — zero flicker, zero self-mirroring, and zero idle capture when closed. Opening the dock also ensures a clean hidden `BitBlt` base capture before fading in.
+- **25-Tap Dual-Ring Gaussian Frosted Glass:** Replaced the 11-tap blur with a smooth 25-tap dual-ring Gaussian-weighted Vogel disc blur, stronger vibrancy (`1.44×`), and wider bezel lens refraction + chromatic prism edge split.
+- **Glass Color Themes & Style Controls:** Added instant glowing color swatches in the dock right-click menu (`Auto`, `Aurora` live iridescent shift, `Cyan`, `Violet`, `Rose`, `Mint`, `Gold`, `Frost`) plus a **`Glass Style & Blur...`** submenu with a **`Custom` Hue slider (`0°–360°`)**, **Color Tint** slider, **Blur Frost** slider, and **Reset Glass**. All settings persist in `games.json`.
+
+### Changed
+- **Release Packaging Hygiene:** Set `strip = "none"` in `[profile.release]` and synchronized `build.rs` `VERSIONINFO` (`1.1.1`, `LegalCopyright`, `Comments`) so unsigned release builds retain clean symbol/metadata tables.
+
+## [1.1.0] - 2026-12-29
+
+### Added
+- **Liquid Glass 2.0 Optics (`src/liquid_glass.rs`):** Etched-glass micro-roughness grain, inner optical caustic lip, and cursor-tilted Fresnel specular rim lighting (inspired by iOS 26 / macOS Tahoe liquid glass).
+- **Raycast-Style Type-to-Launch Command Palette:** Open with `Alt + G` and type any game name to filter live; press `Enter` to launch the top match immediately (`Backspace` edits, `Esc` clears).
+- **One-Click Steam & Epic Auto-Import (`src/scanner.rs`):** Pure-Rust offline scanner reading local Steam `libraryfolders.vdf` / `appmanifest_*.acf` and Epic Games `.item` manifests with deduplication, automatic `.exe` icon extraction, and playtime tracking.
+
+## [1.0.0] - 2026-12-29
+
+### Added
+- Real-time **GLSL 330 core SDF liquid-glass refraction shader** (11-tap Vogel disc frosted blur + 2 edge-only chromatic prism dispersion taps, adaptive luminance tint, Fresnel rim lighting, cursor-following glare, launch shockwave ripple, scissor-clipped for `~0%` idle GPU).
+- **Toggle-only mode** (`Alt + G` global hotkey / `Esc` / tray click) with DPI-safe physical positioning via Win32 `SetWindowPos` and `rcWork`.
+- **Automatic side-column morphing** (`Bottom`, `Left`, `Right`) when right-click dragging near monitor edges, with persistent `dock_edge` and inward-opening tooltips and menus.
+- **Appear in Live Streams** default enabled (`WDA_NONE`, toggleable to `WDA_EXCLUDEFROMCAPTURE` + continuous capture).
+- **Games | Launchers split** with auto-detection, universal drag-and-drop (`.exe`, `.lnk` via `IShellLinkW`, `.url` INI), and native file picker (`GetOpenFileNameW`).
+- **Playtime tracking** via Win32 Job Objects + manual `Tracked Process (.exe)` override (`CreateToolhelp32Snapshot`), with 60s auto-save and `games.json.bak` atomic backup recovery.
+- **Creative features:** Adaptive Icon-Color Aura, vector-drawn 4-point Prism Star Game Roulette (`Surprise Me`), Golden Playtime Crown, Active-Session Now Playing HUD strip with safe two-click Force Kill, quick Genre Tags filter bar, and **`1`-`9` instant keyboard quick-launch**.
+- **Per-game power options:** Run as Admin (`runas`), High CPU Priority (`HIGH_PRIORITY_CLASS`), and Save / Config Folder shortcut with native Windows folder browser (`SHBrowseForFolderW`).
+- **Brand & Windows polish:** Custom PrismDeck logo, banner, multi-size `.ico`, embedded window/tray icon, `build.rs` MSVC `.exe` icon/version embedding, single-instance guard (`CreateMutexW` that wakes the running dock), system tray icon, and `Start with Windows` (`HKCU\...\Run\PrismDeck`).
+- **Clean right-click menus** with flat hover rows, collapsible `Options` section, and **right-click-again-to-close** toggle behavior.
