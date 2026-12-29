@@ -41,7 +41,11 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
   - **Live Underlying-Tab Blur:** Even with `Appear in Live Streams` (`WDA_NONE`) enabled, PrismDeck uses `PrintWindow(PW_RENDERFULLCONTENT)` on the app/tab directly behind the pill so switching browser tabs or scrolling updates the blurred glass live with zero flicker or self-mirroring. Toggle it off for continuous `30fps` `BitBlt` blur (`WDA_EXCLUDEFROMCAPTURE`).
   - **Customizable Glass Color Themes:** Right-click the dock for 1-click glowing color swatches (**`Auto`**, **`Aurora`** live iridescent shift, **`Cyan`**, **`Violet`**, **`Rose`**, **`Mint`**, **`Gold`**, **`Frost`** light glass) plus **`Glass Style & Blur...`** with a **Custom Hue** slider, **Color Tint**, and **Blur Frost** intensity.
   - **Raycast-Style Instant Type-to-Launch:** Open with `Alt + G` and just start typing — a frosted command bar filters your games in real time; hit **`Enter`** to launch the top match immediately (`Backspace` edits, `Esc` clears).
-  - **One-Click Full PC Game Scanner + Review Picker (`src/scanner.rs`):** Right-click the dock → **`Scan PC for Games...`** to asynchronously scan Steam (`libraryfolders.vdf` / `appmanifest_*.acf`), Epic Games (`.item` manifests), Riot Client, Desktop & Start Menu game shortcuts (`.lnk`/`.url`), and common game folders across all fixed drives. **Never auto-adds blindly** — opens a filterable review panel where you check only the games you want to import (`Select Visible`, `Clear All`, `Add Selected`).
+  - **Customizable Global Hotkey Recorder:** Rebind `Alt + G` to any `Ctrl`/`Alt`/`Shift` + key combo (or `F1`–`F12`) directly from the dock menu (`Hotkey: ... → Rebind`) — avoids conflicts with NVIDIA Overlay (`Alt + Z`), AMD Adrenalin (`Alt + R`), or Discord. Saved in `games.json` and re-registered live.
+  - **One-Click Per-Game Audio Mute (`IAudioSessionManager2`):** Mute or unmute strictly the running game's PID from the **Now Playing** HUD strip without affecting Discord, music, or browsers.
+  - **Companion Launcher Sweeper:** Optional per-game **`Auto-close Launcher...`** toggle (`Options`) that cleanly closes lingering storefront launchers (`epicgameslauncher.exe`, `eadesktop.exe`, `upc.exe`, etc.) **15 seconds** after the game exits.
+  - **Expanded PC Game Scanner + Review Picker (`src/scanner.rs`):** Right-click the dock → **`Scan PC for Games...`** to asynchronously scan **Steam** (`libraryfolders.vdf` / `appmanifest_*.acf`), **Epic Games** (`.item`), **GOG Galaxy**, **Ubisoft Connect**, **Battle.net**, **Xbox / PC Game Pass** (`MicrosoftGame.Config`), **Riot Client**, Desktop/Start Menu shortcuts (`.lnk`/`.url`), and game folders across all fixed drives. **Never auto-adds blindly** — opens a filterable review panel where you check only the games you want to import.
+  - **Custom Icon Override & Smooth Scroll Overflow:** Pick any `.png`, `.ico`, `.bmp`, or `.exe` in `Options → Custom Icon...` (with automatic aura color resampling and `Reset Icon`). Libraries with 20+ games scroll smoothly inside the pill with the mouse wheel.
 - **Event-Driven `~0%` Idle GPU:** Repaints only during active animations or pointer interaction. When closed, capture and cursor polling halt completely.
 - **Toggle-Only, Zero Clutter:** Summon or dismiss cleanly with **`Alt + G`**, **`Esc`**, or a left-click on the system tray icon — no hover-to-open popups or floating ambient dots.
 - **Automatic Side-Column Morphing:** Right-click drag PrismDeck near the **Left** or **Right** edge of any monitor (or pick a side in the dock menu) to morph smoothly into a vertical column pill. Tooltips, divider, and menus automatically adapt **inward**.
@@ -58,6 +62,7 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
   - **Quick Genre Tags:** Optional per-game tags reveal a minimal filter bar only when used.
   - **Per-Game Power Options:** **Run as Admin** (`runas`), **High CPU Priority** (`HIGH_PRIORITY_CLASS`), and **Save / Config Folder** shortcut with a native Windows folder browser (`SHBrowseForFolderW`).
   - **Clean Right-Click Menus:** Flat hover-highlight rows, shortcut hints, collapsible **`Options`** section, compact library stats, **`Resume [Last Game]`**, and **right-click-again-to-close**.
+  - **Manual `Check for Updates...`:** 100% offline link in both the system tray menu and dock menu that opens the latest GitHub Releases page in your browser — zero background HTTP requests.
   - **Single-Instance Guard:** Launching `PrismDeck.exe` again quietly wakes/toggles the existing instance instead of creating duplicate tray icons.
   - **Brand Icon & Startup:** Embedded custom prism logo in the window, system tray, and MSVC `.exe` resources (`build.rs`), plus **`Start with Windows`** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PrismDeck`).
 
@@ -81,6 +86,12 @@ It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`)
 ---
 
 ## Building from Source
+
+### Scoop (Manifest Included)
+Install directly from the manifest in [`scoop/prismdeck.json`](scoop/prismdeck.json):
+```powershell
+scoop install https://raw.githubusercontent.com/iv0rtexx/PrismDeck/main/scoop/prismdeck.json
+```
 
 ### Standard Windows (MSVC)
 ```powershell

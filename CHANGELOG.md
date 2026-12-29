@@ -2,6 +2,18 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Customizable Global Hotkey Recorder:** Rebind `Alt + G` to any `Ctrl`/`Alt`/`Shift` + key combo (or `F1`–`F12`) directly from the dock menu (`Hotkey: ... → Rebind`), persisted in `games.json` and re-registered live on the Win32 shell thread (`WM_REBIND_HOTKEY`).
+- **One-Click Per-Game Audio Mute (`IAudioSessionManager2`):** Mute/Unmute strictly the running game's PID directly from the **Now Playing** HUD strip without touching Discord, music, or browser audio.
+- **Companion Launcher Sweeper:** Optional per-game **`Auto-close Launcher...`** toggle (`Options`) that cleanly closes lingering storefront launchers (`epicgameslauncher.exe`, `eadesktop.exe`, `upc.exe`, etc.) **15 seconds** after the game exits (cancels automatically if you relaunch).
+- **Expanded PC Scanner (`src/scanner.rs`):** Added **GOG Galaxy** (registry + `GalaxyClient.exe`), **Ubisoft Connect** (registry + `UbisoftConnect.exe`), **Battle.net**, and **Xbox / PC Game Pass** (`X:\XboxGames\*\MicrosoftGame.Config`).
+- **Custom Icon Override:** Pick any `.png`, `.ico`, `.bmp`, or `.exe` in `Options → Custom Icon...` (with instant adaptive aura color resampling and **`Reset Icon`**).
+- **Smooth Mouse-Wheel Scroll Overflow:** Libraries with 20+ games now scroll smoothly with the mouse wheel inside the pill with subtle edge overflow indicators.
+- **Manual `Check for Updates...`:** 100% offline link in both the system tray menu and dock menu that opens GitHub Releases in your browser.
+- **Release Automation & Scoop Manifest:** `.github/workflows/release.yml` now embeds the live `PrismDeck.exe` SHA-256 checksum and VirusTotal lookup URL directly into every GitHub Release body; added `scoop/prismdeck.json` manifest.
+
 ## [1.1.1] - 2026-12-29
 
 ### Added

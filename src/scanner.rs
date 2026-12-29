@@ -1,5 +1,5 @@
 use crate::storage::{clean_title, detect_category, generate_id, EntryCategory, GameEntry};
-use crate::win_utils::resolve_dropped_path;
+use crate::win_utils::{list_hklm_subkeys, read_hklm_string, resolve_dropped_path};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,10 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
 
     scan_steam(&mut found);
     scan_epic(&mut found);
+    scan_gog(&mut found);
+    scan_ubisoft(&mut found);
+    scan_battlenet(&mut found);
+    scan_xbox_games(&mut found);
     scan_riot(&mut found);
     scan_shortcuts(&mut found);
     scan_drives_for_games(&mut found);
@@ -166,6 +170,7 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
+                auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -256,10 +261,141 @@ fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>) {
             run_as_admin: false,
             high_priority: false,
             save_dir: None,
+            auto_close_launcher: None,
             total_play_secs: 0,
             last_played_unix: None,
             launch_count: 0,
         }));
+    }
+}
+
+fn scan_gog(out: &mut Vec<(&'static str, GameEntry)>) {
+    let base = r"SOFTWARE\WOW6432Node\GOG.com\Games";
+    for sub in list_hklm_subkeys(base) {
+        let key = format!(r"{base}\{sub}");
+        let Some(exe) = read_hklm_string(&key, "exe") else {
+            continue;
+        };
+        let p = Path::new(&exe);
+        if !p.exists() || !is_candidate_exe(p) {
+            continue;
+        }
+        if let Some(mut entry) = resolve_dropped_path(p) {
+            if let Some(name) = read_hklm_string(&key, "gameName") {
+                if !name.trim().is_empty() {
+                    entry.title = name.trim().to_string();
+                }
+            }
+            entry.category = EntryCategory::Game;
+            out.push(("GOG", entry));
+        }
+    }
+    let galaxy = Path::new(r"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe");
+    if galaxy.exists() {
+        if let Some(mut e) = resolve_dropped_path(galaxy) {
+            e.title = "GOG Galaxy".to_string();
+            e.category = EntryCategory::Launcher;
+            out.push(("GOG", e));
+        }
+    }
+}
+
+fn scan_ubisoft(out: &mut Vec<(&'static str, GameEntry)>) {
+    let upc = Path::new(r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe");
+    if upc.exists() {
+        if let Some(mut e) = resolve_dropped_path(upc) {
+            e.title = "Ubisoft Connect".to_string();
+            e.category = EntryCategory::Launcher;
+            out.push(("Ubisoft", e));
+        }
+    }
+    let base = r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
+    for sub in list_hklm_subkeys(base) {
+        let key = format!(r"{base}\{sub}");
+        let Some(install_dir) = read_hklm_string(&key, "InstallDir") else {
+            continue;
+        };
+        let dir = Path::new(&install_dir);
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Some(mut entry) = detect_standalone_game_dir(dir) {
+            entry.category = EntryCategory::Game;
+            out.push(("Ubisoft", entry));
+        }
+    }
+}
+
+fn scan_battlenet(out: &mut Vec<(&'static str, GameEntry)>) {
+    for p in [
+        r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
+        r"C:\Program Files\Battle.net\Battle.net.exe",
+    ] {
+        let path = Path::new(p);
+        if path.exists() {
+            if let Some(mut e) = resolve_dropped_path(path) {
+                e.title = "Battle.net".to_string();
+                e.category = EntryCategory::Launcher;
+                out.push(("Battle.net", e));
+            }
+            break;
+        }
+    }
+}
+
+/// Scans `X:\XboxGames` for PC Game Pass / Microsoft Store games using `MicrosoftGame.Config`.
+fn scan_xbox_games(out: &mut Vec<(&'static str, GameEntry)>) {
+    for drive in b'C'..=b'Z' {
+        let root_str = format!("{}:\\XboxGames", drive as char);
+        let root = Path::new(&root_str);
+        if !root.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let dir = ent.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let content_dir = dir.join("Content");
+            let base = if content_dir.is_dir() {
+                content_dir
+            } else {
+                dir.clone()
+            };
+            let cfg_path = base.join("MicrosoftGame.Config");
+            if let Ok(xml) = fs::read_to_string(&cfg_path) {
+                let title = extract_xml_attr(&xml, "DefaultDisplayName")
+                    .or_else(|| dir.file_name().map(|n| n.to_string_lossy().to_string()));
+                let exe_rel = extract_xml_attr(&xml, "Name")
+                    .filter(|s| s.to_ascii_lowercase().ends_with(".exe"));
+                let exe_path = exe_rel
+                    .map(|rel| base.join(rel))
+                    .filter(|p| p.exists())
+                    .or_else(|| find_primary_game_exe(&base));
+                if let (Some(t), Some(ep)) = (title, exe_path) {
+                    if let Some(mut entry) = resolve_dropped_path(&ep) {
+                        entry.title = t;
+                        entry.category = EntryCategory::Game;
+                        out.push(("Xbox", entry));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
+    let needle = format!("{attr_name}=\"");
+    let start = xml.find(&needle)? + needle.len();
+    let end = xml[start..].find('"')?;
+    let val = xml[start..start + end].trim();
+    if val.is_empty() || val.starts_with("ms-resource:") {
+        None
+    } else {
+        Some(val.to_string())
     }
 }
 

@@ -1,10 +1,10 @@
-use crate::storage::{clean_title, detect_category, exe_dir, generate_id, GameEntry};
+use crate::storage::{clean_title, detect_category, exe_dir, generate_id, GameEntry, HotkeyConfig};
 use std::collections::HashSet;
 use std::fs;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
@@ -26,9 +26,13 @@ use windows::Win32::System::JobObjects::{
     QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Media::Audio::{
+    eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+    ISimpleAudioVolume, MMDeviceEnumerator,
+};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
@@ -38,12 +42,13 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SetFocus, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT,
+    RegisterHotKey, SetFocus, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHBrowseForFolderW, SHGetPathFromIDListW, ShellExecuteW, ShellLink,
     Shell_NotifyIconW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_MESSAGE,
-    NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -61,9 +66,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const HOTKEY_ID: i32 = 0x5044;
-const VK_G: u32 = 0x47;
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_WAKE_EXISTING: u32 = WM_APP + 43;
+const WM_REBIND_HOTKEY: u32 = WM_APP + 44;
 const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE: usize = 1001;
@@ -71,7 +76,10 @@ const CMD_ADD_GAME: usize = 1002;
 const CMD_CENTER: usize = 1003;
 const CMD_AUTOSTART: usize = 1004;
 const CMD_OPEN_DATA: usize = 1005;
-const CMD_QUIT: usize = 1006;
+const CMD_UPDATES: usize = 1006;
+const CMD_QUIT: usize = 1007;
+
+const RELEASES_URL: &str = "https://github.com/iv0rtexx/PrismDeck/releases/latest";
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const APP_RUN_NAME: &str = "PrismDeck";
@@ -86,7 +94,10 @@ pub enum ShellAction {
 }
 
 static ACTION_CB: OnceLock<Arc<dyn Fn(ShellAction) + Send + Sync + 'static>> = OnceLock::new();
+static HOTKEY_CB: OnceLock<Arc<dyn Fn(bool) + Send + Sync + 'static>> = OnceLock::new();
 static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
+static TRAY_HWND: OnceLock<isize> = OnceLock::new();
+static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
 
@@ -738,18 +749,324 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Opens a native Windows file dialog to pick a custom icon (`.png`, `.ico`, `.bmp`, or `.exe`).
+pub fn browse_icon_file(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let filter: Vec<u16> = "Icons & Images (*.png;*.ico;*.bmp;*.exe)\0*.png;*.ico;*.bmp;*.exe\0Images (*.png;*.ico;*.bmp)\0*.png;*.ico;*.bmp\0Executables (*.exe)\0*.exe\0\0"
+            .encode_utf16()
+            .collect();
+        let title = HSTRING::from("Choose Custom Icon - PrismDeck");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+/// Opens the official GitHub Releases page manually in the default browser (zero background HTTP).
+pub fn open_releases_page() {
+    unsafe {
+        let url = HSTRING::from(RELEASES_URL);
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Lists immediate subkey names under `HKLM\<subkey_path>` (used for GOG & Ubisoft game scanners).
+pub fn list_hklm_subkeys(subkey_path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return out;
+        }
+        let mut idx: u32 = 0;
+        let mut name_buf = [0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let res = RegEnumKeyExW(
+                key,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            if res.is_err() {
+                break;
+            }
+            let s = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if !s.is_empty() {
+                out.push(s);
+            }
+            idx += 1;
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+
+/// Reads a REG_SZ string value from `HKLM\<subkey_path>\<value_name>`.
+pub fn read_hklm_string(subkey_path: &str, value_name: &str) -> Option<String> {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let vn = HSTRING::from(value_name);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let mut size: u32 = 0;
+        if RegQueryValueExW(key, PCWSTR(vn.as_ptr()), None, None, None, Some(&mut size)).is_err()
+            || size == 0
+        {
+            let _ = RegCloseKey(key);
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let ok = RegQueryValueExW(
+            key,
+            PCWSTR(vn.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(key);
+        if !ok {
+            return None;
+        }
+        let u16s: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let s = utf16_z_to_string(&u16s);
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+}
+
+/// Finds all active PIDs whose executable name matches `exe_name` (case-insensitive).
+fn pids_for_exe_name(exe_name: &str) -> HashSet<u32> {
+    let needle = exe_name.trim().to_ascii_lowercase();
+    let mut pids = HashSet::new();
+    if needle.is_empty() {
+        return pids;
+    }
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return pids;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let name = utf16_z_to_string(&entry.szExeFile).to_ascii_lowercase();
+                if name == needle && entry.th32ProcessID != 0 {
+                    pids.insert(entry.th32ProcessID);
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    pids
+}
+
+/// Toggles per-game audio mute via Win32 `IAudioSessionManager2` strictly for the
+/// running game's PID(s). Returns `Some(new_muted_state)` or `None` if no session found.
+pub fn toggle_mute_by_exe_name(exe_name: &str) -> Option<bool> {
+    let pids = pids_for_exe_name(exe_name);
+    if pids.is_empty() {
+        return None;
+    }
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let res = (|| -> Option<bool> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .ok()?;
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_INPROC_SERVER, None).ok()?;
+            let sessions = manager.GetSessionEnumerator().ok()?;
+            let count = sessions.GetCount().ok()?;
+
+            let mut target_vols: Vec<ISimpleAudioVolume> = Vec::new();
+            let mut any_unmuted = false;
+
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if !pids.contains(&pid) {
+                    continue;
+                }
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    if let Ok(muted) = vol.GetMute() {
+                        if !muted.as_bool() {
+                            any_unmuted = true;
+                        }
+                    }
+                    target_vols.push(vol);
+                }
+            }
+            if target_vols.is_empty() {
+                return None;
+            }
+            let new_mute = any_unmuted;
+            for vol in target_vols {
+                let _ = vol.SetMute(new_mute, std::ptr::null());
+            }
+            Some(new_mute)
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+/// Checks whether a running game's audio session(s) are currently muted.
+pub fn is_exe_muted(exe_name: &str) -> Option<bool> {
+    let pids = pids_for_exe_name(exe_name);
+    if pids.is_empty() {
+        return None;
+    }
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init.is_ok();
+        let res = (|| -> Option<bool> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .ok()?;
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_INPROC_SERVER, None).ok()?;
+            let sessions = manager.GetSessionEnumerator().ok()?;
+            let count = sessions.GetCount().ok()?;
+            let mut found = false;
+            let mut all_muted = true;
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if !pids.contains(&pid) {
+                    continue;
+                }
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    found = true;
+                    if let Ok(muted) = vol.GetMute() {
+                        if !muted.as_bool() {
+                            all_muted = false;
+                        }
+                    }
+                }
+            }
+            if found {
+                Some(all_muted)
+            } else {
+                None
+            }
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+/// Requests a live global hotkey re-registration on the dedicated shell thread.
+pub fn rebind_global_hotkey(hk: HotkeyConfig) {
+    if let Some(m) = CURRENT_HOTKEY.get() {
+        if let Ok(mut g) = m.lock() {
+            *g = hk;
+        }
+    }
+    if let Some(&raw) = TRAY_HWND.get() {
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd_from_isize(raw), WM_REBIND_HOTKEY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn hk_modifiers(hk: HotkeyConfig) -> HOT_KEY_MODIFIERS {
+    let mut m = MOD_NOREPEAT;
+    if hk.ctrl {
+        m |= MOD_CONTROL;
+    }
+    if hk.alt {
+        m |= MOD_ALT;
+    }
+    if hk.shift {
+        m |= MOD_SHIFT;
+    }
+    m
+}
+
 pub fn open_data_folder() {
     let dir = exe_dir();
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
-/// Runs a dedicated Win32 message thread owning BOTH the Alt + G global hotkey
+/// Runs a dedicated Win32 message thread owning BOTH the customizable global hotkey
 /// and the PrismDeck system tray icon + popup menu.
 pub fn start_shell_thread(
+    initial_hotkey: HotkeyConfig,
     on_action: Arc<dyn Fn(ShellAction) + Send + Sync + 'static>,
     on_hotkey_status: Arc<dyn Fn(bool) + Send + Sync + 'static>,
 ) {
     let _ = ACTION_CB.set(on_action);
+    let _ = HOTKEY_CB.set(Arc::clone(&on_hotkey_status));
+    let _ = CURRENT_HOTKEY.set(Mutex::new(initial_hotkey));
 
     std::thread::Builder::new()
         .name("prismdeck-shell".to_string())
@@ -784,8 +1101,15 @@ pub fn start_shell_thread(
                 on_hotkey_status(false);
                 return;
             }
+            let _ = TRAY_HWND.set(hwnd.0 as isize);
 
-            let hk_ok = RegisterHotKey(hwnd, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_G).is_ok();
+            let hk_ok = RegisterHotKey(
+                hwnd,
+                HOTKEY_ID,
+                hk_modifiers(initial_hotkey),
+                initial_hotkey.vk,
+            )
+            .is_ok();
             on_hotkey_status(hk_ok);
 
             let tray_icon = create_prism_tray_icon();
@@ -798,10 +1122,7 @@ pub fn start_shell_thread(
                 hIcon: tray_icon,
                 ..Default::default()
             };
-            let tip = "PrismDeck - Alt+G to toggle";
-            let tip_u16: Vec<u16> = tip.encode_utf16().collect();
-            let copy_len = tip_u16.len().min(nid.szTip.len() - 1);
-            nid.szTip[..copy_len].copy_from_slice(&tip_u16[..copy_len]);
+            set_tray_tip(&mut nid, &format!("PrismDeck - {} to toggle", initial_hotkey.display()));
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
             let mut msg = MSG::default();
@@ -809,6 +1130,18 @@ pub fn start_shell_thread(
                 if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
                     if let Some(cb) = ACTION_CB.get() {
                         cb(ShellAction::Toggle);
+                    }
+                } else if msg.message == WM_REBIND_HOTKEY {
+                    let hk = CURRENT_HOTKEY
+                        .get()
+                        .and_then(|m| m.lock().ok().map(|g| *g))
+                        .unwrap_or_default();
+                    let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+                    let ok = RegisterHotKey(hwnd, HOTKEY_ID, hk_modifiers(hk), hk.vk).is_ok();
+                    set_tray_tip(&mut nid, &format!("PrismDeck - {} to toggle", hk.display()));
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    if let Some(cb) = HOTKEY_CB.get() {
+                        cb(ok);
                     }
                 }
                 let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
@@ -819,11 +1152,16 @@ pub fn start_shell_thread(
             if !tray_icon.0.is_null() {
                 let _ = DestroyIcon(tray_icon);
             }
-            if hk_ok {
-                let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
-            }
+            let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         })
         .ok();
+}
+
+fn set_tray_tip(nid: &mut NOTIFYICONDATAW, text: &str) {
+    nid.szTip.fill(0);
+    let tip_u16: Vec<u16> = text.encode_utf16().collect();
+    let copy_len = tip_u16.len().min(nid.szTip.len() - 1);
+    nid.szTip[..copy_len].copy_from_slice(&tip_u16[..copy_len]);
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -874,6 +1212,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                 }
                 CMD_OPEN_DATA => open_data_folder(),
+                CMD_UPDATES => open_releases_page(),
                 CMD_QUIT => {
                     if let Some(cb) = ACTION_CB.get() {
                         cb(ShellAction::Quit);
@@ -902,12 +1241,18 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         MF_UNCHECKED
     };
 
-    let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, w!("Show / Hide (Alt+G)"));
+    let hk_label = CURRENT_HOTKEY
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.display()))
+        .unwrap_or_else(|| "Alt+G".to_string());
+    let toggle_label = HSTRING::from(format!("Show / Hide ({hk_label})"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, PCWSTR(toggle_label.as_ptr()));
     let _ = AppendMenuW(menu, MF_STRING, CMD_ADD_GAME, w!("Add Game / Launcher..."));
     let _ = AppendMenuW(menu, MF_STRING, CMD_CENTER, w!("Center Dock"));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING | autostart_flag, CMD_AUTOSTART, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_DATA, w!("Open Data Folder"));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATES, w!("Check for Updates..."));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit PrismDeck"));
 
@@ -994,6 +1339,7 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
+                auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -1077,6 +1423,7 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
+                auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -1142,6 +1489,7 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         run_as_admin: false,
         high_priority: false,
         save_dir: None,
+        auto_close_launcher: None,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,

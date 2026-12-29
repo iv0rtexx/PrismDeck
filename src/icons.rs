@@ -30,11 +30,28 @@ pub fn load_or_extract_icon(entry: &GameEntry) -> ExtractedIcon {
         }
     }
 
+    extract_icon_fresh(entry)
+}
+
+pub fn extract_icon_fresh(entry: &GameEntry) -> ExtractedIcon {
+    let cache = icon_cache_path(&entry.id);
     let extracted = extract_icon_rgba(entry).unwrap_or_else(|| fallback_badge(&entry.title));
     let rgba = resize_square(extracted, TARGET_SIZE);
     let _ = rgba.save(&cache);
     let accent = dominant_accent(&rgba);
     ExtractedIcon { rgba, accent }
+}
+
+pub fn apply_custom_icon(entry_id: &str, source_path: &Path) -> Option<ExtractedIcon> {
+    let path_str = source_path.to_string_lossy();
+    let raw = try_decode_image_file(&path_str)
+        .or_else(|| extract_hicon_from_binary(&path_str, 0))
+        .or_else(|| extract_via_shell_get_file_info(&path_str))?;
+    let rgba = resize_square(raw, TARGET_SIZE);
+    let cache = icon_cache_path(entry_id);
+    let _ = rgba.save(&cache);
+    let accent = dominant_accent(&rgba);
+    Some(ExtractedIcon { rgba, accent })
 }
 
 pub fn rgba_to_texture(ctx: &Context, id: &str, rgba: &RgbaImage) -> TextureHandle {

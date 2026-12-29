@@ -42,6 +42,8 @@ pub struct GameEntry {
     #[serde(default)]
     pub save_dir: Option<String>,
     #[serde(default)]
+    pub auto_close_launcher: Option<String>,
+    #[serde(default)]
     pub total_play_secs: u64,
     #[serde(default)]
     pub last_played_unix: Option<u64>,
@@ -154,6 +156,87 @@ pub struct BottomAnchor {
     pub bottom_y: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyConfig {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default = "default_true")]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default = "default_vk_g")]
+    pub vk: u32,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            ctrl: false,
+            alt: true,
+            shift: false,
+            vk: 0x47, // 'G'
+        }
+    }
+}
+
+impl HotkeyConfig {
+    pub fn display(self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        parts.push(vk_display_name(self.vk));
+        parts.join("+")
+    }
+}
+
+fn default_vk_g() -> u32 {
+    0x47
+}
+
+pub fn vk_display_name(vk: u32) -> String {
+    match vk {
+        0x20 => "Space".to_string(),
+        0x09 => "Tab".to_string(),
+        0xC0 => "`".to_string(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0xBA => ";".to_string(),
+        0xBC => ",".to_string(),
+        0xBE => ".".to_string(),
+        0xBF => "/".to_string(),
+        0xDB => "[".to_string(),
+        0xDD => "]".to_string(),
+        _ => format!("0x{vk:02X}"),
+    }
+}
+
+pub fn guess_companion_launcher(entry: &GameEntry) -> Option<&'static str> {
+    let hay = format!("{} {}", entry.target.to_ascii_lowercase(), entry.title.to_ascii_lowercase());
+    if hay.contains("epicgames") || hay.contains("com.epicgames.launcher") {
+        Some("epicgameslauncher.exe")
+    } else if hay.contains("uplay://") || hay.contains("ubisoft") {
+        Some("upc.exe")
+    } else if hay.contains("origin://") || hay.contains("ea games") || hay.contains("ea desktop") {
+        Some("eadesktop.exe")
+    } else if hay.contains("rockstar") {
+        Some("launcher.exe")
+    } else if hay.contains("battlenet://") || hay.contains("battle.net") {
+        Some("battle.net.exe")
+    } else if hay.contains("goggalaxy://") || hay.contains("gog") {
+        Some("galaxyclient.exe")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -162,6 +245,8 @@ pub struct AppConfig {
     pub bottom_anchor: Option<BottomAnchor>,
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
+    #[serde(default)]
+    pub hotkey: HotkeyConfig,
     #[serde(default)]
     pub glass_theme: GlassTheme,
     #[serde(default = "default_custom_hue")]
@@ -180,6 +265,7 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            hotkey: HotkeyConfig::default(),
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,

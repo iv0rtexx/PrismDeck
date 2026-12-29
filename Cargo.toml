@@ -1,6 +1,6 @@
 [package]
 name = "prismdeck"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
 description = "PrismDeck - Native Windows 10/11 liquid-glass game dock launcher"
@@ -16,6 +16,7 @@ image = { version = "0.25", default-features = false, features = ["ico", "png", 
 windows = { version = "0.58.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
