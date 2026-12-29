@@ -23,6 +23,7 @@ pub(crate) struct TrackedSession {
 /// - `schedule(...)` increments the token and spawns a 15s one-shot timer bound to that token.
 /// - `cancel(...)` increments the token on relaunch so any older timer thread becomes a no-op
 ///   even if the user relaunches and exits again within the 15s window.
+///
 /// This replaces the previous dual `pending_sweeps` Vec + unchecked detached-thread design.
 #[derive(Clone, Default)]
 pub(crate) struct SweepCoordinator {

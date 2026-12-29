@@ -13,7 +13,7 @@
 //! 4. **Hotkey summon (`SW_SHOW`):** Must restore visibility on the existing
 //!    `anchor_center_x, anchor_center_y` without snapping back to primary monitor.
 //! 5. **Stream capture hygiene:** `show_in_streams == true` uses `find_window_under_rect`
-//!    + `PrintWindow` (on-change + lazy 2.5s refresh); `show_in_streams == false` uses
+//!    and `PrintWindow` (on-change plus lazy 12s refresh); `show_in_streams == false` uses
 //!    cropped `BitBlt` strictly inside `pill_rect_local` (~4 FPS).
 //!
 //! Backdrop pixel buffers use `Arc<[u8]>` so cloning `base_monitor_slot` on the
