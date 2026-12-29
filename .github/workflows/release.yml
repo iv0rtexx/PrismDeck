@@ -1,0 +1,50 @@
+name: Build & Release PrismDeck
+
+on:
+  push:
+    branches: ["main", "master"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build outputs
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting / compile
+        run: cargo check --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stage PrismDeck.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/prismdeck.exe dist/PrismDeck.exe -Force
+
+      - name: Upload PrismDeck.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismDeck-Windows-x64
+          path: dist/PrismDeck.exe
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PrismDeck.exe
+          generate_release_notes: true

@@ -1,0 +1,20 @@
+# Rust build outputs
+/target/
+**/target/
+/release/
+
+# Local user data (portable config + cached game icons)
+games.json
+games.json.tmp
+icon_cache/
+**/games.json
+**/games.json.tmp
+**/icon_cache/
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.pdb
+*.log

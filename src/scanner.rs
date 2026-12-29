@@ -1,0 +1,690 @@
+use crate::storage::{clean_title, detect_category, generate_id, EntryCategory, GameEntry};
+use crate::win_utils::resolve_dropped_path;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct ScannedCandidate {
+    pub entry: GameEntry,
+    pub source: &'static str,
+    pub selected: bool,
+}
+
+/// Comprehensive offline pure-Rust PC game & launcher scanner.
+/// Returns candidates for user review (NEVER auto-adds anything to games.json).
+pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
+    let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
+    let mut seen_targets: HashSet<String> = existing
+        .iter()
+        .map(|e| e.target.to_ascii_lowercase())
+        .collect();
+    let mut seen_titles: HashSet<String> = existing
+        .iter()
+        .map(|e| normalize_title(&e.title))
+        .collect();
+
+    scan_steam(&mut found);
+    scan_epic(&mut found);
+    scan_riot(&mut found);
+    scan_shortcuts(&mut found);
+    scan_drives_for_games(&mut found);
+
+    let mut out = Vec::new();
+    for (source, entry) in found {
+        let t_key = entry.target.to_ascii_lowercase();
+        let n_key = normalize_title(&entry.title);
+        if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
+            continue;
+        }
+        seen_targets.insert(t_key);
+        seen_titles.insert(n_key);
+        out.push(ScannedCandidate {
+            entry,
+            source,
+            selected: false,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.entry
+            .title
+            .to_ascii_lowercase()
+            .cmp(&b.entry.title.to_ascii_lowercase())
+    });
+    out
+}
+
+fn normalize_title(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
+    let steam_roots = [
+        PathBuf::from(r"C:\Program Files (x86)\Steam"),
+        PathBuf::from(r"C:\Program Files\Steam"),
+    ];
+    let Some(root) = steam_roots.into_iter().find(|p| p.join("steamapps").is_dir()) else {
+        return;
+    };
+
+    // Include Steam launcher itself if present
+    let steam_exe = root.join("steam.exe");
+    if steam_exe.exists() {
+        if let Some(mut e) = resolve_dropped_path(&steam_exe) {
+            e.title = "Steam".to_string();
+            e.category = EntryCategory::Launcher;
+            out.push(("Steam", e));
+        }
+    }
+
+    let mut lib_dirs = vec![root.clone()];
+    let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+    if let Ok(text) = fs::read_to_string(&vdf_path) {
+        for line in text.lines() {
+            if let Some(val) = extract_vdf_value(line.trim(), "path") {
+                let p = PathBuf::from(val.replace("\\\\", "\\"));
+                if p.join("steamapps").is_dir() && !lib_dirs.iter().any(|d| d == &p) {
+                    lib_dirs.push(p);
+                }
+            }
+        }
+    }
+
+    for lib in lib_dirs {
+        let steamapps = lib.join("steamapps");
+        let Ok(entries) = fs::read_dir(&steamapps) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let fname = ent.file_name().to_string_lossy().to_ascii_lowercase();
+            if !fname.starts_with("appmanifest_") || !fname.ends_with(".acf") {
+                continue;
+            }
+            let Ok(acf) = fs::read_to_string(ent.path()) else {
+                continue;
+            };
+            let mut appid: Option<String> = None;
+            let mut name: Option<String> = None;
+            let mut installdir: Option<String> = None;
+            for line in acf.lines() {
+                let t = line.trim();
+                if appid.is_none() {
+                    appid = extract_vdf_value(t, "appid");
+                }
+                if name.is_none() {
+                    name = extract_vdf_value(t, "name");
+                }
+                if installdir.is_none() {
+                    installdir = extract_vdf_value(t, "installdir");
+                }
+            }
+            let (Some(id), Some(title)) = (appid, name) else {
+                continue;
+            };
+            let lower = title.to_ascii_lowercase();
+            if id == "228980"
+                || lower.contains("redistributable")
+                || lower.contains("proton")
+                || lower.contains("steam linux runtime")
+                || lower.contains("steamworks common")
+            {
+                continue;
+            }
+
+            let target = format!("steam://rungameid/{id}");
+            let game_dir = installdir.map(|d| steamapps.join("common").join(d));
+            let guessed_exe = game_dir.as_deref().and_then(find_primary_game_exe);
+            let exe_name = guessed_exe
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_ascii_lowercase());
+            let icon_path = guessed_exe
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .or_else(|| Some(steam_exe.to_string_lossy().to_string()));
+            let working_dir = game_dir
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_string_lossy().to_string());
+
+            out.push(("Steam", GameEntry {
+                id: generate_id(&target),
+                title,
+                target,
+                args: String::new(),
+                working_dir,
+                icon_path,
+                icon_index: 0,
+                category: EntryCategory::Game,
+                accent_rgb: [56, 189, 248],
+                is_uri: true,
+                exe_name,
+                tracked_process: None,
+                tag: None,
+                run_as_admin: false,
+                high_priority: false,
+                save_dir: None,
+                total_play_secs: 0,
+                last_played_unix: None,
+                launch_count: 0,
+            }));
+        }
+    }
+}
+
+fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>) {
+    let manifests_dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
+    let Ok(entries) = fs::read_dir(&manifests_dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| !s.eq_ignore_ascii_case("item"))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(title) = val.get("DisplayName").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(catalog_ns) = val.get("CatalogNamespace").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(catalog_id) = val.get("CatalogItemId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(app_name) = val.get("AppName").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let install_loc = val
+            .get("InstallLocation")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from);
+        let launch_exe = val
+            .get("LaunchExecutable")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty());
+
+        let target = format!(
+            "com.epicgames.launcher://apps/{catalog_ns}:{catalog_id}:{app_name}?action=launch"
+        );
+        let full_exe = match (&install_loc, launch_exe) {
+            (Some(dir), Some(rel)) => {
+                let p = dir.join(rel);
+                if p.exists() {
+                    Some(p)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let exe_name = full_exe
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_ascii_lowercase());
+        let icon_path = full_exe.as_ref().map(|p| p.to_string_lossy().to_string());
+        let working_dir = install_loc
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().to_string());
+
+        out.push(("Epic", GameEntry {
+            id: generate_id(&target),
+            title: title.to_string(),
+            target,
+            args: String::new(),
+            working_dir,
+            icon_path,
+            icon_index: 0,
+            category: detect_category(title, ""),
+            accent_rgb: [56, 189, 248],
+            is_uri: true,
+            exe_name,
+            tracked_process: None,
+            tag: None,
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        }));
+    }
+}
+
+fn scan_riot(out: &mut Vec<(&'static str, GameEntry)>) {
+    let installs = PathBuf::from(r"C:\ProgramData\Riot Games\RiotClientInstalls.json");
+    if let Ok(text) = fs::read_to_string(&installs) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(rc) = val.get("rc_default").and_then(|v| v.as_str()) {
+                let p = Path::new(rc);
+                if p.exists() {
+                    if let Some(mut e) = resolve_dropped_path(p) {
+                        e.title = "Riot Client".to_string();
+                        e.category = EntryCategory::Launcher;
+                        out.push(("Riot", e));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn scan_shortcuts(out: &mut Vec<(&'static str, GameEntry)>) {
+    let mut roots = vec![PathBuf::from(r"C:\Users\Public\Desktop")];
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        roots.push(PathBuf::from(&profile).join("Desktop"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        walk_shortcuts(&root, 0, out);
+    }
+}
+
+fn walk_shortcuts(dir: &Path, depth: u32, out: &mut Vec<(&'static str, GameEntry)>) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if path.is_dir() {
+            walk_shortcuts(&path, depth + 1, out);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        if !matches!(ext.as_deref(), Some("lnk" | "url")) {
+            continue;
+        }
+        let Some(entry) = resolve_dropped_path(&path) else {
+            continue;
+        };
+        if looks_like_game_or_launcher(&entry) {
+            out.push(("Shortcut", entry));
+        }
+    }
+}
+
+/// Scans common game library folders and standalone game folders across all fixed drives.
+fn scan_drives_for_games(out: &mut Vec<(&'static str, GameEntry)>) {
+    const KNOWN_ROOTS: &[&str] = &[
+        "Games",
+        "My Games",
+        "PC Games",
+        "Epic Games",
+        "GOG Games",
+        "XboxGames",
+        "Riot Games",
+        "Ubisoft Game Launcher\\games",
+        "EA Games",
+        "Ankergames",
+        "AnkerGames",
+        "FitGirl",
+        "Program Files\\Epic Games",
+        "Program Files\\EA Games",
+        "Program Files (x86)\\GOG Galaxy\\Games",
+        "Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games",
+    ];
+
+    for drive in b'C'..=b'Z' {
+        let root_str = format!("{}:\\", drive as char);
+        let root = Path::new(&root_str);
+        if !root.exists() {
+            continue;
+        }
+
+        // 1. Check known game container folders
+        for sub in KNOWN_ROOTS {
+            let folder = root.join(sub);
+            if folder.is_dir() {
+                scan_game_container(&folder, out);
+            }
+        }
+
+        // 2. Also scan direct top-level folders on non-system drives for standalone game installs
+        //    (detecting Unreal `Binaries/Win64/*.exe`, Unity `*_Data`, or FitGirl/SteamRIP game dirs)
+        if drive != b'C' {
+            if let Ok(top_entries) = fs::read_dir(root) {
+                for ent in top_entries.flatten() {
+                    let path = ent.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let fname = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if is_ignored_top_dir(&fname) {
+                        continue;
+                    }
+                    if let Some(game_entry) = detect_standalone_game_dir(&path) {
+                        out.push(("Drive", game_entry));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn scan_game_container(container: &Path, out: &mut Vec<(&'static str, GameEntry)>) {
+    let Ok(entries) = fs::read_dir(container) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let path = ent.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Some(entry) = detect_standalone_game_dir(&path) {
+            out.push(("Drive", entry));
+        }
+    }
+}
+
+/// Checks a candidate directory (or 1 nested same-name folder) for a real game executable.
+fn detect_standalone_game_dir(dir: &Path) -> Option<GameEntry> {
+    let exe = find_primary_game_exe(dir).or_else(|| {
+        // Handle nested game folders like `GameName [Repack]\GameName\Game.exe`
+        fs::read_dir(dir).ok()?.flatten().find_map(|sub| {
+            let sp = sub.path();
+            if sp.is_dir() {
+                let sname = sp
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if sname == "md5" || sname == "redist" || sname == "_commonredist" {
+                    return None;
+                }
+                find_primary_game_exe(&sp)
+            } else {
+                None
+            }
+        })
+    })?;
+
+    // Derive clean display title from the outer folder name (usually cleaner than `Shipping.exe`)
+    let raw_folder = dir.file_name()?.to_string_lossy().to_string();
+    let title = clean_game_folder_title(&raw_folder, &exe);
+    let mut entry = resolve_dropped_path(&exe)?;
+    entry.title = title;
+    entry.category = detect_category(&entry.title, &entry.target);
+    Some(entry)
+}
+
+/// Locates the primary game executable inside a directory (supports top-level,
+/// Unreal `Binaries\Win64\*.exe`, and Unity `*_Data` layouts).
+fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut has_unity_data = false;
+
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if name.ends_with("_data") {
+                    has_unity_data = true;
+                }
+                if name == "binaries" {
+                    let win64 = p.join("Win64");
+                    if win64.is_dir() {
+                        collect_exes(&win64, &mut candidates);
+                    }
+                }
+            } else if is_candidate_exe(&p) {
+                candidates.push(p);
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // Require strong game signals if checking a generic folder:
+    // - Unreal Binaries/Win64 executable
+    // - Unity *_Data folder
+    // - OR an exe >= 8 MB (or inside a known game path)
+    let best = candidates
+        .into_iter()
+        .max_by_key(|p| {
+            let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let path_l = p.to_string_lossy().to_ascii_lowercase();
+            let shipping_bonus = if path_l.contains("win64-shipping") {
+                200_000_000
+            } else {
+                0
+            };
+            sz.saturating_add(shipping_bonus)
+        })?;
+
+    let size = fs::metadata(&best).map(|m| m.len()).unwrap_or(0);
+    let path_l = best.to_string_lossy().to_ascii_lowercase();
+    let strong_signal = has_unity_data
+        || path_l.contains("\\binaries\\win64\\")
+        || path_l.contains("\\games\\")
+        || path_l.contains("\\steamapps\\")
+        || path_l.contains("\\epic games\\")
+        || path_l.contains("\\riot games\\")
+        || path_l.contains("\\gog")
+        || path_l.contains("\\xboxgames\\")
+        || path_l.contains("fitgirl")
+        || path_l.contains("steamrip")
+        || path_l.contains("ankergames")
+        || size >= 12 * 1024 * 1024;
+
+    if strong_signal {
+        Some(best)
+    } else {
+        None
+    }
+}
+
+fn collect_exes(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_file() && is_candidate_exe(&p) {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn is_candidate_exe(p: &Path) -> bool {
+    if !p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let n = p
+        .file_name()
+        .map(|x| x.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    const SKIP: &[&str] = &[
+        "unins",
+        "crash",
+        "redist",
+        "setup",
+        "helper",
+        "ue4prereq",
+        "ueprereq",
+        "dxsetup",
+        "vcredist",
+        "dotnet",
+        "unitycrash",
+        "easyanticheat",
+        "battleye",
+        "updater",
+        "uninstall",
+        "quicksfv",
+        "qbittorrent",
+        "storemi",
+        "vpn",
+        "discord",
+        "losslesscut",
+        "streamtube",
+        "redragon",
+        "rewasd",
+        "code_copier",
+        "auto_register",
+        "python",
+        "node.exe",
+        "ffmpeg",
+        "cargo",
+        "rustc",
+        "rustup",
+        "prismdeck",
+        "game-island",
+        "code.exe",
+        "7z",
+        "winrar",
+    ];
+    !SKIP.iter().any(|s| n.contains(s))
+}
+
+fn is_ignored_top_dir(name: &str) -> bool {
+    const IGNORE: &[&str] = &[
+        "$recycle.bin",
+        "system volume information",
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "users",
+        "temp",
+        "tmp",
+        "rust",
+        "bitlab",
+        "downloads",
+        "documents",
+        "desktop",
+        "music",
+        "videos",
+        "pictures",
+        "windowsapps",
+        "wpsystem",
+        "defaults",
+        "update",
+        "microsoft vs code",
+        "gemini-api-mcp",
+        "agx",
+        "island",
+        "routermanager",
+        "nekoray",
+        "ds4windows",
+        "innoextract",
+    ];
+    IGNORE.iter().any(|ig| name.starts_with(ig))
+}
+
+fn looks_like_game_or_launcher(entry: &GameEntry) -> bool {
+    if entry.category == EntryCategory::Launcher {
+        return true;
+    }
+    let target_l = entry.target.to_ascii_lowercase();
+    const URI_SCHEMES: &[&str] = &[
+        "steam://",
+        "com.epicgames.launcher://",
+        "uplay://",
+        "battlenet://",
+        "goggalaxy://",
+        "riotclient://",
+        "origin://",
+        "xbox://",
+    ];
+    if URI_SCHEMES.iter().any(|s| target_l.starts_with(s)) {
+        return true;
+    }
+    const PATH_HINTS: &[&str] = &[
+        "\\steamapps\\",
+        "\\steamlibrary\\",
+        "\\epic games\\",
+        "\\riot games\\",
+        "\\gog galaxy\\",
+        "\\gog games\\",
+        "\\xboxgames\\",
+        "\\games\\",
+        "\\binaries\\win64\\",
+        "fitgirl",
+        "steamrip",
+        "ankergames",
+    ];
+    if PATH_HINTS.iter().any(|h| target_l.contains(h)) {
+        return is_candidate_exe(Path::new(&entry.target));
+    }
+    false
+}
+
+fn clean_game_folder_title(folder: &str, exe: &Path) -> String {
+    let mut s = folder.to_string();
+    for noise in [
+        "[FitGirl Repack]",
+        "SteamRIP.com",
+        "-SteamRIP.com",
+        "-AnkerGames",
+        "AnkerGames",
+        "(Win-noUAC)",
+    ] {
+        s = s.replace(noise, "");
+    }
+    let s = s.replace('_', " ").replace('.', " ");
+    let trimmed = s.trim().trim_matches(|c: char| c == '-' || c == ' ');
+    if trimmed.len() >= 2 && trimmed.len() <= 38 {
+        trimmed.to_string()
+    } else {
+        clean_title(exe.file_name().and_then(|n| n.to_str()).unwrap_or(folder))
+    }
+}
+
+fn extract_vdf_value(line: &str, key: &str) -> Option<String> {
+    let mut parts = Vec::with_capacity(2);
+    let mut in_quote = false;
+    let mut cur = String::new();
+    for ch in line.chars() {
+        if ch == '"' {
+            if in_quote {
+                parts.push(std::mem::take(&mut cur));
+                if parts.len() == 2 {
+                    break;
+                }
+            }
+            in_quote = !in_quote;
+        } else if in_quote {
+            cur.push(ch);
+        }
+    }
+    if parts.len() == 2 && parts[0].eq_ignore_ascii_case(key) {
+        Some(parts.remove(1))
+    } else {
+        None
+    }
+}
