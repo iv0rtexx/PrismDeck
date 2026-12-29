@@ -1,4 +1,4 @@
-use crate::storage::{icon_cache_path, GameEntry};
+use crate::storage::{icon_cache_path, EntryCategory, GameEntry};
 use crate::win_utils::{list_hklm_subkeys, read_hklm_string};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
@@ -37,7 +37,7 @@ pub fn load_or_extract_icon(entry: &GameEntry) -> ExtractedIcon {
 
 pub fn extract_icon_fresh(entry: &GameEntry) -> ExtractedIcon {
     let cache = icon_cache_path(&entry.id);
-    let extracted = extract_icon_rgba(entry).unwrap_or_else(|| fallback_badge(&entry.title));
+    let extracted = extract_icon_rgba(entry).unwrap_or_else(|| fallback_badge_for_entry(entry));
     let rgba = resize_square(extracted, TARGET_SIZE);
     let _ = rgba.save(&cache);
     let accent = dominant_accent(&rgba);
@@ -712,6 +712,94 @@ pub fn dominant_accent(img: &RgbaImage) -> [u8; 3] {
         (ng * 255.0).round() as u8,
         (nb * 255.0).round() as u8,
     ]
+}
+
+fn fallback_badge_for_entry(entry: &GameEntry) -> RgbaImage {
+    match entry.category {
+        EntryCategory::Folder => folder_badge(),
+        EntryCategory::Url => url_badge(),
+        EntryCategory::File => file_badge(),
+        _ => fallback_badge(&entry.title),
+    }
+}
+
+fn folder_badge() -> RgbaImage {
+    let size = TARGET_SIZE;
+    ImageBuffer::from_fn(size, size, |x, y| {
+        let nx = x as f32 / size as f32;
+        let ny = y as f32 / size as f32;
+        let in_tab = (0.12..=0.44).contains(&nx) && (0.20..=0.33).contains(&ny);
+        let in_body = (0.12..=0.88).contains(&nx) && (0.30..=0.80).contains(&ny);
+        if in_body {
+            let t = ((ny - 0.30) / 0.50).clamp(0.0, 1.0);
+            let r = (250.0 - t * 24.0) as u8;
+            let g = (196.0 - t * 44.0) as u8;
+            let b = (78.0 - t * 30.0) as u8;
+            Rgba([r, g, b, 255])
+        } else if in_tab {
+            Rgba([238, 174, 56, 255])
+        } else {
+            Rgba([0, 0, 0, 0])
+        }
+    })
+}
+
+fn url_badge() -> RgbaImage {
+    let size = TARGET_SIZE;
+    let center = (size as f32 - 1.0) * 0.5;
+    let radius = size as f32 * 0.42;
+    ImageBuffer::from_fn(size, size, |x, y| {
+        let dx = x as f32 - center;
+        let dy = y as f32 - center;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist > radius {
+            return Rgba([0, 0, 0, 0]);
+        }
+        let aa = ((radius - dist).clamp(0.0, 1.5) / 1.5 * 255.0) as u8;
+        let nx = dx / radius;
+        let ny = dy / radius;
+        // Subtle globe meridian & equator lines
+        let on_line = (ny.abs() < 0.08)
+            || ((ny - 0.45).abs() < 0.06)
+            || ((ny + 0.45).abs() < 0.06)
+            || (nx.abs() < 0.07)
+            || (((nx * nx) / 0.28 + ny * ny - 1.0).abs() < 0.14);
+        if on_line {
+            Rgba([224, 244, 255, aa])
+        } else {
+            let t = ((ny + 1.0) * 0.5).clamp(0.0, 1.0);
+            Rgba([
+                (38.0 + t * 18.0) as u8,
+                (160.0 - t * 38.0) as u8,
+                (245.0 - t * 30.0) as u8,
+                aa,
+            ])
+        }
+    })
+}
+
+fn file_badge() -> RgbaImage {
+    let size = TARGET_SIZE;
+    ImageBuffer::from_fn(size, size, |x, y| {
+        let nx = x as f32 / size as f32;
+        let ny = y as f32 / size as f32;
+        let in_page = (0.20..=0.80).contains(&nx) && (0.12..=0.88).contains(&ny);
+        let in_fold = nx > 0.62 && ny < 0.30 && (nx - 0.62) > (ny - 0.12);
+        if !in_page || in_fold {
+            return Rgba([0, 0, 0, 0]);
+        }
+        let on_stripe = (0.30..=0.68).contains(&nx)
+            && ((0.44..=0.49).contains(&ny)
+                || (0.57..=0.62).contains(&ny)
+                || (0.70..=0.75).contains(&ny));
+        if on_stripe {
+            Rgba([148, 178, 224, 255])
+        } else if nx > 0.60 && ny < 0.31 {
+            Rgba([196, 214, 242, 255])
+        } else {
+            Rgba([232, 240, 252, 255])
+        }
+    })
 }
 
 fn fallback_badge(title: &str) -> RgbaImage {

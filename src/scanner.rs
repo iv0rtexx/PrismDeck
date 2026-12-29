@@ -152,9 +152,18 @@ pub fn detect_broken_entry_ids(entries: &[GameEntry]) -> HashSet<String> {
     }
 
     for entry in entries {
+        if matches!(entry.category, EntryCategory::Url | EntryCategory::Separator) {
+            continue;
+        }
         let target = entry.target.trim().trim_matches('"');
         if target.is_empty() {
             broken.insert(entry.id.clone());
+            continue;
+        }
+        if entry.category == EntryCategory::Folder {
+            if !Path::new(target).is_dir() {
+                broken.insert(entry.id.clone());
+            }
             continue;
         }
         let lower = target.to_ascii_lowercase();

@@ -325,7 +325,7 @@ impl PrismDeckApp {
             .config
             .entries
             .iter()
-            .filter(|e| e.category == EntryCategory::Launcher)
+            .filter(|e| e.category.is_utility())
             .cloned()
             .collect();
 
@@ -1073,6 +1073,78 @@ impl PrismDeckApp {
             .as_ref()
             .map(|(id, _)| id == &entry.id)
             .unwrap_or(false);
+
+        // Glowing drop-slot indicator while dragging to reorder
+        if is_dragged_self {
+            let glow = Color32::from_rgba_unmultiplied(125, 211, 252, (190.0 * self.opacity) as u8);
+            if is_vertical_edge(self.dock_edge) {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(pill.min.x + 12.0, cy - ICON_STEP * 0.44),
+                        Pos2::new(pill.max.x - 12.0, cy - ICON_STEP * 0.44),
+                    ],
+                    Stroke::new(2.5_f32, glow),
+                );
+            } else {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(cx - ICON_STEP * 0.44, pill.min.y + 12.0),
+                        Pos2::new(cx - ICON_STEP * 0.44, pill.max.y - 12.0),
+                    ],
+                    Stroke::new(2.5_f32, glow),
+                );
+            }
+        }
+
+        // Separator / Group Divider entry: crisp hairline glass divider + optional group label
+        if entry.category.is_separator() {
+            let line_alpha = ((if resp.hovered() { 155.0 } else { 88.0 }) * self.opacity) as u8;
+            let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
+            if is_vertical_edge(self.dock_edge) {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(pill.min.x + 14.0, base_center.y),
+                        Pos2::new(pill.max.x - 14.0, base_center.y),
+                    ],
+                    Stroke::new(2.0_f32, line_col),
+                );
+            } else {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(base_center.x, pill.min.y + 14.0),
+                        Pos2::new(base_center.x, pill.max.y - 14.0),
+                    ],
+                    Stroke::new(2.0_f32, line_col),
+                );
+            }
+            if !entry.title.trim().is_empty() {
+                let lbl_col = Color32::from_rgba_unmultiplied(226, 236, 252, (200.0 * self.opacity) as u8);
+                let pill_bg = Color32::from_rgba_unmultiplied(15, 23, 42, (165.0 * self.opacity) as u8);
+                let short = crate::ui::helpers::truncate_str(entry.title.trim(), 8);
+                let tag_rect = Rect::from_center_size(base_center, Vec2::new(42.0, 15.0));
+                ui.painter().rect_filled(tag_rect, CornerRadius::same(7), pill_bg);
+                ui.painter().text(
+                    tag_rect.center(),
+                    Align2::CENTER_CENTER,
+                    short,
+                    FontId::proportional(8.8),
+                    lbl_col,
+                );
+            }
+            if resp.hovered() && self.entry_menu.is_none() && self.dock_menu_pos.is_none() {
+                let tip = if entry.title.trim().is_empty() {
+                    tr(
+                        self.config.language,
+                        "Separator (Right-click to rename/remove)",
+                        "فاصل (انقر يميناً للتعديل/الحذف)",
+                    )
+                } else {
+                    entry.title.clone()
+                };
+                self.draw_inward_label(ui.painter(), base_center, pill, &tip);
+            }
+            return (stagger_t < 1.0, false, resp.secondary_clicked(), resp.hovered());
+        }
         let is_sibling_jiggle = self
             .icon_drag_reorder
             .as_ref()

@@ -22,10 +22,12 @@
 use crate::app::SharedState;
 use crate::liquid_glass::{capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame};
 use crate::sessions::{poll_tracked_sessions, TrackedSession};
-use crate::ui::helpers::{VP_HORIZ_H, VP_HORIZ_W};
+use crate::storage::DockEdge;
+use crate::ui::helpers::{is_cursor_at_dock_edge, VP_HORIZ_H, VP_HORIZ_W};
 use crate::win_utils::{
     cursor_pos, find_window_under_rect, foreground_exe_name, hide_window_for_capture,
     is_window_visible, monitor_bounds_for_point, show_window_after_capture, window_rect_physical,
+    ShellAction,
 };
 use egui::Context;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -57,6 +59,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 let (
                     is_open,
                     show_in_streams,
+                    auto_hide_edge,
+                    dock_edge,
+                    anchor_phys,
                     is_dragging,
                     vp_log,
                     rect_opt,
@@ -66,6 +71,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     Ok(s) => (
                         s.is_open,
                         s.show_in_streams,
+                        s.auto_hide_edge,
+                        s.dock_edge,
+                        s.anchor_phys,
                         s.is_dragging,
                         s.viewport_logical,
                         s.interactive_rect_local,
@@ -75,6 +83,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     Err(_) => (
                         false,
                         true,
+                        false,
+                        DockEdge::Bottom,
+                        (0, 0),
                         false,
                         [VP_HORIZ_W, VP_HORIZ_H],
                         None,
@@ -207,6 +218,21 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);
                     }
+                    // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
+                    // when cursor touches the anchored monitor edge while hidden, reveal the dock.
+                    if auto_hide_edge {
+                        if let Some(pt) = cursor_pos() {
+                            let mon = monitor_bounds_for_point(anchor_phys.0, anchor_phys.1);
+                            if is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, 4) {
+                                if let Ok(mut s) = h.shared.lock() {
+                                    s.actions.push_back(ShellAction::EdgeReveal);
+                                }
+                                let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                                show_window_after_capture(hwnd);
+                                h.ctx.request_repaint();
+                            }
+                        }
+                    }
                 }
 
                 ticks = ticks.wrapping_add(1);
@@ -217,6 +243,8 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
 
                 if is_open {
                     std::thread::sleep(Duration::from_millis(40));
+                } else if auto_hide_edge {
+                    std::thread::sleep(Duration::from_millis(100));
                 } else {
                     std::thread::sleep(Duration::from_millis(500));
                 }

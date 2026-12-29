@@ -8,7 +8,7 @@ use crate::storage::{
 };
 use crate::ui::helpers::{ease_out_cubic, is_vertical_edge};
 use crate::win_utils::{
-    browse_folder, browse_icon_file, focus_window, force_kill_by_exe_name, open_folder_path,
+    browse_folder, browse_icon_file, focus_window, open_folder_path,
     open_install_folder,
 };
 use egui::{
@@ -183,7 +183,11 @@ impl PrismDeckApp {
                                             Color32::from_rgb(248, 113, 113),
                                         ) {
                                             if confirming {
-                                                let _ = force_kill_by_exe_name(&exe);
+                                                crate::app::force_kill_entry_in_sessions(
+                                                    &self.sessions,
+                                                    &entry.id,
+                                                    Some(&exe),
+                                                );
                                                 self.confirm_kill_id = None;
                                                 keep_open = false;
                                             } else {
@@ -320,34 +324,47 @@ impl PrismDeckApp {
 
                                 let toggle_label = match entry.category {
                                     EntryCategory::Game => {
-                                        tr(lang, "Move to Launchers", "نقل إلى المشغّلات")
+                                        tr(lang, "Move to Apps / Launchers", "نقل إلى التطبيقات / المشغّلات")
                                     }
                                     EntryCategory::Launcher => {
+                                        tr(lang, "Set Type: App", "تغيير النوع: تطبيق")
+                                    }
+                                    EntryCategory::App => {
                                         tr(lang, "Move to Games", "نقل إلى الألعاب")
                                     }
+                                    other => format!(
+                                        "{}: {}",
+                                        tr(lang, "Type", "النوع"),
+                                        other.label(lang)
+                                    ),
                                 };
-                                if menu_row(
-                                    ui,
-                                    lang,
-                                    &toggle_label,
-                                    "",
-                                    Color32::from_rgb(230, 238, 252),
-                                ) {
+                                if entry.category.is_executable()
+                                    && menu_row(
+                                        ui,
+                                        lang,
+                                        &toggle_label,
+                                        "",
+                                        Color32::from_rgb(230, 238, 252),
+                                    )
+                                {
                                     entry.category = match entry.category {
                                         EntryCategory::Game => EntryCategory::Launcher,
-                                        EntryCategory::Launcher => EntryCategory::Game,
+                                        EntryCategory::Launcher => EntryCategory::App,
+                                        _ => EntryCategory::Game,
                                     };
                                     dirty = true;
                                     menu_btn_clicked = true;
                                     keep_open = false;
                                 }
-                                if menu_row(
-                                    ui,
-                                    lang,
-                                    &tr(lang, "Launch Arguments...", "معاملات التشغيل..."),
-                                    "",
-                                    Color32::from_rgb(220, 230, 246),
-                                ) {
+                                if entry.category.is_executable()
+                                    && menu_row(
+                                        ui,
+                                        lang,
+                                        &tr(lang, "Launch Arguments...", "معاملات التشغيل..."),
+                                        "",
+                                        Color32::from_rgb(220, 230, 246),
+                                    )
+                                {
                                     menu.mode = MenuMode::EditArgs;
                                     menu.input_buf = entry.args.clone();
                                     menu.just_entered_edit = true;
@@ -470,7 +487,9 @@ impl PrismDeckApp {
                                         menu_btn_clicked = true;
                                         ctx.request_repaint();
                                     }
-                                    if side_chip(ui, &tr(lang, "Fetch Art", "جلب غلاف"), false, 68.0) {
+                                    if entry.category.is_game()
+                                        && side_chip(ui, &tr(lang, "Fetch Art", "جلب غلاف"), false, 68.0)
+                                    {
                                         let key = self.config.steamgriddb_api_key.clone();
                                         if key.trim().is_empty() {
                                             self.toast = Some((
@@ -519,29 +538,31 @@ impl PrismDeckApp {
                                         ctx.request_repaint();
                                     }
                                 });
-                                glass_divider(ui);
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .checkbox(
-                                            &mut entry.run_as_admin,
-                                            tr(lang, "Admin", "مسؤول"),
-                                        )
-                                        .changed()
-                                    {
-                                        dirty = true;
-                                        menu_btn_clicked = true;
-                                    }
-                                    if ui
-                                        .checkbox(
-                                            &mut entry.high_priority,
-                                            tr(lang, "High CPU", "أولوية عالية"),
-                                        )
-                                        .changed()
-                                    {
-                                        dirty = true;
-                                        menu_btn_clicked = true;
-                                    }
-                                });
+                                if entry.category.is_executable() {
+                                    glass_divider(ui);
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut entry.run_as_admin,
+                                                tr(lang, "Admin", "مسؤول"),
+                                            )
+                                            .changed()
+                                        {
+                                            dirty = true;
+                                            menu_btn_clicked = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut entry.high_priority,
+                                                tr(lang, "High CPU", "أولوية عالية"),
+                                            )
+                                            .changed()
+                                        {
+                                            dirty = true;
+                                            menu_btn_clicked = true;
+                                        }
+                                    });
+                                }
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
                                     let (prev_lbl, next_lbl) = if vertical {

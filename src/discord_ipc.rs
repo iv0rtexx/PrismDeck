@@ -1,104 +1,307 @@
 //! Strictly opt-in, 100% local Discord Rich Presence via Windows Named Pipe
 //! (`\\.\pipe\discord-ipc-0`..`9`). Zero network/internet requests from PrismDeck.
+//!
+//! Architecture:
+//! - A single persistent background worker thread owns the open `File` handle for
+//!   the entire duration a tracked game is running (Discord clears presence immediately
+//!   if the IPC pipe handle is closed!).
+//! - Uses exact little-endian framing `[opcode: u32 LE][payload_len: u32 LE][UTF-8 JSON]`.
+//! - Performs Opcode `0` (`HANDSHAKE`) with `client_id: "1587560500147781873"`, reads
+//!   and verifies the `READY` response frame, then sends Opcode `1` (`SET_ACTIVITY`)
+//!   and reads its response frame so the pipe buffer never stalls.
+//! - On game exit or toggle off, sends `SET_ACTIVITY` with `"activity": null` and
+//!   cleanly drops the pipe handle.
+//! - Appends timestamped diagnostic lines to `%LOCALAPPDATA%\PrismDeck\discord_rpc.log`.
 
-use std::fs::OpenOptions;
+use crate::storage::{app_local_data_dir, now_unix};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, OnceLock};
 
-const DISCORD_CLIENT_ID: &str = "1587560500147781873";
+pub const DISCORD_CLIENT_ID: &str = "1587560500147781873";
 
-struct PipeState {
-    pipe: Option<std::fs::File>,
+const OP_HANDSHAKE: u32 = 0;
+const OP_FRAME: u32 = 1;
+const MAX_FRAME_BYTES: usize = 256 * 1024;
+
+enum RpcCommand {
+    SetActivity { title: String, start_unix: u64 },
+    Clear,
 }
 
-static RPC_STATE: OnceLock<Mutex<PipeState>> = OnceLock::new();
+static RPC_TX: OnceLock<mpsc::Sender<RpcCommand>> = OnceLock::new();
+static NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn write_frame(pipe: &mut std::fs::File, opcode: u32, payload: &str) -> std::io::Result<()> {
-    let bytes = payload.as_bytes();
-    let mut header = [0u8; 8];
-    header[0..4].copy_from_slice(&opcode.to_le_bytes());
-    header[4..8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    pipe.write_all(&header)?;
-    pipe.write_all(bytes)?;
-    pipe.flush()
+fn next_nonce(tag: &str) -> String {
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("pd-{tag}-{seq}-{}", now_unix())
 }
 
-fn read_frame_nonfatal(pipe: &mut std::fs::File) {
-    let mut header = [0u8; 8];
-    if pipe.read_exact(&mut header).is_ok() {
-        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-        if len > 0 && len <= 65536 {
-            let mut discard = vec![0u8; len];
-            let _ = pipe.read_exact(&mut discard);
-        }
+fn log_rpc(msg: &str) {
+    let dir = app_local_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("discord_rpc.log");
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{}] {}", now_unix(), msg);
     }
 }
 
-fn connect_local_pipe() -> Option<std::fs::File> {
+pub fn encode_frame(opcode: u32, payload: &str) -> Vec<u8> {
+    let bytes = payload.as_bytes();
+    let mut out = Vec::with_capacity(8 + bytes.len());
+    out.extend_from_slice(&opcode.to_le_bytes());
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+pub fn write_frame<W: Write>(writer: &mut W, opcode: u32, payload: &str) -> std::io::Result<()> {
+    let frame = encode_frame(opcode, payload);
+    writer.write_all(&frame)?;
+    writer.flush()
+}
+
+pub fn read_frame<R: Read>(reader: &mut R) -> std::io::Result<(u32, String)> {
+    let mut header = [0u8; 8];
+    reader.read_exact(&mut header)?;
+    let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("discord ipc frame too large: {len}"),
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    if len > 0 {
+        reader.read_exact(&mut buf)?;
+    }
+    Ok((opcode, String::from_utf8_lossy(&buf).into_owned()))
+}
+
+pub fn handshake_payload() -> String {
+    serde_json::json!({
+        "v": 1,
+        "client_id": DISCORD_CLIENT_ID
+    })
+    .to_string()
+}
+
+pub fn is_ready_handshake(response_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(response_json)
+        .ok()
+        .and_then(|v| v.get("evt").and_then(|e| e.as_str()).map(|s| s == "READY"))
+        .unwrap_or(false)
+}
+
+pub fn set_activity_payload(pid: u32, title: &str, start_unix: u64, nonce: &str) -> String {
+    serde_json::json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": pid,
+            "activity": {
+                "details": title,
+                "state": "Playing via PrismDeck",
+                "timestamps": {
+                    "start": start_unix
+                },
+                "assets": {
+                    "large_image": "prismdeck_logo",
+                    "large_text": "PrismDeck"
+                }
+            }
+        },
+        "nonce": nonce
+    })
+    .to_string()
+}
+
+pub fn clear_activity_payload(pid: u32, nonce: &str) -> String {
+    serde_json::json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": pid,
+            "activity": null
+        },
+        "nonce": nonce
+    })
+    .to_string()
+}
+
+fn connect_local_pipe() -> Option<File> {
+    let mut last_err: Option<String> = None;
     for idx in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{idx}");
-        if let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) {
-            let hs = format!(r#"{{"v":1,"client_id":"{DISCORD_CLIENT_ID}"}}"#);
-            if write_frame(&mut file, 0, &hs).is_ok() {
-                read_frame_nonfatal(&mut file);
-                return Some(file);
+        match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(mut file) => {
+                log_rpc(&format!("connected pipe {path}"));
+                let hs = handshake_payload();
+                if let Err(e) = write_frame(&mut file, OP_HANDSHAKE, &hs) {
+                    log_rpc(&format!("handshake write failed on {path}: {e}"));
+                    continue;
+                }
+                match read_frame(&mut file) {
+                    Ok((op, body)) => {
+                        let preview: String = body.chars().take(240).collect();
+                        log_rpc(&format!("handshake response (op={op}): {preview}"));
+                        if is_ready_handshake(&body) {
+                            return Some(file);
+                        }
+                        log_rpc(&format!("handshake did not return READY on {path}"));
+                    }
+                    Err(e) => {
+                        log_rpc(&format!("handshake read failed on {path}: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = Some(format!("{path}: {e}"));
             }
         }
+    }
+    if let Some(err) = last_err {
+        log_rpc(&format!("no discord-ipc pipe available (last: {err})"));
     }
     None
 }
 
-/// Updates local Discord desktop client Rich Presence asynchronously (never blocks UI).
-pub fn set_activity_async(title: String, start_unix: u64) {
-    std::thread::Builder::new()
-        .name("prismdeck-discord-ipc".to_string())
-        .spawn(move || {
-            let lock = RPC_STATE.get_or_init(|| Mutex::new(PipeState { pipe: None }));
-            let Ok(mut state) = lock.lock() else { return };
-            if state.pipe.is_none() {
-                state.pipe = connect_local_pipe();
-            }
-            let Some(ref mut pipe) = state.pipe else { return };
-            let pid = std::process::id();
-            let payload = serde_json::json!({
-                "cmd": "SET_ACTIVITY",
-                "args": {
-                    "pid": pid,
-                    "activity": {
-                        "details": format!("Playing {title}"),
-                        "state": "Launched via PrismDeck",
-                        "timestamps": { "start": start_unix }
-                    }
-                },
-                "nonce": format!("pd-{start_unix}")
-            })
-            .to_string();
-            if write_frame(pipe, 1, &payload).is_err() {
-                state.pipe = None;
-            } else {
-                read_frame_nonfatal(pipe);
-            }
-        })
-        .ok();
+fn send_set_activity(pipe: &mut File, title: &str, start_unix: u64) -> std::io::Result<()> {
+    let payload = set_activity_payload(std::process::id(), title, start_unix, &next_nonce("set"));
+    write_frame(pipe, OP_FRAME, &payload)?;
+    let (op, body) = read_frame(pipe)?;
+    let preview: String = body.chars().take(240).collect();
+    log_rpc(&format!("SET_ACTIVITY response (op={op}): {preview}"));
+    Ok(())
 }
 
-/// Clears Discord Rich Presence and closes the local IPC pipe asynchronously.
-pub fn clear_activity_async() {
-    std::thread::Builder::new()
-        .name("prismdeck-discord-ipc-clear".to_string())
-        .spawn(move || {
-            let Some(lock) = RPC_STATE.get() else { return };
-            let Ok(mut state) = lock.lock() else { return };
-            if let Some(mut pipe) = state.pipe.take() {
-                let pid = std::process::id();
-                let payload = serde_json::json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": { "pid": pid, "activity": null },
-                    "nonce": "pd-clear"
-                })
-                .to_string();
-                let _ = write_frame(&mut pipe, 1, &payload);
+fn worker_loop(rx: mpsc::Receiver<RpcCommand>) {
+    let mut pipe: Option<File> = None;
+
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            RpcCommand::SetActivity { title, start_unix } => {
+                if pipe.is_none() {
+                    pipe = connect_local_pipe();
+                }
+                let mut ok = false;
+                if let Some(ref mut p) = pipe {
+                    match send_set_activity(p, &title, start_unix) {
+                        Ok(()) => ok = true,
+                        Err(e) => {
+                            log_rpc(&format!("SET_ACTIVITY failed, reconnecting: {e}"));
+                            pipe = None;
+                        }
+                    }
+                }
+                if !ok && pipe.is_none() {
+                    if let Some(mut fresh) = connect_local_pipe() {
+                        match send_set_activity(&mut fresh, &title, start_unix) {
+                            Ok(()) => pipe = Some(fresh),
+                            Err(e) => {
+                                log_rpc(&format!("SET_ACTIVITY retry failed: {e}"));
+                            }
+                        }
+                    }
+                }
             }
-        })
-        .ok();
+            RpcCommand::Clear => {
+                if let Some(mut p) = pipe.take() {
+                    let payload = clear_activity_payload(std::process::id(), &next_nonce("clr"));
+                    match write_frame(&mut p, OP_FRAME, &payload) {
+                        Ok(()) => {
+                            if let Ok((op, body)) = read_frame(&mut p) {
+                                let preview: String = body.chars().take(160).collect();
+                                log_rpc(&format!("CLEAR response (op={op}): {preview}"));
+                            }
+                        }
+                        Err(e) => {
+                            log_rpc(&format!("CLEAR write failed: {e}"));
+                        }
+                    }
+                    // Pipe handle is dropped here, cleanly ending the RPC session.
+                    log_rpc("closed discord-ipc pipe");
+                }
+            }
+        }
+    }
+}
+
+fn sender() -> &'static mpsc::Sender<RpcCommand> {
+    RPC_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("prismdeck-discord-ipc".to_string())
+            .spawn(move || worker_loop(rx));
+        tx
+    })
+}
+
+/// Updates local Discord desktop client Rich Presence asynchronously (never blocks UI).
+/// Holds the Named Pipe open on the persistent worker thread until `clear_activity_async`.
+pub fn set_activity_async(title: String, start_unix: u64) {
+    let _ = sender().send(RpcCommand::SetActivity { title, start_unix });
+}
+
+/// Clears Discord Rich Presence (`activity: null`) and closes the local IPC pipe asynchronously.
+pub fn clear_activity_async() {
+    if let Some(tx) = RPC_TX.get() {
+        let _ = tx.send(RpcCommand::Clear);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn little_endian_frame_round_trips() {
+        let payload = r#"{"v":1,"client_id":"1587560500147781873"}"#;
+        let bytes = encode_frame(OP_HANDSHAKE, payload);
+        assert_eq!(&bytes[0..4], &0u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &(payload.len() as u32).to_le_bytes());
+        assert_eq!(&bytes[8..], payload.as_bytes());
+
+        let mut cursor = Cursor::new(bytes);
+        let (op, decoded) = read_frame(&mut cursor).expect("decode frame");
+        assert_eq!(op, OP_HANDSHAKE);
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn handshake_and_ready_check_match_discord_ipc_spec() {
+        let hs: serde_json::Value =
+            serde_json::from_str(&handshake_payload()).expect("valid handshake json");
+        assert_eq!(hs["v"], 1);
+        assert_eq!(hs["client_id"], "1587560500147781873");
+
+        assert!(is_ready_handshake(
+            r#"{"cmd":"DISPATCH","data":{"v":1},"evt":"READY","nonce":null}"#
+        ));
+        assert!(!is_ready_handshake(
+            r#"{"cmd":"DISPATCH","evt":"ERROR","data":{"code":4000}}"#
+        ));
+        assert!(!is_ready_handshake("not json"));
+    }
+
+    #[test]
+    fn set_and_clear_activity_payloads_have_required_fields() {
+        let raw = set_activity_payload(4242, "Rainbow Six Siege", 1_700_000_000, "n-1");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("valid set json");
+        assert_eq!(v["cmd"], "SET_ACTIVITY");
+        assert_eq!(v["nonce"], "n-1");
+        assert_eq!(v["args"]["pid"], 4242);
+        assert_eq!(v["args"]["activity"]["details"], "Rainbow Six Siege");
+        assert_eq!(v["args"]["activity"]["state"], "Playing via PrismDeck");
+        assert_eq!(v["args"]["activity"]["timestamps"]["start"], 1_700_000_000);
+        assert_eq!(v["args"]["activity"]["assets"]["large_image"], "prismdeck_logo");
+        assert_eq!(v["args"]["activity"]["assets"]["large_text"], "PrismDeck");
+
+        let clr_raw = clear_activity_payload(4242, "n-2");
+        let clr: serde_json::Value = serde_json::from_str(&clr_raw).expect("valid clear json");
+        assert_eq!(clr["cmd"], "SET_ACTIVITY");
+        assert_eq!(clr["args"]["pid"], 4242);
+        assert!(clr["args"]["activity"].is_null());
+    }
 }

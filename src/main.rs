@@ -4,10 +4,12 @@ mod app;
 mod auto_categorize;
 mod capture;
 mod cover_art;
+mod discord_ipc;
 mod gamepad;
 mod i18n;
 mod icons;
 mod liquid_glass;
+mod nexus_import;
 mod scanner;
 mod sessions;
 mod storage;
@@ -19,11 +21,59 @@ use egui::ViewportBuilder;
 use storage::{load_config, DockEdge};
 use ui::helpers::{viewport_logical_for_work_area, window_top_left_for, SCREEN_GAP_LOGICAL};
 use win_utils::{
-    acquire_single_instance_or_wake, load_brand_icon_rgba, monitor_dpi_scale_for_point,
-    primary_work_area, work_area_for_point,
+    acquire_single_instance_or_wake, attach_parent_console, load_brand_icon_rgba,
+    monitor_dpi_scale_for_point, primary_work_area, work_area_for_point,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Version,
+}
+
+fn parse_cli_action(args: &[String]) -> Option<CliAction> {
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" | "/?" => return Some(CliAction::Help),
+            "-V" | "--version" => return Some(CliAction::Version),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn version_text() -> String {
+    format!("PrismDeck {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn help_text() -> String {
+    format!(
+        "PrismDeck {} — Native Windows 10/11 liquid-glass game & app dock\n\
+         \n\
+         USAGE:\n\
+         \x20\x20PrismDeck.exe [OPTIONS]\n\
+         \n\
+         OPTIONS:\n\
+         \x20\x20-h, --help       Print this help message and exit immediately\n\
+         \x20\x20-V, --version    Print version information and exit immediately\n\
+         \n\
+         Offline by default. Launching with no arguments opens or toggles the dock.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn main() -> eframe::Result<()> {
+    // Handle --help / --version immediately: zero network, zero disk writes, zero GUI.
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(action) = parse_cli_action(&cli_args) {
+        attach_parent_console();
+        match action {
+            CliAction::Version => println!("{}", version_text()),
+            CliAction::Help => println!("{}", help_text()),
+        }
+        return Ok(());
+    }
+
     // Prevent duplicate instances; launching again simply toggles the active dock!
     if !acquire_single_instance_or_wake() {
         return Ok(());
@@ -101,4 +151,26 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_help_and_version_without_side_effects() {
+        assert_eq!(parse_cli_action(&[]), None);
+        assert_eq!(parse_cli_action(&["--help".into()]), Some(CliAction::Help));
+        assert_eq!(parse_cli_action(&["-h".into()]), Some(CliAction::Help));
+        assert_eq!(parse_cli_action(&["/?".into()]), Some(CliAction::Help));
+        assert_eq!(
+            parse_cli_action(&["--version".into()]),
+            Some(CliAction::Version)
+        );
+        assert_eq!(parse_cli_action(&["-V".into()]), Some(CliAction::Version));
+        assert_eq!(parse_cli_action(&["--unknown".into()]), None);
+        assert!(version_text().starts_with("PrismDeck "));
+        assert!(help_text().contains("--version"));
+        assert!(help_text().contains("--help"));
+    }
 }

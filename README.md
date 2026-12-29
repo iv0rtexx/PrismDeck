@@ -12,7 +12,7 @@
 <h1 align="center">PrismDeck</h1>
 
 <p align="center">
-  Native Windows 10/11 game &amp; launcher dock in pure Rust. OpenGL liquid-glass shader, <code>SW_HIDE</code> ~0% idle GPU, offline by default, zero webviews.
+  <strong>Nexus for gamers:</strong> native Rust, GLSL 330 liquid glass, <code>SW_HIDE</code> ~0% idle GPU, no skin scripting, offline by default, zero webviews.
 </p>
 
 <p align="center">
@@ -37,14 +37,20 @@
 
 | | **PrismDeck** | Winstep Nexus | Rainmeter | Playnite |
 | --- | --- | --- | --- | --- |
-| **Purpose** | Games &amp; launchers dock | General desktop dock | Skin/widget host | Full library manager |
-| **Stack / Size** | Pure Rust + GLSL (`~4.7 MB`) | Closed native app | C++ skin runtime + plugins | .NET / WPF (heavier) |
+| **Purpose** | Games, launchers &amp; pinned apps dock | General desktop dock | Skin/widget host | Full library manager |
+| **Stack / Size** | Pure Rust + GLSL (`~4.8 MB`) | Closed native app | C++ skin runtime + plugins | .NET / WPF (heavier) |
 | **Idle GPU (hidden)** | **`~0%`** (`SW_HIDE` unmaps swapchain) | Always resident | Depends on active skins | Minimized tray/window |
 | **Refraction Shader** | Built-in SDF lens + 13-tap blur | Static blur/bitmap | Needs external plugins | No dock refraction |
-| **Offline by default** | **Yes** (opt-in SteamGridDB only) | Yes | Skin-dependent | Plugin-dependent |
+| **General App / Folder / URL Pinning** | **Yes** (drag-drop, browse, paste path/URL) | Yes | Manual skins | Games/apps only |
+| **Ambient Edge Auto-Hide** | **Yes** (10 Hz edge reveal, `~0%` idle GPU) | Yes | Skin-dependent | No |
+| **Drag-to-Reorder &amp; Separators** | **Yes** (hold-to-reorder + labeled separators) | Yes | Manual edit | List sort |
+| **Winstep Nexus Import** | **Built-in read-only importer** (with review picker) | Native | No | No |
+| **Offline by default** | **Yes** (opt-in SteamGridDB &amp; local Discord IPC only) | Yes | Skin-dependent | Plugin-dependent |
 | **Controller nav** | **Xbox, DS4, DualSense, Switch Pro, HID** | No | No | Yes (Fullscreen mode) |
 | **Arabic / RTL UI** | **Built-in** (`EN` / `العربية`) | Partial | Skin-dependent | Community locale |
 | **Open Source (MIT)** | **Yes** | No | Yes (GPL) | Yes (MIT) |
+
+> **What PrismDeck intentionally does NOT do:** desktop widgets (clocks/weather/CPU meters), custom skin scripting, or multi-dock / tabbed shelf workspaces. If you use Nexus strictly as a fast launcher dock for games, apps, folders, and links, PrismDeck gives you a native Rust liquid-glass replacement with ~0% hidden GPU.
 
 ---
 

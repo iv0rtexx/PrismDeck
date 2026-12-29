@@ -27,6 +27,32 @@ use crate::win_utils::{
     ScreenPoint, ShellAction,
 };
 
+pub(crate) fn force_kill_entry_in_sessions(
+    sessions: &Arc<Mutex<Vec<TrackedSession>>>,
+    entry_id: &str,
+    fallback_exe: Option<&str>,
+) {
+    let mut killed_by_job = false;
+    if let Ok(sess) = sessions.lock() {
+        for s in sess.iter() {
+            if s.entry_id == entry_id {
+                if let Some(ref job) = s.job {
+                    if job.terminate() {
+                        killed_by_job = true;
+                    }
+                }
+            }
+        }
+    }
+    if !killed_by_job {
+        if let Some(exe) = fallback_exe {
+            if !exe.is_empty() {
+                let _ = crate::win_utils::force_kill_by_exe_name(exe);
+            }
+        }
+    }
+}
+
 pub(crate) type CoverArtResult = Arc<Mutex<Option<(String, Result<Vec<u8>, String>)>>>;
 use egui::{Color32, Context, Frame, Pos2, Rect, TextureHandle, Vec2, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -43,6 +69,10 @@ pub(crate) struct SharedState {
     pub(crate) hotkey_ready: bool,
     pub(crate) is_open: bool,
     pub(crate) show_in_streams: bool,
+    pub(crate) auto_hide_edge: bool,
+    pub(crate) dock_edge: DockEdge,
+    pub(crate) anchor_phys: (i32, i32),
+    pub(crate) discord_rpc_enabled: bool,
     pub(crate) is_dragging: bool,
     pub(crate) viewport_logical: [f32; 2],
     pub(crate) interactive_rect_local: Option<[f32; 4]>,
@@ -209,6 +239,10 @@ pub(crate) struct PrismDeckApp {
     pub(crate) last_frame_time: Instant,
     pub(crate) pending_quit: bool,
     pub(crate) pending_browse: bool,
+    pub(crate) pending_browse_folder: bool,
+    pub(crate) paste_path_buf: String,
+    pub(crate) separator_label_buf: String,
+    pub(crate) auto_hide_leave_since: Option<Instant>,
 }
 
 impl PrismDeckApp {
@@ -299,6 +333,10 @@ impl PrismDeckApp {
         let shared = Arc::new(Mutex::new(SharedState {
             is_open: true,
             show_in_streams: config.show_in_streams,
+            auto_hide_edge: config.auto_hide_edge,
+            dock_edge: config.dock_edge,
+            anchor_phys: (anchor_cx, anchor_cy),
+            discord_rpc_enabled: config.discord_rpc_enabled,
             viewport_logical: [vp_w, vp_h],
             ..Default::default()
         }));
@@ -510,6 +548,10 @@ impl PrismDeckApp {
             last_frame_time: now,
             pending_quit: false,
             pending_browse: false,
+            pending_browse_folder: false,
+            paste_path_buf: String::new(),
+            separator_label_buf: String::new(),
+            auto_hide_leave_since: None,
         }
     }
 
@@ -690,6 +732,110 @@ impl PrismDeckApp {
         }
     }
 
+    pub(crate) fn open_folder_browser(&mut self, ctx: &Context) {
+        self.entry_menu = None;
+        self.dock_menu_pos = None;
+        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+        if let Some(path) = crate::win_utils::browse_folder(hwnd, "Pin Folder to PrismDeck") {
+            if !self.is_open {
+                self.set_open(true, ctx);
+            }
+            self.add_entry_from_path(ctx, &path);
+        }
+    }
+
+    pub(crate) fn add_entry_from_pasted_input(&mut self, ctx: &Context, raw: &str) -> bool {
+        let Some(mut entry) = crate::win_utils::resolve_pasted_input(raw) else {
+            return false;
+        };
+        if self
+            .config
+            .entries
+            .iter()
+            .any(|e| e.target.eq_ignore_ascii_case(&entry.target))
+        {
+            return false;
+        }
+        crate::auto_categorize::categorize_new_entry(&mut entry);
+        let extracted = icons::load_or_extract_icon(&entry);
+        entry.accent_rgb = extracted.accent;
+        let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
+        self.textures.insert(entry.id.clone(), tex);
+        self.config.entries.push(entry);
+        let _ = save_config(&self.config);
+        ctx.request_repaint();
+        true
+    }
+
+    pub(crate) fn run_nexus_import(&mut self, ctx: &Context) {
+        let lang = self.config.language;
+        match crate::nexus_import::scan_nexus_items(&self.config.entries) {
+            crate::nexus_import::NexusImportOutcome::NotInstalled => {
+                self.toast = Some((
+                    i18n::tr(
+                        lang,
+                        "Winstep Nexus was not detected on this PC.",
+                        "لم يتم العثور على Winstep Nexus على هذا الجهاز.",
+                    ),
+                    Instant::now(),
+                ));
+            }
+            crate::nexus_import::NexusImportOutcome::UnreadableOrEmpty => {
+                self.toast = Some((
+                    i18n::tr(
+                        lang,
+                        "Nexus found, but no readable dock items (or binary format).",
+                        "تم العثور على Nexus لكن لم تُقرأ عناصر صالحة (أو تنسيق ثنائي).",
+                    ),
+                    Instant::now(),
+                ));
+            }
+            crate::nexus_import::NexusImportOutcome::Found(cands) => {
+                self.scan_picker = Some(cands);
+                self.scan_filter.clear();
+                self.scan_picker_focus = true;
+                self.scan_picker_from_autodetect = false;
+                self.dock_menu_pos = None;
+                self.entry_menu = None;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn add_separator_entry(&mut self, ctx: &Context, label: &str) {
+        let title = label.trim().to_string();
+        let id = crate::storage::generate_id(&format!("sep:{}:{}", title, now_unix()));
+        let sep = GameEntry {
+            id,
+            title,
+            target: String::new(),
+            args: String::new(),
+            working_dir: None,
+            icon_path: None,
+            icon_index: 0,
+            category: EntryCategory::Separator,
+            accent_rgb: [148, 163, 184],
+            is_uri: false,
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: true,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        };
+        self.config.entries.push(sep);
+        let _ = save_config(&self.config);
+        ctx.request_repaint();
+    }
+
     pub(crate) fn run_library_scan(&mut self, ctx: &Context) {
         if self.scanning_pc.swap(true, Ordering::SeqCst) {
             return;
@@ -812,12 +958,26 @@ impl PrismDeckApp {
             .config
             .entries
             .iter()
-            .filter(|e| e.category == EntryCategory::Game)
-            .filter(|e| match self.active_tag.as_deref() {
-                Some(t) => e.matches_collection(t),
-                None => true,
+            .filter(|e| {
+                e.category == EntryCategory::Game
+                    || (e.category == EntryCategory::Separator
+                        && q.is_empty()
+                        && self.active_tag.is_none())
             })
-            .filter(|e| q.is_empty() || e.title.to_ascii_lowercase().contains(&q))
+            .filter(|e| {
+                if e.category == EntryCategory::Separator {
+                    return true;
+                }
+                match self.active_tag.as_deref() {
+                    Some(t) => e.matches_collection(t),
+                    None => true,
+                }
+            })
+            .filter(|e| {
+                e.category == EntryCategory::Separator
+                    || q.is_empty()
+                    || e.title.to_ascii_lowercase().contains(&q)
+            })
             .cloned()
             .collect();
 
@@ -968,6 +1128,12 @@ impl PrismDeckApp {
         for act in actions {
             match act {
                 ShellAction::Toggle => self.set_open(!self.is_open, ctx),
+                ShellAction::EdgeReveal => {
+                    if !self.is_open {
+                        self.auto_hide_leave_since = None;
+                        self.set_open(true, ctx);
+                    }
+                }
                 ShellAction::AddGame => self.pending_browse = true,
                 ShellAction::Center => {
                     if !self.is_open {
@@ -1096,6 +1262,13 @@ impl PrismDeckApp {
         }
     }
 
+    /// Terminates a running entry by its tracked Win32 Job Object (exact process-tree
+    /// identity) first, falling back to executable name only for URI-launched sessions
+    /// where a store launcher owns the child process.
+    pub(crate) fn force_kill_entry(&self, entry_id: &str, fallback_exe: Option<&str>) {
+        force_kill_entry_in_sessions(&self.sessions, entry_id, fallback_exe);
+    }
+
     pub(crate) fn launch_game(&mut self, entry_id: &str, click_origin: Pos2) {
         let Some(entry_idx) = self.config.entries.iter().position(|e| e.id == entry_id) else {
             return;
@@ -1156,6 +1329,9 @@ impl PrismDeckApp {
                     }
                     self.running_ids_cache.insert(entry.id.clone());
                     self.session_unix_cache.insert(entry.id.clone(), start_unix);
+                    if self.config.discord_rpc_enabled && entry.category == EntryCategory::Game {
+                        crate::discord_ipc::set_activity_async(entry.title.clone(), start_unix);
+                    }
                 }
 
                 self.launching = Some(LaunchingInfo {
@@ -1711,9 +1887,48 @@ impl eframe::App for PrismDeckApp {
             }
         }
 
+        // Keep SharedState dock_edge & anchor_phys synced for Ambient Edge Auto-Hide
+        if let Ok(mut s) = self.shared.lock() {
+            s.dock_edge = self.dock_edge;
+            s.anchor_phys = (self.anchor_center_x, self.anchor_center_y);
+        }
+
+        // Ambient Edge Auto-Hide: once open and idle outside the dock for >= 650ms,
+        // smoothly close back to SW_HIDE (~0% GPU).
+        if self.config.auto_hide_edge
+            && self.is_open
+            && self.entry_menu.is_none()
+            && self.dock_menu_pos.is_none()
+            && self.scan_picker.is_none()
+            && !self.playtime_dashboard_open
+            && !self.dragging_anchor
+            && self.icon_drag_reorder.is_none()
+            && self.search_query.is_empty()
+            && self.open_anim_start.elapsed() >= Duration::from_millis(900)
+        {
+            let inside = self.cursor_inside_local.load(Ordering::Relaxed);
+            if inside {
+                self.auto_hide_leave_since = None;
+            } else {
+                let since = *self.auto_hide_leave_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(650) {
+                    self.auto_hide_leave_since = None;
+                    self.set_open(false, ctx);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+        } else {
+            self.auto_hide_leave_since = None;
+        }
+
         if self.pending_browse {
             self.pending_browse = false;
             self.open_file_browser(ctx);
+        }
+        if self.pending_browse_folder {
+            self.pending_browse_folder = false;
+            self.open_folder_browser(ctx);
         }
 
         if self.pending_quit {

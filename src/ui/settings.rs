@@ -664,6 +664,35 @@ impl PrismDeckApp {
                 let _ = save_config(&self.config);
                 act.clicked_inside = true;
             }
+            let mut auto_hide = self.config.auto_hide_edge;
+            if pill_toggle(
+                ui,
+                &mut auto_hide,
+                &tr(lang, "Ambient Edge Auto-Hide", "إخفاء تلقائي عند حافة الشاشة"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.auto_hide_edge = auto_hide;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.auto_hide_edge = auto_hide;
+                }
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+            }
+            if self.config.auto_hide_edge {
+                align_label(
+                    ui,
+                    is_rtl,
+                    egui::RichText::new(tr(
+                        lang,
+                        "Hover the anchored screen edge to reveal (10 Hz check, ~0% GPU while hidden).",
+                        "مرّر المؤشر عند حافة الشاشة لإظهار الشريط (فحص خفيف 10Hz، ~0% GPU عند الإخفاء).",
+                    ))
+                    .size(9.3)
+                    .color(style.muted),
+                );
+            }
         });
 
         ui.add_space(6.0);
@@ -951,7 +980,7 @@ impl PrismDeckApp {
             let w = ((ui.available_width() - gap) * 0.5).max(70.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                if side_chip(ui, &tr(lang, "+ Add Game...", "+ إضافة لعبة..."), false, w) {
+                if side_chip(ui, &tr(lang, "+ App / File", "+ تطبيق / ملف"), false, w) {
                     self.pending_browse = true;
                     act.clicked_inside = true;
                     act.instant_close = true;
@@ -967,6 +996,12 @@ impl PrismDeckApp {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
+                if side_chip(ui, &tr(lang, "+ Folder", "+ مجلد"), false, w) {
+                    self.pending_browse_folder = true;
+                    act.clicked_inside = true;
+                    act.instant_close = true;
+                    act.keep_open = false;
+                }
                 if side_chip(ui, &tr(lang, "Auto-Tag", "تصنيف تلقائي"), false, w) {
                     let n = categorize_library(&mut self.config.entries);
                     if n > 0 {
@@ -983,6 +1018,75 @@ impl PrismDeckApp {
                     act.clicked_inside = true;
                     ctx.request_repaint();
                 }
+            });
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let pw = (ui.available_width() - 56.0).max(90.0);
+                let (te, _) = glass_text_input(
+                    ui,
+                    &mut self.paste_path_buf,
+                    &tr(lang, "Paste path or https:// URL...", "الصق مساراً أو رابطاً..."),
+                    pw,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te.clicked() || te.changed() {
+                    act.clicked_inside = true;
+                }
+                let enter_add = te.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && !self.paste_path_buf.trim().is_empty();
+                if (side_chip(ui, &tr(lang, "Pin", "تثبيت"), true, 50.0) || enter_add)
+                    && !self.paste_path_buf.trim().is_empty()
+                {
+                    let raw = std::mem::take(&mut self.paste_path_buf);
+                    let ok = self.add_entry_from_pasted_input(ctx, &raw);
+                    self.toast = Some((
+                        if ok {
+                            tr(lang, "Pinned to dock", "تم التثبيت على الشريط")
+                        } else {
+                            tr(lang, "Path or URL invalid / already pinned", "المسار أو الرابط غير صالح أو مثبّت مسبقاً")
+                        },
+                        Instant::now(),
+                    ));
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+            });
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let sw = (ui.available_width() - 88.0).max(80.0);
+                let (te, _) = glass_text_input(
+                    ui,
+                    &mut self.separator_label_buf,
+                    &tr(lang, "Group label (optional)...", "عنوان الفاصل (اختياري)..."),
+                    sw,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te.clicked() || te.changed() {
+                    act.clicked_inside = true;
+                }
+                if side_chip(ui, &tr(lang, "+ Separator", "+ فاصل"), false, 82.0) {
+                    let lbl = std::mem::take(&mut self.separator_label_buf);
+                    self.add_separator_entry(ctx, &lbl);
+                    self.toast = Some((
+                        tr(lang, "Inserted dock separator", "تمت إضافة فاصل للشريط"),
+                        Instant::now(),
+                    ));
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+            });
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 if side_chip(ui, &tr(lang, "Check Paths", "فحص المسارات"), false, w) {
                     self.broken_entry_ids = detect_broken_entry_ids(&self.config.entries);
                     let n = self.broken_entry_ids.len();
@@ -1000,6 +1104,12 @@ impl PrismDeckApp {
                     ));
                     act.clicked_inside = true;
                     ctx.request_repaint();
+                }
+                if side_chip(ui, &tr(lang, "Import Nexus...", "استيراد Nexus..."), false, w) {
+                    self.run_nexus_import(ctx);
+                    act.clicked_inside = true;
+                    act.instant_close = true;
+                    act.keep_open = false;
                 }
             });
         });
@@ -1077,6 +1187,40 @@ impl PrismDeckApp {
                     lang,
                     "Offline by default. Network is only used when clicking Fetch Art.",
                     "يعمل بدون إنترنت افتراضياً. لا اتصال إلا عند جلب الغلاف.",
+                ))
+                .size(9.5)
+                .color(style.muted),
+            );
+        });
+
+        ui.add_space(5.0);
+        glass_card(ui, style, &tr(lang, "Discord Rich Presence", "حالة Discord"), is_rtl, |ui| {
+            let mut rpc = self.config.discord_rpc_enabled;
+            if pill_toggle(
+                ui,
+                &mut rpc,
+                &tr(lang, "Discord Rich Presence (Local IPC)", "حالة Discord (محلي IPC)"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.discord_rpc_enabled = rpc;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.discord_rpc_enabled = rpc;
+                }
+                if !rpc {
+                    crate::discord_ipc::clear_activity_async();
+                }
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+            }
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(tr(
+                    lang,
+                    "100% local Named Pipe to desktop Discord. Zero internet calls.",
+                    "اتصال محلي 100% مع Discord دون أي اتصال بالإنترنت.",
                 ))
                 .size(9.5)
                 .color(style.muted),
@@ -1300,6 +1444,28 @@ impl PrismDeckApp {
             if side_chip(ui, &tr(lang, "Open Library", "فتح المكتبة"), false, ui.available_width()) {
                 self.settings_tab = SettingsTab::Library;
                 self.settings_search.clear();
+                act.clicked_inside = true;
+            }
+        }
+        if matches("Discord Rich Presence IPC", "حالة ديسكورد Discord", "rpc status") {
+            hits += 1;
+            let mut rpc = self.config.discord_rpc_enabled;
+            if pill_toggle(
+                ui,
+                &mut rpc,
+                &tr(lang, "Discord Rich Presence (Local IPC)", "حالة Discord (محلي IPC)"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.discord_rpc_enabled = rpc;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.discord_rpc_enabled = rpc;
+                }
+                if !rpc {
+                    crate::discord_ipc::clear_activity_async();
+                }
+                let _ = save_config(&self.config);
                 act.clicked_inside = true;
             }
         }

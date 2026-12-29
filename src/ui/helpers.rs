@@ -138,6 +138,32 @@ pub(crate) fn spring_step(
         true
     }
 }
+/// Returns `true` when physical cursor `(pt_x, pt_y)` is within `trigger_px` of the
+/// anchored monitor edge `(mon_x, mon_y, mon_w, mon_h)` for Ambient Edge Auto-Hide.
+pub(crate) fn is_cursor_at_dock_edge(
+    pt_x: i32,
+    pt_y: i32,
+    mon: (i32, i32, i32, i32),
+    edge: DockEdge,
+    trigger_px: i32,
+) -> bool {
+    let (mx, my, mw, mh) = mon;
+    if mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let t = trigger_px.max(2);
+    let inside_x = pt_x >= mx && pt_x < mx + mw;
+    let inside_y = pt_y >= my && pt_y < my + mh;
+    if !inside_x || !inside_y {
+        return false;
+    }
+    match edge {
+        DockEdge::Bottom => pt_y >= (my + mh - t),
+        DockEdge::Left => pt_x < (mx + t),
+        DockEdge::Right => pt_x >= (mx + mw - t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +195,31 @@ mod tests {
         assert_eq!(vh, 672.0);
         let (vw, _) = viewport_logical_for_work_area(DockEdge::Bottom, 1080.0, 1880.0);
         assert_eq!(vw, 1072.0);
+    }
+
+    #[test]
+    fn auto_hide_edge_trigger_works_across_dpi_and_anchors() {
+        let monitors = [
+            // 1080p @ 100%, 125%, 150% physical bounds + trigger_px scaled by DPI
+            ((0, 0, 1920, 1080), 4),
+            ((0, 0, 1920, 1080), 5),
+            ((0, 0, 1920, 1080), 6),
+            // Secondary monitor to the right (1440p)
+            ((1920, 0, 2560, 1440), 5),
+        ];
+        for (mon, trig) in monitors {
+            let (mx, my, mw, mh) = mon;
+            assert!(is_cursor_at_dock_edge(mx + mw / 2, my + mh - 1, mon, DockEdge::Bottom, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw / 2, my + mh - trig - 4, mon, DockEdge::Bottom, trig));
+
+            assert!(is_cursor_at_dock_edge(mx, my + mh / 2, mon, DockEdge::Left, trig));
+            assert!(!is_cursor_at_dock_edge(mx + trig + 4, my + mh / 2, mon, DockEdge::Left, trig));
+
+            assert!(is_cursor_at_dock_edge(mx + mw - 1, my + mh / 2, mon, DockEdge::Right, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw - trig - 4, my + mh / 2, mon, DockEdge::Right, trig));
+
+            // Points outside this monitor never trigger
+            assert!(!is_cursor_at_dock_edge(mx - 1, my + mh / 2, mon, DockEdge::Left, trig));
+        }
     }
 }

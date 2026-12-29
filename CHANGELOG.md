@@ -2,6 +2,18 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **CLI `--help` & `--version` (`src/main.rs`, `src/win_utils.rs`):** Prints version/usage cleanly to parent console (if attached) and exits immediately with zero network, zero disk writes, and zero GUI initialization.
+- **Persistent Local Discord Rich Presence (`src/discord_ipc.rs`, `src/sessions.rs`, `src/ui/settings.rs`):** Opt-in (Off by default) 100% local Windows Named Pipe (`\\.\pipe\discord-ipc-0`..`9`) worker thread holding the pipe open for the full game session, using exact little-endian framing, `HANDSHAKE` (`READY` verification) + `SET_ACTIVITY` with `prismdeck_logo` assets, clean `activity: null` clear on exit, and local diagnostics in `%LOCALAPPDATA%\PrismDeck\discord_rpc.log`.
+- **Pin Anything (`src/storage.rs`, `src/win_utils.rs`, `src/icons.rs`, `src/ui/settings.rs`, `src/ui/dock.rs`, `src/ui/menus.rs`):** General `EntryCategory` (`Game`, `Launcher`, `App`, `Folder`, `File`, `Url`, `Separator`) with lossless `games.json` migration, Explorer drag-and-drop for folders/files, Settings **+ App / File**, **+ Folder**, and **Paste path or URL** actions, type-appropriate launch behavior (no `runas` on folders/files/URLs), and clean vector fallback icons.
+- **Ambient Edge Auto-Hide & Dock Separators (`src/capture.rs`, `src/app.rs`, `src/ui/dock.rs`, `src/ui/helpers.rs`):** Optional edge-hover reveal (`10 Hz` low-frequency cursor check while `SW_HIDE`, zero global hooks, ~0% idle GPU), auto-hide after cursor leaves, glowing drag-reorder drop indicator, and insertable optional-label dock separators.
+- **Read-Only Winstep Nexus Importer (`src/nexus_import.rs`):** Detects Winstep Nexus (`HKCU\Software\WinSTEP2000\...`), reads dock items strictly read-only (`KEY_READ`), previews them in the review picker before importing, and reports plainly if Nexus is absent or uses an unreadable binary format.
+
+### Security
+- **Job-Object-First Force Kill (`src/win_utils.rs`, `src/app.rs`, `src/ui/hud.rs`, `src/ui/menus.rs`):** `Force Kill` now calls `TerminateJobObject` on the tracked Win32 Job Object first (exact process-tree identity) before falling back to executable name for URI-launched sessions.
+
 ## [1.3.0-beta.10] - 2026-12-29
 
 ### Added

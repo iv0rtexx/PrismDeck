@@ -6,8 +6,51 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum EntryCategory {
     #[default]
+    #[serde(alias = "game")]
     Game,
+    #[serde(alias = "launcher")]
     Launcher,
+    #[serde(alias = "app")]
+    App,
+    #[serde(alias = "folder")]
+    Folder,
+    #[serde(alias = "file")]
+    File,
+    #[serde(alias = "url")]
+    Url,
+    #[serde(alias = "separator")]
+    Separator,
+}
+
+impl EntryCategory {
+    pub fn is_game(self) -> bool {
+        self == Self::Game
+    }
+
+    pub fn is_executable(self) -> bool {
+        matches!(self, Self::Game | Self::Launcher | Self::App)
+    }
+
+    pub fn is_utility(self) -> bool {
+        matches!(self, Self::Launcher | Self::App | Self::Folder | Self::File | Self::Url)
+    }
+
+    pub fn is_separator(self) -> bool {
+        self == Self::Separator
+    }
+
+    pub fn label(self, lang: crate::i18n::Language) -> String {
+        use crate::i18n::tr;
+        match self {
+            Self::Game => tr(lang, "Game", "لعبة"),
+            Self::Launcher => tr(lang, "Launcher", "مشغّل"),
+            Self::App => tr(lang, "App", "تطبيق"),
+            Self::Folder => tr(lang, "Folder", "مجلد"),
+            Self::File => tr(lang, "File", "ملف"),
+            Self::Url => tr(lang, "URL", "رابط"),
+            Self::Separator => tr(lang, "Separator", "فاصل"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +348,10 @@ pub struct AppConfig {
     pub show_in_streams: bool,
     #[serde(default)]
     pub smart_monitor_summon: bool,
+    #[serde(default)]
+    pub auto_hide_edge: bool,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_detect_games: bool,
     #[serde(default)]
@@ -358,6 +405,8 @@ impl Default for AppConfig {
             bottom_anchor: None,
             show_in_streams: true,
             smart_monitor_summon: false,
+            auto_hide_edge: false,
+            discord_rpc_enabled: false,
             auto_detect_games: true,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
@@ -1045,5 +1094,46 @@ mod tests {
         assert_ne!(sealed.as_slice(), secret, "ciphertext must differ from plaintext");
         let opened = crate::win_utils::dpapi_unprotect(&sealed).expect("dpapi_unprotect should work");
         assert_eq!(opened.as_slice(), secret);
+    }
+
+    #[test]
+    fn migrates_legacy_games_json_and_round_trips_general_entries() {
+        let tmp = TempDir::new("general_entries");
+        let cfg_path = tmp.0.join("games.json");
+        let legacy_json = r#"{
+  "entries": [
+    { "id": "g1", "title": "Legacy Game", "target": "C:\\Games\\a.exe", "category": "Game" },
+    { "id": "l1", "title": "Steam", "target": "C:\\Steam\\steam.exe", "category": "Launcher" },
+    { "id": "g2", "title": "Implicit Default", "target": "C:\\Games\\b.exe" },
+    { "id": "a1", "title": "VS Code", "target": "C:\\Code.exe", "category": "app" },
+    { "id": "f1", "title": "Projects", "target": "C:\\Projects", "category": "folder" },
+    { "id": "d1", "title": "Notes", "target": "C:\\notes.txt", "category": "file" },
+    { "id": "u1", "title": "Rustyard", "target": "https://rustyard.store", "category": "url", "is_uri": true },
+    { "id": "s1", "title": "Work", "target": "", "category": "separator" }
+  ]
+}"#;
+        fs::write(&cfg_path, legacy_json).expect("write legacy fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 8);
+        assert_eq!(loaded.entries[0].category, EntryCategory::Game);
+        assert_eq!(loaded.entries[1].category, EntryCategory::Launcher);
+        assert_eq!(loaded.entries[2].category, EntryCategory::Game);
+        assert_eq!(loaded.entries[3].category, EntryCategory::App);
+        assert_eq!(loaded.entries[4].category, EntryCategory::Folder);
+        assert_eq!(loaded.entries[5].category, EntryCategory::File);
+        assert_eq!(loaded.entries[6].category, EntryCategory::Url);
+        assert_eq!(loaded.entries[7].category, EntryCategory::Separator);
+        assert!(loaded.entries[0].category.is_executable());
+        assert!(loaded.entries[3].category.is_executable());
+        assert!(!loaded.entries[4].category.is_executable());
+        assert!(!loaded.entries[5].category.is_executable());
+        assert!(!loaded.entries[6].category.is_executable());
+
+        save_config_to(&cfg_path, &loaded).expect("round-trip save");
+        let reloaded = load_config_from(&cfg_path);
+        assert_eq!(reloaded.entries.len(), 8);
+        assert_eq!(reloaded.entries[4].category, EntryCategory::Folder);
+        assert_eq!(reloaded.entries[6].category, EntryCategory::Url);
+        assert_eq!(reloaded.entries[7].category, EntryCategory::Separator);
     }
 }
