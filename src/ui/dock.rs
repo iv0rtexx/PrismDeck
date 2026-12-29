@@ -430,22 +430,25 @@ impl PrismDeckApp {
             return needs_anim;
         }
 
+        let icon_step = (self.config.appearance.icon_size + self.config.appearance.icon_gap)
+            .clamp(40.0, 84.0);
+        let dock_pad = self.config.appearance.dock_padding.clamp(8.0, 32.0);
         let g_len = if games.is_empty() {
             34.0
         } else {
-            games.len() as f32 * ICON_STEP
+            games.len() as f32 * icon_step
         };
-        let l_len = launchers.len() as f32 * ICON_STEP;
+        let l_len = launchers.len() as f32 * icon_step;
         let div_len = if launchers.is_empty() { 0.0 } else { DIVIDER_SPAN };
-        let show_roulette = games.len() >= 2;
+        let show_roulette = games.iter().filter(|e| e.category.is_game()).count() >= 2;
         let roulette_len = if show_roulette { ACTION_BTN_SPAN } else { 0.0 };
         let total_span = g_len + div_len + l_len + roulette_len + ACTION_BTN_SPAN;
 
         // Smooth mouse-wheel + clickable chevron scroll overflow so large libraries
         // NEVER stretch or ruin the compact Dynamic Island pill shape!
         let max_len = if vertical { MAX_PILL_VERT_LEN } else { MAX_PILL_HORIZ_LEN };
-        let overflows = total_span > (max_len - 28.0);
-        let side_pad = if overflows { 32.0 } else { 14.0 };
+        let overflows = total_span > (max_len - dock_pad * 2.0);
+        let side_pad = if overflows { 32.0_f32.max(dock_pad) } else { dock_pad };
         let inner_avail = (if vertical { pill.height() } else { pill.width() } - side_pad * 2.0).max(60.0);
         let max_scroll = if overflows { (total_span - inner_avail).max(0.0) } else { 0.0 };
 
@@ -587,9 +590,9 @@ impl PrismDeckApp {
         } else {
             for entry in &games {
                 let (cx, cy) = if vertical {
-                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                    (fixed_axis, cursor + icon_step * 0.5)
                 } else {
-                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                    (cursor + icon_step * 0.5, fixed_axis)
                 };
                 let is_crowned = crown_id.as_deref() == Some(entry.id.as_str());
                 let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str())
@@ -623,7 +626,7 @@ impl PrismDeckApp {
                     self.dock_menu_pos = None;
                     open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
                 }
-                cursor += ICON_STEP;
+                cursor += icon_step;
                 slot_index += 1;
             }
         }
@@ -645,9 +648,9 @@ impl PrismDeckApp {
 
             for entry in &launchers {
                 let (cx, cy) = if vertical {
-                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                    (fixed_axis, cursor + icon_step * 0.5)
                 } else {
-                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                    (cursor + icon_step * 0.5, fixed_axis)
                 };
                 let (m, c, r, hov) = self.draw_icon_slot(
                     ui,
@@ -678,7 +681,7 @@ impl PrismDeckApp {
                     self.dock_menu_pos = None;
                     open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
                 }
-                cursor += ICON_STEP;
+                cursor += icon_step;
                 slot_index += 1;
             }
         }

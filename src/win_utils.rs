@@ -266,13 +266,22 @@ impl JobTracker {
 }
 
 /// Attaches stdout/stderr to the parent terminal console (for `--help` / `--version`
-/// in a `windows_subsystem = "windows"` binary). Zero new dependencies or features.
+/// in a `windows_subsystem = "windows"` binary) ONLY when stdout is not already redirected
+/// to a pipe/file, so both interactive terminals and automated stdout capture work.
 pub fn attach_parent_console() {
     use windows::Win32::System::LibraryLoader::GetProcAddress;
     let Some(hmod) = load_system_library(w!("kernel32.dll")) else {
         return;
     };
     unsafe {
+        if let Some(get_std) = GetProcAddress(hmod, windows::core::s!("GetStdHandle")) {
+            let get_std_handle: extern "system" fn(u32) -> isize = std::mem::transmute(get_std);
+            const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+            let h = get_std_handle(STD_OUTPUT_HANDLE);
+            if h != 0 && h != -1 {
+                return;
+            }
+        }
         if let Some(proc) = GetProcAddress(hmod, windows::core::s!("AttachConsole")) {
             let attach: extern "system" fn(u32) -> i32 = std::mem::transmute(proc);
             const ATTACH_PARENT_PROCESS: u32 = u32::MAX;

@@ -1049,6 +1049,7 @@ impl PrismDeckApp {
         let game_ids: Vec<String> = self
             .visible_games()
             .into_iter()
+            .filter(|e| e.category.is_game())
             .map(|e| e.id)
             .collect();
         if game_ids.is_empty() {
@@ -1237,20 +1238,26 @@ impl PrismDeckApp {
         let (vp_w, vp_h) = self.vp_size();
         let w = self.width.max(30.0);
         let h = self.height.max(30.0);
+        let edge_pad = self
+            .config
+            .appearance
+            .dock_edge_offset
+            .clamp(4.0, 48.0)
+            .max(PILL_EDGE_PAD * 0.25);
         match self.dock_edge {
             DockEdge::Bottom => {
                 let cx = vp_w * 0.5;
-                let bottom = vp_h - PILL_EDGE_PAD + self.edge_slide;
+                let bottom = vp_h - edge_pad + self.edge_slide;
                 Rect::from_min_max(Pos2::new(cx - w * 0.5, bottom - h), Pos2::new(cx + w * 0.5, bottom))
             }
             DockEdge::Left => {
                 let cy = vp_h * 0.5;
-                let left = PILL_EDGE_PAD - self.edge_slide;
+                let left = edge_pad - self.edge_slide;
                 Rect::from_min_max(Pos2::new(left, cy - h * 0.5), Pos2::new(left + w, cy + h * 0.5))
             }
             DockEdge::Right => {
                 let cy = vp_h * 0.5;
-                let right = vp_w - PILL_EDGE_PAD + self.edge_slide;
+                let right = vp_w - edge_pad + self.edge_slide;
                 Rect::from_min_max(Pos2::new(right - w, cy - h * 0.5), Pos2::new(right, cy + h * 0.5))
             }
         }
@@ -1848,9 +1855,14 @@ impl eframe::App for PrismDeckApp {
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
         if !gp_actions.is_empty() {
-            let mut order_ids: Vec<String> = self.visible_games().into_iter().map(|e| e.id).collect();
+            let mut order_ids: Vec<String> = self
+                .visible_games()
+                .into_iter()
+                .filter(|e| !e.category.is_separator())
+                .map(|e| e.id)
+                .collect();
             for e in &self.config.entries {
-                if e.category == EntryCategory::Launcher {
+                if e.category.is_utility() {
                     order_ids.push(e.id.clone());
                 }
             }

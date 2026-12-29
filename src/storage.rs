@@ -805,6 +805,7 @@ pub fn load_config_from(path: &Path) -> AppConfig {
     if let Ok(text) = fs::read_to_string(path) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
             repair_config_mojibake(&mut cfg);
+            cfg.appearance.clamp_safe();
             return cfg;
         }
     }
@@ -813,6 +814,7 @@ pub fn load_config_from(path: &Path) -> AppConfig {
     if let Ok(text) = fs::read_to_string(&bak) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
             repair_config_mojibake(&mut cfg);
+            cfg.appearance.clamp_safe();
             return cfg;
         }
     }
@@ -1292,5 +1294,18 @@ mod tests {
         cfg.reset_appearance_defaults();
         assert_eq!(cfg.appearance.icon_size, 46.0);
         assert_eq!(cfg.glass_theme, GlassTheme::Adaptive);
+
+        // Regression test: unsafe hand-edited values in games.json are clamped on load
+        let tmp = TempDir::new("appearance_clamp_load");
+        let cfg_path = tmp.0.join("games.json");
+        fs::write(
+            &cfg_path,
+            r#"{ "appearance": { "icon_size": 1.0, "glass_opacity": 0.0, "dock_edge_offset": 999.0 } }"#,
+        )
+        .expect("write unsafe appearance fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.appearance.icon_size, 32.0);
+        assert_eq!(loaded.appearance.glass_opacity, 0.35);
+        assert_eq!(loaded.appearance.dock_edge_offset, 48.0);
     }
 }
