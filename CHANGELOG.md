@@ -25,7 +25,7 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ### Security & Fixes
 - **Clean Exit & Least-Privilege Force Kill (`src/win_utils.rs`, `src/app.rs`, `src/ui/hud.rs`, `src/ui/menus.rs`):** Guaranteed zero-zombie PrismDeck exit (signals all workers, removes tray icon, releases mutex), Job-Object-first `Force Kill` with least-privilege `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`, and clear elevation error feedback.
-- **Release Binary Verification:** `target\release\prismdeck.exe` SHA-256 `4aa008d7a330f6a05ff3106ca75540461b89881ca81f0bbfb9d045017b57e361` (38/38 tests passing, 0 compiler/clippy warnings, System32-only `LoadLibraryExW`, zero shell spawns).
+- **Release Binary Verification:** `target\release\prismdeck.exe` SHA-256 `4ab4d6bd69656c645845f98dd5af653fbe1a5e9b13f8b02efa218c9c30801dd3` (38/38 tests passing, 0 compiler/clippy warnings, System32-only `LoadLibraryExW`, zero shell spawns).
 
 ## [1.3.0-beta.10] - 2026-12-29
 

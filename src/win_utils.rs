@@ -269,24 +269,19 @@ impl JobTracker {
 /// in a `windows_subsystem = "windows"` binary) ONLY when stdout is not already redirected
 /// to a pipe/file, so both interactive terminals and automated stdout capture work.
 pub fn attach_parent_console() {
-    use windows::Win32::System::LibraryLoader::GetProcAddress;
-    let Some(hmod) = load_system_library(w!("kernel32.dll")) else {
-        return;
-    };
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> isize;
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     unsafe {
-        if let Some(get_std) = GetProcAddress(hmod, windows::core::s!("GetStdHandle")) {
-            let get_std_handle: extern "system" fn(u32) -> isize = std::mem::transmute(get_std);
-            const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
-            let h = get_std_handle(STD_OUTPUT_HANDLE);
-            if h != 0 && h != -1 {
-                return;
-            }
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h != 0 && h != -1 {
+            return;
         }
-        if let Some(proc) = GetProcAddress(hmod, windows::core::s!("AttachConsole")) {
-            let attach: extern "system" fn(u32) -> i32 = std::mem::transmute(proc);
-            const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
-            let _ = attach(ATTACH_PARENT_PROCESS);
-        }
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
@@ -445,34 +440,31 @@ pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
 }
 
 /// Applies or clears Windows 11 native real-time DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`)
-/// via System32 `dwmapi.dll` (`DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`).
-/// Safe no-op on Windows 10 or older builds; zero new crates, System32-only DLL load.
+/// via `dwmapi.dll!DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
+/// Safe no-op on Windows 10 or older builds (returns an ignored HRESULT).
 pub fn apply_native_dwm_backdrop(hwnd_raw: isize, enabled: bool) {
-    use windows::Win32::System::LibraryLoader::GetProcAddress;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwAttribute: u32,
+            pvAttribute: *const core::ffi::c_void,
+            cbAttribute: u32,
+        ) -> i32;
+    }
     if hwnd_raw == 0 {
         return;
     }
-    let Some(hmod) = load_system_library(w!("dwmapi.dll")) else {
-        return;
-    };
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 1 = DWMSBT_NONE
+    let val: u32 = if enabled { 3 } else { 1 };
     unsafe {
-        if let Some(proc) = GetProcAddress(hmod, windows::core::s!("DwmSetWindowAttribute")) {
-            let set_attr: extern "system" fn(
-                HWND,
-                u32,
-                *const core::ffi::c_void,
-                u32,
-            ) -> i32 = std::mem::transmute(proc);
-            const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-            // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 1 = DWMSBT_NONE
-            let val: u32 = if enabled { 3 } else { 1 };
-            let _ = set_attr(
-                hwnd_from_isize(hwnd_raw),
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&val as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
+        let _ = DwmSetWindowAttribute(
+            hwnd_from_isize(hwnd_raw),
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&val as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
