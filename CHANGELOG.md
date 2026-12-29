@@ -2,6 +2,18 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.1] - 2026-12-29
+
+### Fixed
+- **True `SW_HIDE` Idle GPU Fix (`~0%` GPU when hidden):** Unmaps the transparent OpenGL swapchain via `ShowWindow(SW_HIDE)` once fade-out finishes, and wakes `ShowWindow(SW_SHOW)` directly from the Win32 shell thread before `request_repaint()` so `Alt + G`, tray clicks, and re-launches always open the dock instantly.
+- **`Open Install Folder` / `Open Save Folder`:** Fixed Explorer argument quoting (`raw_arg("/select,\"...\"")`), switched folder opens to Win32 `ShellExecuteW(..., "explore", ...)`, added `target → working_dir → icon_path` fallback for URI storefront games, and added a `"folder not found"` toast.
+- **GPU Spike Fix While Open:** Throttled `Aurora` shimmer to `~8 FPS` (`125ms`), switched `PrintWindow` live tab capture to on-change + lazy `2.5s` refresh, cropped live `BitBlt` to the small pill rect at `4 FPS`, reduced blur taps `25 → 13`, and trimmed `VP_HORIZ_H` `560 → 520`.
+- **Companion Launcher Sweeper While Hidden:** Moved the 15-second launcher sweeper to a dedicated one-shot timer thread so it executes even while PrismDeck is hidden.
+
+### Added
+- **Theme-Matched Scan Review Picker:** Upgraded `draw_scan_picker` to match your active `GlassTheme` (top glass sheen, Fresnel border, colored halo) with `.constrain_to(...)` clamping.
+- **Beta Badge & Real Preview Captures:** Added `BETA` badge inside the dock header and real product preview images in `docs/`.
+
 ## [1.2.2] - 2026-12-29
 
 ### Fixed

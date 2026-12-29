@@ -2,6 +2,7 @@ use crate::storage::{clean_title, detect_category, exe_dir, generate_id, GameEnt
 use std::collections::HashSet;
 use std::fs;
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1054,7 +1055,7 @@ fn hk_modifiers(hk: HotkeyConfig) -> HOT_KEY_MODIFIERS {
 
 pub fn open_data_folder() {
     let dir = exe_dir();
-    let _ = Command::new("explorer.exe").arg(dir).spawn();
+    let _ = open_folder_path(&dir.to_string_lossy());
 }
 
 /// Runs a dedicated Win32 message thread owning BOTH the customizable global hotkey
@@ -1644,11 +1645,49 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
     killed
 }
 
-pub fn open_folder_path(folder: &str) {
-    let trimmed = folder.trim();
-    if !trimmed.is_empty() {
-        let _ = Command::new("explorer.exe").arg(trimmed).spawn();
+pub fn open_folder_path(folder: &str) -> bool {
+    let trimmed = folder.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return false;
     }
+    let p = Path::new(trimmed);
+    if !p.exists() {
+        return false;
+    }
+    unsafe {
+        let path_w = HSTRING::from(trimmed);
+        let res = ShellExecuteW(
+            HWND::default(),
+            w!("explore"),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (res.0 as isize) > 32
+    }
+}
+
+fn open_and_select_file(file_path: &str) -> bool {
+    let clean = file_path.trim().trim_matches('"');
+    let p = Path::new(clean);
+    if !p.exists() {
+        return false;
+    }
+    if p.is_dir() {
+        return open_folder_path(clean);
+    }
+    // Use `raw_arg` so `/select,` stays UNQUOTED while only the path itself is quoted.
+    // (Rust's `.arg("/select,C:\\My Folder\\game.exe")` wraps the entire token in quotes,
+    // which breaks explorer.exe and causes it to open Home / Documents instead!)
+    let normalized = clean.replace('/', "\\");
+    Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{normalized}\""))
+        .spawn()
+        .is_ok()
+        || p.parent()
+            .map(|parent| open_folder_path(&parent.to_string_lossy()))
+            .unwrap_or(false)
 }
 
 fn assign_to_new_job(child: &std::process::Child) -> Option<JobTracker> {
@@ -1665,21 +1704,50 @@ fn assign_to_new_job(child: &std::process::Child) -> Option<JobTracker> {
     }
 }
 
-pub fn open_install_folder(entry: &GameEntry) {
-    if entry.is_uri || is_uri_target(&entry.target) {
-        if let Some(dir) = entry.working_dir.as_deref() {
-            let _ = Command::new("explorer.exe").arg(dir).spawn();
+pub fn open_install_folder(entry: &GameEntry) -> bool {
+    // 1. Direct executable / local path target
+    if !entry.is_uri && !is_uri_target(&entry.target) {
+        let target = entry.target.trim().trim_matches('"');
+        let p = Path::new(target);
+        if p.is_file() {
+            return open_and_select_file(target);
         }
-        return;
+        if p.is_dir() {
+            return open_folder_path(target);
+        }
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() {
+                return open_folder_path(&parent.to_string_lossy());
+            }
+        }
     }
-    let path = Path::new(&entry.target);
-    if path.exists() {
-        let _ = Command::new("explorer.exe")
-            .arg(format!("/select,{}", entry.target))
-            .spawn();
-    } else if let Some(parent) = path.parent() {
-        let _ = Command::new("explorer.exe").arg(parent).spawn();
+
+    // 2. Explicit working directory (if present on disk)
+    if let Some(wd) = entry.working_dir.as_deref() {
+        let wd = wd.trim().trim_matches('"');
+        if !wd.is_empty() && Path::new(wd).is_dir() {
+            return open_folder_path(wd);
+        }
     }
+
+    // 3. Fallback to icon_path (fixes URI games like Rocket League® / Epic / Steam!)
+    if let Some(icon) = entry.icon_path.as_deref() {
+        let icon = icon.trim().trim_matches('"');
+        let p = Path::new(icon);
+        if p.is_file() {
+            return open_and_select_file(icon);
+        }
+        if p.is_dir() {
+            return open_folder_path(icon);
+        }
+        if let Some(parent) = p.parent() {
+            if parent.is_dir() {
+                return open_folder_path(&parent.to_string_lossy());
+            }
+        }
+    }
+
+    false
 }
 
 pub fn split_args(raw: &str) -> Vec<String> {

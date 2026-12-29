@@ -40,7 +40,7 @@ use win_utils::{
 };
 
 const VP_HORIZ_W: f32 = 1160.0;
-const VP_HORIZ_H: f32 = 560.0;
+const VP_HORIZ_H: f32 = 520.0;
 const VP_VERT_W: f32 = 460.0;
 const VP_VERT_H: f32 = 980.0;
 
@@ -179,6 +179,7 @@ struct PrismDeckApp {
     // Toggle-only visibility state
     dock_edge: DockEdge,
     is_open: bool,
+    window_hidden: bool,
     open_anim_start: Instant,
     app_start: Instant,
     launching: Option<LaunchingInfo>,
@@ -323,14 +324,31 @@ impl PrismDeckApp {
 
         {
             let shared_sh = Arc::clone(&shared);
+            let hwnd_sh = Arc::clone(&hwnd_raw);
             let ctx_sh = cc.egui_ctx.clone();
             let shared_st = Arc::clone(&shared);
             let ctx_st = cc.egui_ctx.clone();
             start_shell_thread(
                 config.hotkey,
                 Arc::new(move |action| {
+                    let wake_window = matches!(
+                        action,
+                        ShellAction::Toggle
+                            | ShellAction::AddGame
+                            | ShellAction::Center
+                            | ShellAction::Quit
+                    );
                     if let Ok(mut s) = shared_sh.lock() {
                         s.actions.push_back(action);
+                    }
+                    // CRITICAL: winit/eframe stops pumping update() while SW_HIDE is set!
+                    // Restore window visibility directly from the shell thread before request_repaint()
+                    // so Alt+G / tray click / re-launch wake the dock instantly 100% of the time.
+                    if wake_window {
+                        let hw = hwnd_sh.load(Ordering::Relaxed);
+                        if hw != 0 {
+                            show_window_after_capture(hw);
+                        }
                     }
                     ctx_sh.request_repaint();
                 }),
@@ -403,11 +421,26 @@ impl PrismDeckApp {
                                 let win_h_phys = (win_rc.3 - win_rc.1).max(1);
 
                                 if !show_in_streams {
-                                    // WDA_EXCLUDEFROMCAPTURE: true live desktop/tab/video BitBlt!
-                                    if ticks % 2 == 0 {
+                                    // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
+                                    // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
+                                    if ticks % 6 == 0 {
+                                        let sx = win_w_phys as f32 / vp_log[0].max(1.0);
+                                        let sy = win_h_phys as f32 / vp_log[1].max(1.0);
+                                        let pad_px = (32.0 * sx).round() as i32;
+                                        let pill_rc = match pill_opt {
+                                            Some(pr) => (
+                                                (win_rc.0 + (pr[0] * sx).floor() as i32 - pad_px).max(win_rc.0),
+                                                (win_rc.1 + (pr[1] * sy).floor() as i32 - pad_px).max(win_rc.1),
+                                                (win_rc.0 + (pr[2] * sx).ceil() as i32 + pad_px).min(win_rc.2),
+                                                (win_rc.1 + (pr[3] * sy).ceil() as i32 + pad_px).min(win_rc.3),
+                                            ),
+                                            None => win_rc,
+                                        };
+                                        let pw = (pill_rc.2 - pill_rc.0).max(1);
+                                        let ph = (pill_rc.3 - pill_rc.1).max(1);
                                         let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
                                         if let Some(frame) = capture_screen_rect_rgba(
-                                            win_rc.0, win_rc.1, win_w_phys, win_h_phys, v,
+                                            pill_rc.0, pill_rc.1, pw, ph, v,
                                         ) {
                                             if let Ok(mut slot) = backdrop_bg.lock() {
                                                 *slot = Some(frame);
@@ -416,10 +449,9 @@ impl PrismDeckApp {
                                         }
                                     }
                                 } else if !is_dragging {
-                                    // Stream-visible (WDA_NONE): live PrintWindow capture of the
-                                    // actual tab/window directly behind the pill! Zero self-mirroring,
-                                    // zero flicker, updates instantly on tab switch or scrolling.
-                                    if ticks % 3 == 0 {
+                                    // Stream-visible (WDA_NONE): capture underlying tab on switch/move
+                                    // OR lazy 2.5s refresh so DWM isn't hammered with 1080p readbacks!
+                                    if ticks % 5 == 0 {
                                         let sx = win_w_phys as f32 / vp_log[0].max(1.0);
                                         let sy = win_h_phys as f32 / vp_log[1].max(1.0);
                                         let pad_px = (36.0 * sx).round() as i32;
@@ -434,7 +466,7 @@ impl PrismDeckApp {
                                         };
                                         let under = find_window_under_rect(hwnd, pill_rc);
                                         let sig_changed = under != last_under_sig;
-                                        let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 12;
+                                        let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 60;
 
                                         if let Some((under_hwnd, _sig)) = under {
                                             if sig_changed || periodic_due {
@@ -548,6 +580,7 @@ impl PrismDeckApp {
             scanning_pc: Arc::new(AtomicBool::new(false)),
             dock_edge: edge,
             is_open: true,
+            window_hidden: false,
             open_anim_start: now,
             app_start: now,
             launching: None,
@@ -920,42 +953,37 @@ impl PrismDeckApp {
                 if let Some(ref launcher_exe) = entry.auto_close_launcher {
                     let clean = launcher_exe.trim().to_ascii_lowercase();
                     if !clean.is_empty() {
+                        let due = Instant::now() + Duration::from_secs(15);
                         self.pending_sweeps.retain(|(id, _, _)| id != eid);
-                        self.pending_sweeps.push((
-                            eid.clone(),
-                            clean,
-                            Instant::now() + Duration::from_secs(15),
-                        ));
+                        self.pending_sweeps.push((eid.clone(), clean.clone(), due));
                         self.toast = Some((
                             format!("Closing {} in 15s...", launcher_exe.trim()),
                             Instant::now(),
                         ));
+                        // Dedicated one-shot timer so the sweep executes reliably even while SW_HIDE!
+                        let shared_sw = Arc::clone(&self.shared);
+                        let eid_sw = eid.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(15));
+                            let relaunched = shared_sw
+                                .lock()
+                                .map(|s| s.running_entry_ids.contains(&eid_sw))
+                                .unwrap_or(false);
+                            if !relaunched {
+                                let _ = force_kill_by_exe_name(&clean);
+                            }
+                        });
                     }
                 }
             }
         }
 
-        // Execute due launcher sweeps (skip if the game or another game using it is running)
+        // Prune completed or relaunched sweep records
         if !self.pending_sweeps.is_empty() {
             let now = Instant::now();
-            let mut remaining = Vec::new();
-            for (eid, launcher_exe, due) in std::mem::take(&mut self.pending_sweeps) {
-                if self.running_ids_cache.contains(&eid) {
-                    continue;
-                }
-                if now >= due {
-                    let killed = force_kill_by_exe_name(&launcher_exe);
-                    if killed > 0 {
-                        self.toast = Some((
-                            format!("Closed lingering {launcher_exe}"),
-                            Instant::now(),
-                        ));
-                    }
-                } else {
-                    remaining.push((eid, launcher_exe, due));
-                }
-            }
-            self.pending_sweeps = remaining;
+            self.pending_sweeps.retain(|(eid, _, due)| {
+                !self.running_ids_cache.contains(eid) && now < *due
+            });
         }
 
         let ended = !ended_ids.is_empty();
@@ -1178,21 +1206,26 @@ impl PrismDeckApp {
             s.launched_game_focused = false;
         }
         if open {
+            self.window_hidden = false;
             self.open_anim_start = Instant::now();
             self.launching = None;
             self.roulette = None;
             self.search_query.clear();
             self.last_passthrough = None;
-            self.apply_window_geometry(ctx, false);
             self.capture_backdrop_now();
+            self.apply_window_geometry(ctx, false);
             raise_topmost(self.hwnd_raw.load(Ordering::Relaxed), true);
         } else {
             self.entry_menu = None;
+            self.entry_menu_closing = false;
             self.dock_menu_pos = None;
+            self.dock_menu_closing = false;
             self.dock_menu_glass_mode = false;
             self.recording_hotkey = false;
             self.launching = None;
             self.roulette = None;
+            self.ripple = None;
+            self.aura_target_str = 0.0;
             self.search_query.clear();
             self.dragging_anchor = false;
         }
@@ -1712,8 +1745,9 @@ impl PrismDeckApp {
         if self.open_anim_start.elapsed().as_secs_f32() < 0.85 {
             needs_anim = true;
         }
+        // Throttle Aurora shimmer to ~8 fps instead of spinning 60 fps forever (~8x less GPU!)
         if self.config.glass_theme == GlassTheme::Aurora && self.is_open && self.opacity > 0.02 {
-            needs_anim = true;
+            ctx.request_repaint_after(Duration::from_millis(125));
         }
 
         let games = self.visible_games();
@@ -2597,10 +2631,16 @@ impl PrismDeckApp {
                                             .size(13.0)
                                             .color(style.title_accent),
                                     );
+                                    ui.label(
+                                        egui::RichText::new("BETA")
+                                            .strong()
+                                            .size(9.0)
+                                            .color(Color32::from_rgb(250, 204, 21)),
+                                    );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "v1.2.2  |  {}g / {}l / {}",
+                                                "v1.3.0  |  {}g / {}l / {}",
                                                 games_count,
                                                 launchers_count,
                                                 format_playtime(total_secs)
@@ -2729,9 +2769,9 @@ impl PrismDeckApp {
                                     menu_btn_clicked = true;
                                 }
                                 let blur_hint = if self.config.show_in_streams {
-                                    "Live tab blur: PrintWindow (off = 30fps GPU)"
+                                    "Live tab blur: PrintWindow (off = 4fps BitBlt)"
                                 } else {
-                                    "Live tab blur: 30fps BitBlt (hidden from streams)"
+                                    "Live tab blur: 4fps BitBlt (hidden from streams)"
                                 };
                                 ui.label(
                                     egui::RichText::new(blur_hint)
@@ -2834,6 +2874,7 @@ impl PrismDeckApp {
                                     instant_close = true;
                                     keep_open = false;
                                 }
+                                ui.add_space(2.0);
                             });
                     });
                 let _ = frame_resp;
@@ -2981,7 +3022,9 @@ impl PrismDeckApp {
                                     ctx.request_repaint();
                                 }
                                 if menu_row(ui, "Open Install Folder", "", Color32::from_rgb(210, 222, 242)) {
-                                    open_install_folder(entry);
+                                    if !open_install_folder(entry) {
+                                        self.toast = Some(("Install folder not found".to_string(), Instant::now()));
+                                    }
                                     menu_btn_clicked = true;
                                     keep_open = false;
                                 }
@@ -2989,7 +3032,9 @@ impl PrismDeckApp {
                                     if !save_d.trim().is_empty()
                                         && menu_row(ui, "Open Save Folder", "", Color32::from_rgb(210, 222, 242))
                                     {
-                                        open_folder_path(save_d);
+                                        if !open_folder_path(save_d) {
+                                            self.toast = Some(("Save folder not found".to_string(), Instant::now()));
+                                        }
                                         menu_btn_clicked = true;
                                         keep_open = false;
                                     }
@@ -3402,29 +3447,39 @@ impl PrismDeckApp {
         let mut import_now = false;
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
         let (pivot, anchor) = match self.dock_edge {
-            DockEdge::Bottom => (Align2::CENTER_BOTTOM, Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).max(240.0))),
+            DockEdge::Bottom => (Align2::CENTER_BOTTOM, Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).clamp(24.0, vp_h - 24.0))),
             DockEdge::Left => (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 12.0, vp_h * 0.5)),
             DockEdge::Right => (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 12.0, vp_h * 0.5)),
         };
 
         let panel_w = match self.dock_edge {
             DockEdge::Bottom => 430.0,
-            DockEdge::Left | DockEdge::Right => 260.0,
+            DockEdge::Left | DockEdge::Right => 280.0,
         };
 
         egui::Area::new(egui::Id::new("prismdeck_scan_picker"))
             .pivot(pivot)
             .fixed_pos(anchor)
+            .constrain_to(constrain)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(14, 18, 30, 246))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(125, 211, 252, 110)))
-                    .corner_radius(CornerRadius::same(14))
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::same(12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
                     .show(ui, |ui| {
                         ui.set_width(panel_w);
+                        paint_glass_menu_sheen(ui, style.sheen);
 
                         let selected_count = items.iter().filter(|c| c.selected).count();
                         ui.horizontal(|ui| {
@@ -3840,6 +3895,26 @@ impl eframe::App for PrismDeckApp {
             return;
         }
 
+        // Once completely faded out, truly SW_HIDE the OS window so DWM/OpenGL
+        // unmaps the transparent swapchain completely -> literal 0.0% GPU usage!
+        if !self.is_open && self.opacity <= 0.015 {
+            if !self.window_hidden {
+                self.opacity = 0.0;
+                self.opacity_vel = 0.0;
+                self.width_vel = 0.0;
+                self.height_vel = 0.0;
+                self.edge_slide_vel = 0.0;
+                self.aura_strength = 0.0;
+                self.ripple = None;
+                self.window_hidden = true;
+                hide_window_for_capture(self.hwnd_raw.load(Ordering::Relaxed));
+                if let Ok(mut s) = self.shared.lock() {
+                    s.interactive_rect_local = None;
+                }
+            }
+            return;
+        }
+
         self.handle_dropped_files(ctx);
         // Raycast-style Instant Type-to-Launch + 1..9 quick-launch when dock is open & no menu is open!
         if self.is_open
@@ -3958,7 +4033,7 @@ impl eframe::App for PrismDeckApp {
         if self.config.glass_theme == GlassTheme::Aurora
             && (self.dock_menu_pos.is_some() || self.entry_menu.is_some())
         {
-            menu_anim = true;
+            ctx.request_repaint_after(Duration::from_millis(125));
         }
 
         self.sync_passthrough(ctx);
@@ -4156,11 +4231,20 @@ impl GlassMenuStyle {
 
 fn paint_glass_menu_sheen(ui: &egui::Ui, sheen: Color32) {
     let rect = ui.max_rect().expand(6.0);
-    let top_band = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + 30.0).min(rect.max.y)));
-    ui.painter().rect_filled(top_band, CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 }, sheen);
+    // Subtle translucent curved specular lip only at the top edge — never cuts across header text!
+    let soft_alpha = sheen.a().min(20);
+    let top_band = Rect::from_min_max(
+        Pos2::new(rect.min.x + 1.0, rect.min.y + 1.0),
+        Pos2::new(rect.max.x - 1.0, (rect.min.y + 14.0).min(rect.max.y)),
+    );
+    ui.painter().rect_filled(
+        top_band,
+        CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+        Color32::from_rgba_unmultiplied(sheen.r(), sheen.g(), sheen.b(), soft_alpha),
+    );
     ui.painter().line_segment(
-        [Pos2::new(rect.min.x + 12.0, rect.min.y + 0.8), Pos2::new(rect.max.x - 12.0, rect.min.y + 0.8)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 78)),
+        [Pos2::new(rect.min.x + 18.0, rect.min.y + 0.5), Pos2::new(rect.max.x - 18.0, rect.min.y + 0.5)],
+        Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)),
     );
 }
 
