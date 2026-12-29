@@ -830,7 +830,7 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn reveal_collections_pill(&mut self) {
-        self.collections_pill_reveal_until = Some(Instant::now() + Duration::from_millis(2500));
+        self.collections_pill_reveal_until = Some(Instant::now() + Duration::from_millis(2000));
     }
 
     pub(crate) fn set_active_collection(&mut self, tag: Option<String>) {

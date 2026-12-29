@@ -13,9 +13,9 @@ const COLLECTIONS_PILL_GAP: f32 = 9.0;
 
 impl PrismDeckApp {
     /// Renders the sleek **Detached Floating Glass Pill** for quick collection switching.
-    /// Hidden by default; smoothly fades & slides in when:
-    /// - User presses `Tab`, `Shift+Tab`, or `Ctrl+1..9` (auto-hides after ~2.5s)
-    /// - User hovers the inward edge of the Dock or hovers the pill itself
+    /// Hidden by default; **only** reveals on keyboard shortcuts (`Tab`, `Shift+Tab`, `Ctrl+1..9`)
+    /// and auto-hides ~2 seconds after the last keypress (stays open while the cursor is on the
+    /// already-visible pill so the user can click a category).
     /// Uses the exact same GLSL 330 Liquid Glass shader, theme, tint, frost, and live blur.
     pub(crate) fn draw_collections_pill(&mut self, ctx: &Context, dt: f32) -> bool {
         let tags = self.unique_tags();
@@ -44,23 +44,6 @@ impl PrismDeckApp {
                 .map(|p| Pos2::new(p[0], p[1]))
         });
 
-        // Subtle inward-edge hover trigger zone along the Dock
-        let trigger_rect = match self.dock_edge {
-            DockEdge::Bottom => Rect::from_min_max(
-                Pos2::new(dock_rect.min.x + 12.0, dock_rect.min.y - 28.0),
-                Pos2::new(dock_rect.max.x - 12.0, dock_rect.min.y + 20.0),
-            ),
-            DockEdge::Left => Rect::from_min_max(
-                Pos2::new(dock_rect.max.x - 20.0, dock_rect.min.y + 12.0),
-                Pos2::new(dock_rect.max.x + 28.0, dock_rect.max.y - 12.0),
-            ),
-            DockEdge::Right => Rect::from_min_max(
-                Pos2::new(dock_rect.min.x - 28.0, dock_rect.min.y + 12.0),
-                Pos2::new(dock_rect.min.x + 20.0, dock_rect.max.y - 12.0),
-            ),
-        };
-
-        let hover_edge = local_ptr.map(|p| trigger_rect.contains(p)).unwrap_or(false);
         let reveal_timer_active = self
             .collections_pill_reveal_until
             .map(|until| Instant::now() < until)
@@ -69,7 +52,10 @@ impl PrismDeckApp {
             self.collections_pill_reveal_until = None;
         }
 
-        let should_show = reveal_timer_active || hover_edge || self.collections_pill_hovered;
+        // Keyboard-only reveal: never opens on hover from hidden; stays open only if already
+        // visible and the user moves the cursor onto the pill itself to click a category.
+        let keep_open_for_hover = self.collections_pill_anim > 0.05 && self.collections_pill_hovered;
+        let should_show = reveal_timer_active || keep_open_for_hover;
         let target = if should_show { 1.0 } else { 0.0 };
         let speed = if should_show { 8.5 } else { 4.8 };
         let mut animating = false;
