@@ -2549,7 +2549,7 @@ impl PrismDeckApp {
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(
-                                    egui::RichText::new("v1.2.0")
+                                    egui::RichText::new("v1.2.1")
                                         .size(10.5)
                                         .color(Color32::from_rgb(120, 134, 162)),
                                 );

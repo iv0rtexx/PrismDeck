@@ -2,6 +2,12 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.2.1] - 2026-12-29
+
+### Changed
+- **Clean Icon Cache Relocation:** Moved rebuildable `icon_cache/` from beside `PrismDeck.exe` to `%LOCALAPPDATA%\PrismDeck\icon_cache\` with automatic one-time migration and cleanup of the legacy folder (keeps the executable folder spotless with only `games.json` / `games.json.bak`).
+- **Release Notes Formatting:** Fixed fenced PowerShell code block formatting in GitHub Release verification notes.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added
