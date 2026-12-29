@@ -18,6 +18,11 @@ pub(crate) struct TrackedSession {
     pub(crate) working_dir: Option<String>,
     pub(crate) high_perf_power: bool,
     pub(crate) custom_audio_device: bool,
+    pub(crate) hdr_activated: bool,
+    pub(crate) display_mode_activated: bool,
+    pub(crate) focus_audio_activated: bool,
+    pub(crate) companion_close_exe: Option<String>,
+    pub(crate) auto_backup_save_dir: Option<String>,
     pub(crate) seen_process_alive: bool,
     pub(crate) started_at: Instant,
     pub(crate) started_unix: u64,
@@ -175,6 +180,27 @@ pub(crate) fn poll_tracked_sessions(
             if sess.custom_audio_device {
                 release_game_audio_device(&sess.entry_id);
             }
+            if sess.hdr_activated {
+                crate::sys_auto::release_hdr_for_game(&sess.entry_id);
+            }
+            if sess.display_mode_activated {
+                crate::sys_auto::release_display_mode_for_game(&sess.entry_id);
+            }
+            if sess.focus_audio_activated {
+                crate::sys_auto::release_focus_audio_for_game(&sess.entry_id);
+            }
+            if let Some(ref comp_exe) = sess.companion_close_exe {
+                let _ = force_kill_by_exe_name(comp_exe);
+            }
+            if let Some(save_dir) = sess.auto_backup_save_dir {
+                let eid = sess.entry_id.clone();
+                std::thread::Builder::new()
+                    .name("prismdeck-save-backup".to_string())
+                    .spawn(move || {
+                        let _ = crate::backup::backup_game_saves(&eid, &save_dir);
+                    })
+                    .ok();
+            }
             if let Some(ref post_cmd) = sess.post_exit_cmd {
                 if !post_cmd.trim().is_empty() {
                     run_hook_command_async(post_cmd.clone(), sess.working_dir.clone());
@@ -191,6 +217,12 @@ pub(crate) fn poll_tracked_sessions(
         if shared.running_entry_ids != running_ids {
             changed = true;
         }
+        let has_running = !running_ids.is_empty();
+        if !has_running && !shared.running_entry_ids.is_empty() && shared.discord_rpc_enabled {
+            crate::discord_ipc::clear_activity_async();
+        }
+        crate::sys_auto::sync_win_key_lock(shared.win_key_lock && has_running);
+        crate::sys_auto::sync_prevent_sleep(shared.prevent_sleep && has_running);
         shared.running_entry_ids = running_ids;
         shared.session_started_unix = session_started;
         shared.active_game_exes = active_exes;

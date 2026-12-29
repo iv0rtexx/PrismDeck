@@ -62,6 +62,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     is_open,
                     show_in_streams,
                     fullscreen_guard,
+                    audio_reactive_rim,
                     capture_backend,
                     is_dragging,
                     vp_log,
@@ -73,6 +74,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         s.is_open,
                         s.show_in_streams,
                         s.fullscreen_guard,
+                        s.audio_reactive_rim,
                         s.capture_backend,
                         s.is_dragging,
                         s.viewport_logical,
@@ -83,6 +85,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     Err(_) => (
                         false,
                         true,
+                        false,
                         false,
                         CaptureBackend::BitBlt,
                         false,
@@ -112,6 +115,16 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
 
                 if is_open {
+                    if audio_reactive_rim && ticks.is_multiple_of(2) {
+                        let peak = crate::sys_auto::get_audio_peak_level();
+                        if let Ok(mut s) = h.shared.lock() {
+                            let prev = s.audio_peak;
+                            s.audio_peak = prev * 0.55 + peak * 0.45;
+                            if (s.audio_peak - prev).abs() > 0.015 || s.audio_peak > 0.03 {
+                                wake = true;
+                            }
+                        }
+                    }
                     let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
                     if let Some(win_rc) = window_rect_physical(hwnd) {
                         let win_w_phys = (win_rc.2 - win_rc.0).max(1);
@@ -255,6 +268,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 } else {
                     wgc_session = None;
                     last_under_sig = None;
+                    if let Ok(mut s) = h.shared.lock() {
+                        s.audio_peak = 0.0;
+                    }
                     if last_inside {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);

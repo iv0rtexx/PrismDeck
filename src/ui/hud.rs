@@ -483,4 +483,204 @@ impl PrismDeckApp {
                 });
             });
     }
+
+    /// Liquid Glass Local Playtime Dashboard modal showing Top 5 most-played games
+    /// and a 30-day local activity heatmap calculated from `games.json`.
+    pub(crate) fn draw_playtime_dashboard(&mut self, ctx: &Context) {
+        let lang = self.config.language;
+        let (vp_w, vp_h) = self.vp_size();
+        let pill = self.current_pill_rect();
+        let style = self.glass_menu_style();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let (pivot, anchor) = match self.dock_edge {
+            DockEdge::Bottom => (
+                Align2::CENTER_BOTTOM,
+                Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).clamp(24.0, vp_h - 24.0)),
+            ),
+            DockEdge::Left => (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 12.0, vp_h * 0.5)),
+            DockEdge::Right => (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 12.0, vp_h * 0.5)),
+        };
+
+        let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let mut top_games: Vec<(String, u64, [u8; 3])> = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game && e.total_play_secs > 0)
+            .map(|e| (e.title.clone(), e.total_play_secs, e.accent_rgb))
+            .collect();
+        top_games.sort_by(|a, b| b.1.cmp(&a.1));
+        top_games.truncate(5);
+        let max_secs = top_games.first().map(|g| g.1).unwrap_or(1).max(1);
+        let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+
+        // Build 30-day activity map (combining `daily_play_secs` with `last_played_unix` fallback)
+        let mut day_map = self.config.daily_play_secs.clone();
+        for e in &self.config.entries {
+            if let Some(lp) = e.last_played_unix {
+                let k = crate::storage::unix_to_date_key(lp);
+                day_map.entry(k).or_insert(e.total_play_secs.min(3600));
+            }
+        }
+        let today_unix = now_unix();
+        let mut days_30: Vec<(String, u64)> = Vec::with_capacity(30);
+        for d in (0..30u64).rev() {
+            let ts = today_unix.saturating_sub(d * 86_400);
+            let k = crate::storage::unix_to_date_key(ts);
+            let secs = day_map.get(&k).copied().unwrap_or(0);
+            days_30.push((k, secs));
+        }
+        let max_day = days_30.iter().map(|(_, s)| *s).max().unwrap_or(1).max(1);
+
+        let area_resp = egui::Area::new(egui::Id::new("prismdeck_playtime_dashboard"))
+            .pivot(pivot)
+            .fixed_pos(anchor)
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(310.0);
+                        crate::ui::menus::paint_glass_menu_sheen(ui, style.sheen);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "Playtime Dashboard",
+                                    "لوحة وقت اللعب",
+                                ))
+                                .strong()
+                                .size(13.0)
+                                .color(style.title_accent),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("x").clicked() {
+                                    close_now = true;
+                                }
+                                ui.label(
+                                    egui::RichText::new(crate::storage::format_playtime(total_secs))
+                                        .size(11.0)
+                                        .color(style.muted),
+                                );
+                            });
+                        });
+                        crate::ui::menus::glass_divider(ui);
+
+                        ui.label(
+                            egui::RichText::new(tr(lang, "Top 5 Most-Played", "أكثر 5 ألعاب لعباً"))
+                                .strong()
+                                .size(11.0)
+                                .color(style.text),
+                        );
+                        ui.add_space(3.0);
+                        if top_games.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "No tracked playtime yet",
+                                    "لا يوجد وقت لعب مسجّل بعد",
+                                ))
+                                .size(10.5)
+                                .color(style.muted),
+                            );
+                        } else {
+                            for (title, secs, rgb) in &top_games {
+                                let frac = (*secs as f32 / max_secs as f32).clamp(0.05, 1.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(crate::ui::helpers::truncate_str(title, 22))
+                                            .size(11.0)
+                                            .color(style.text),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(crate::storage::format_playtime(*secs))
+                                                .size(10.5)
+                                                .color(style.muted),
+                                        );
+                                    });
+                                });
+                                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    bar_rect,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                );
+                                let fill_r = Rect::from_min_size(
+                                    bar_rect.min,
+                                    Vec2::new(bar_rect.width() * frac, bar_rect.height()),
+                                );
+                                ui.painter().rect_filled(
+                                    fill_r,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                                );
+                                ui.add_space(2.0);
+                            }
+                        }
+
+                        crate::ui::menus::glass_divider(ui);
+                        ui.label(
+                            egui::RichText::new(tr(lang, "30-Day Activity Heatmap", "خريطة نشاط 30 يوماً"))
+                                .strong()
+                                .size(11.0)
+                                .color(style.text),
+                        );
+                        ui.add_space(4.0);
+                        for row in days_30.chunks(10) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (date_key, secs) in row {
+                                    let intensity = if *secs == 0 {
+                                        0.0
+                                    } else {
+                                        (*secs as f32 / max_day as f32).clamp(0.22, 1.0)
+                                    };
+                                    let fill = if intensity <= 0.01 {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(
+                                            56,
+                                            189,
+                                            248,
+                                            (60.0 + intensity * 195.0).round() as u8,
+                                        )
+                                    };
+                                    let (cell, resp) =
+                                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                    ui.painter().rect_filled(cell, CornerRadius::same(5), fill);
+                                    resp.on_hover_text(format!(
+                                        "{date_key}: {}",
+                                        crate::storage::format_playtime(*secs)
+                                    ));
+                                }
+                            });
+                            ui.add_space(2.0);
+                        }
+                    });
+            });
+
+        if ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.expand(4.0).contains(p) {
+                    close_now = true;
+                }
+            }
+        }
+        if close_now {
+            self.playtime_dashboard_open = false;
+            ctx.request_repaint();
+        }
+    }
 }

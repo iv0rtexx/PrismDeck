@@ -159,6 +159,11 @@ impl PrismDeckApp {
             GlassTheme::Aurora => self.config.glass_tint.max(0.45),
             _ => self.config.glass_tint,
         };
+        let audio_boost = if self.config.audio_reactive_rim {
+            self.audio_peak_cache * 0.52
+        } else {
+            0.0
+        };
         let uniforms = GlassUniforms {
             rect: pill,
             radius: 30.0_f32.min(pill.width().min(pill.height()) * 0.48),
@@ -167,7 +172,7 @@ impl PrismDeckApp {
             cursor_local,
             cursor_active,
             accent_rgb,
-            accent_strength,
+            accent_strength: (accent_strength + audio_boost).clamp(0.0, 1.0),
             ripple_origin,
             ripple_progress,
             snapped_center: if self.drag_snapped_center { 1.0 } else { 0.0 },

@@ -5,14 +5,15 @@ use crate::i18n::{tr, Language};
 use crate::icons;
 use crate::storage::{
     format_playtime, guess_companion_launcher, remove_cached_icon, save_config, save_sgdb_key,
-    AppConfig, CaptureBackend, DockEdge, EntryCategory, GlassTheme, HotkeyConfig,
+    AppConfig, CaptureBackend, DockEdge, EntryCategory, GlassTheme, HotkeyConfig, SortOrder,
     DEFAULT_GAMEPAD_SUMMON_MASK,
 };
 use crate::ui::helpers::{ease_out_cubic, egui_key_to_vk, is_vertical_edge, truncate_str};
 use crate::win_utils::{
-    apply_stream_visibility, browse_folder, browse_icon_file, focus_window, force_kill_by_exe_name,
-    list_audio_output_devices, open_data_folder, open_folder_path, open_install_folder,
-    open_releases_page, rebind_global_hotkey, register_uri_protocol, set_autostart_enabled,
+    apply_stream_visibility, browse_folder, browse_game_file, browse_icon_file, focus_window,
+    force_kill_by_exe_name, list_audio_output_devices, open_data_folder, open_folder_path,
+    open_install_folder, open_path_or_file, open_releases_page, rebind_global_hotkey,
+    rebind_quick_resume_hotkey, register_uri_protocol, set_autostart_enabled,
     set_suppress_hotkey_in_fullscreen, unregister_uri_protocol,
 };
 use egui::{
@@ -534,6 +535,113 @@ impl PrismDeckApp {
                                     }
 
                                     glass_divider(ui);
+                                    let mut rim_val = self.config.audio_reactive_rim;
+                                    if ui
+                                        .checkbox(
+                                            &mut rim_val,
+                                            egui::RichText::new(tr(
+                                                lang,
+                                                "Audio-Reactive Glass Rim",
+                                                "حافة زجاجية متفاعلة مع الصوت",
+                                            ))
+                                            .size(11.0)
+                                            .color(style.text),
+                                        )
+                                        .changed()
+                                    {
+                                        self.config.audio_reactive_rim = rim_val;
+                                        if let Ok(mut s) = self.shared.lock() {
+                                            s.audio_reactive_rim = rim_val;
+                                            if !rim_val {
+                                                s.audio_peak = 0.0;
+                                            }
+                                        }
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    glass_divider(ui);
+                                    align_label(
+                                        ui,
+                                        is_rtl,
+                                        egui::RichText::new(tr(lang, "Glass Presets", "إعدادات الزجاج المحفوظة"))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.new_preset_buf)
+                                                .hint_text(tr(lang, "Preset name...", "اسم الإعداد..."))
+                                                .desired_width(134.0),
+                                        );
+                                        if side_chip(ui, &tr(lang, "Save", "حفظ"), false, 46.0) {
+                                            let pname = self.new_preset_buf.trim().to_string();
+                                            let final_name = if pname.is_empty() {
+                                                format!("Preset {}", self.config.glass_presets.len() + 1)
+                                            } else {
+                                                pname
+                                            };
+                                            self.config
+                                                .glass_presets
+                                                .retain(|p| !p.name.eq_ignore_ascii_case(&final_name));
+                                            self.config.glass_presets.push(crate::storage::GlassPreset {
+                                                name: final_name,
+                                                theme: self.config.glass_theme,
+                                                custom_hue: self.config.glass_custom_hue,
+                                                tint: self.config.glass_tint,
+                                                frost: self.config.glass_frost,
+                                            });
+                                            self.new_preset_buf.clear();
+                                            let _ = save_config(&self.config);
+                                            menu_btn_clicked = true;
+                                        }
+                                        if side_chip(ui, &tr(lang, "Copy", "نسخ"), false, 46.0) {
+                                            let preset = crate::storage::GlassPreset {
+                                                name: "Current".to_string(),
+                                                theme: self.config.glass_theme,
+                                                custom_hue: self.config.glass_custom_hue,
+                                                tint: self.config.glass_tint,
+                                                frost: self.config.glass_frost,
+                                            };
+                                            if let Ok(js) = serde_json::to_string(&preset) {
+                                                ctx.copy_text(js);
+                                                self.toast = Some((
+                                                    tr(lang, "Glass preset JSON copied", "تم نسخ إعداد الزجاج"),
+                                                    Instant::now(),
+                                                ));
+                                            }
+                                            menu_btn_clicked = true;
+                                        }
+                                    });
+                                    let mut load_preset: Option<crate::storage::GlassPreset> = None;
+                                    let mut del_preset: Option<String> = None;
+                                    for p in &self.config.glass_presets {
+                                        ui.horizontal(|ui| {
+                                            if side_chip(ui, &truncate_str(&p.name, 18), false, 194.0) {
+                                                load_preset = Some(p.clone());
+                                                menu_btn_clicked = true;
+                                            }
+                                            if ui.small_button("x").clicked() {
+                                                del_preset = Some(p.name.clone());
+                                                menu_btn_clicked = true;
+                                            }
+                                        });
+                                    }
+                                    if let Some(lp) = load_preset {
+                                        self.config.glass_theme = lp.theme;
+                                        self.config.glass_custom_hue = lp.custom_hue;
+                                        self.config.glass_tint = lp.tint;
+                                        self.config.glass_frost = lp.frost;
+                                        let _ = save_config(&self.config);
+                                        ctx.request_repaint();
+                                    }
+                                    if let Some(dp) = del_preset {
+                                        self.config.glass_presets.retain(|p| p.name != dp);
+                                        let _ = save_config(&self.config);
+                                        ctx.request_repaint();
+                                    }
+
+                                    glass_divider(ui);
                                     if menu_row(
                                         ui,
                                         lang,
@@ -736,6 +844,42 @@ impl PrismDeckApp {
                                     focus_window(self.hwnd_raw.load(Ordering::Relaxed));
                                     ctx.request_repaint();
                                 }
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &tr(lang, "Playtime Dashboard...", "لوحة وقت اللعب..."),
+                                    "30d",
+                                    style.title_accent,
+                                ) {
+                                    self.playtime_dashboard_open = true;
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+
+                                ui.add_space(2.0);
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new(tr(lang, "Sort Order", "ترتيب الألعاب"))
+                                        .size(10.0)
+                                        .color(style.muted),
+                                );
+                                ui.horizontal(|ui| {
+                                    let w = 61.0;
+                                    for (ord, en, ar) in [
+                                        (SortOrder::Custom, "Custom", "مخصص"),
+                                        (SortOrder::RecentlyPlayed, "Recent", "الأحدث"),
+                                        (SortOrder::MostPlayed, "Played", "الأكثر"),
+                                        (SortOrder::Alphabetical, "A-Z", "أ-ي"),
+                                    ] {
+                                        if side_chip(ui, &tr(lang, en, ar), self.config.sort_order == ord, w) {
+                                            self.config.sort_order = ord;
+                                            let _ = save_config(&self.config);
+                                            menu_btn_clicked = true;
+                                        }
+                                    }
+                                });
 
                                 glass_divider(ui);
                                 ui.horizontal(|ui| {
@@ -916,6 +1060,107 @@ impl PrismDeckApp {
                                         let _ = save_config(&self.config);
                                         menu_btn_clicked = true;
                                     }
+                                }
+                                let mut wkl_val = self.config.win_key_lock;
+                                if ui
+                                    .checkbox(
+                                        &mut wkl_val,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Win-Key Lock (In-Game)",
+                                            "قفل زر Windows (أثناء اللعب)",
+                                        ))
+                                        .color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.win_key_lock = wkl_val;
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.win_key_lock = wkl_val;
+                                    }
+                                    crate::sys_auto::sync_win_key_lock(
+                                        wkl_val && !self.running_ids_cache.is_empty(),
+                                    );
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let mut sleep_val = self.config.prevent_sleep;
+                                if ui
+                                    .checkbox(
+                                        &mut sleep_val,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Prevent Sleep (In-Game)",
+                                            "منع السكون (أثناء اللعب)",
+                                        ))
+                                        .color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.prevent_sleep = sleep_val;
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.prevent_sleep = sleep_val;
+                                    }
+                                    crate::sys_auto::sync_prevent_sleep(
+                                        sleep_val && !self.running_ids_cache.is_empty(),
+                                    );
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let mut qr_val = self.config.quick_resume_enabled;
+                                let qr_label = tr(
+                                    lang,
+                                    &format!("Quick-Resume ({})", self.config.quick_resume_hotkey.display()),
+                                    &format!("استئناف سريع ({})", self.config.quick_resume_hotkey.display()),
+                                );
+                                if ui
+                                    .checkbox(&mut qr_val, egui::RichText::new(qr_label).color(style.text))
+                                    .changed()
+                                {
+                                    self.config.quick_resume_enabled = qr_val;
+                                    rebind_quick_resume_hotkey(qr_val, self.config.quick_resume_hotkey);
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let mut smart_mon = self.config.smart_monitor_summon;
+                                if ui
+                                    .checkbox(
+                                        &mut smart_mon,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Smart Multi-Monitor Summon",
+                                            "استدعاء ذكي على شاشة المؤشر",
+                                        ))
+                                        .color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.smart_monitor_summon = smart_mon;
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let mut rpc_val = self.config.discord_rpc_enabled;
+                                if ui
+                                    .checkbox(
+                                        &mut rpc_val,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Discord Rich Presence (Local IPC)",
+                                            "حالة Discord (محلي IPC)",
+                                        ))
+                                        .color(style.text),
+                                    )
+                                    .changed()
+                                {
+                                    self.config.discord_rpc_enabled = rpc_val;
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.discord_rpc_enabled = rpc_val;
+                                    }
+                                    if !rpc_val {
+                                        crate::discord_ipc::clear_activity_async();
+                                    }
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
                                 }
                                 let mut uri_val = self.uri_protocol_cached;
                                 if ui
@@ -1357,6 +1602,33 @@ impl PrismDeckApp {
                                     keep_open = false;
                                 }
 
+                                let pin_lbl = if entry.pinned {
+                                    tr(lang, "Unpin from Front", "إلغاء التثبيت")
+                                } else {
+                                    tr(lang, "Pin to Front", "تثبيت في المقدمة")
+                                };
+                                if !entry.notes.trim().is_empty() {
+                                    align_label(
+                                        ui,
+                                        is_rtl,
+                                        egui::RichText::new(truncate_str(entry.notes.trim(), 34))
+                                            .italics()
+                                            .size(10.0)
+                                            .color(Color32::from_rgb(167, 210, 245)),
+                                    );
+                                }
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &pin_lbl,
+                                    if entry.pinned { "*" } else { "" },
+                                    Color32::from_rgb(250, 204, 21),
+                                ) {
+                                    entry.pinned = !entry.pinned;
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
                                 if menu_row(
                                     ui,
                                     lang,
@@ -1408,6 +1680,49 @@ impl PrismDeckApp {
                                                     "Save folder not found",
                                                     "لم يُعثر على مجلد الحفظ",
                                                 ),
+                                                Instant::now(),
+                                            ));
+                                        }
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if !save_d.trim().is_empty()
+                                        && menu_row(
+                                            ui,
+                                            lang,
+                                            &tr(lang, "Backup Saves Now", "نسخ الحفظ الآن"),
+                                            "ZIP",
+                                            Color32::from_rgb(167, 243, 208),
+                                        )
+                                    {
+                                        match crate::backup::backup_game_saves(&entry.id, save_d) {
+                                            Ok(_) => {
+                                                self.toast = Some((
+                                                    tr(lang, "Save backup created (last 3 kept)", "تم نسخ ملفات الحفظ"),
+                                                    Instant::now(),
+                                                ));
+                                            }
+                                            Err(e) => {
+                                                self.toast = Some((format!("Backup failed: {e}"), Instant::now()));
+                                            }
+                                        }
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                }
+                                if let Some(ref cfg_d) = entry.config_dir {
+                                    if !cfg_d.trim().is_empty()
+                                        && menu_row(
+                                            ui,
+                                            lang,
+                                            &tr(lang, "Open Config / Mods", "فتح الإعدادات / المودات"),
+                                            "",
+                                            Color32::from_rgb(210, 222, 242),
+                                        )
+                                    {
+                                        if !open_path_or_file(cfg_d) {
+                                            self.toast = Some((
+                                                tr(lang, "Config / Mods path not found", "لم يُعثر على المسار"),
                                                 Instant::now(),
                                             ));
                                         }
@@ -1534,6 +1849,35 @@ impl PrismDeckApp {
                                     focus_window(hwnd_owner);
                                     ctx.request_repaint();
                                 }
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &tr(lang, "Config / Mods...", "الإعدادات / المودات..."),
+                                    "",
+                                    Color32::from_rgb(220, 230, 246),
+                                ) {
+                                    menu.mode = MenuMode::EditConfigDir;
+                                    menu.input_buf = entry.config_dir.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                let notes_hint = if entry.notes.trim().is_empty() { "" } else { "Set" };
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &tr(lang, "Quick Notes...", "ملاحظات سريعة..."),
+                                    notes_hint,
+                                    Color32::from_rgb(220, 230, 246),
+                                ) {
+                                    menu.mode = MenuMode::EditNotes;
+                                    menu.input_buf = entry.notes.clone();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
                                 let off_txt = tr(lang, "Off", "معطّل");
                                 let sweeper_hint = entry
                                     .auto_close_launcher
@@ -1616,6 +1960,73 @@ impl PrismDeckApp {
                                     dirty = true;
                                     menu_btn_clicked = true;
                                 }
+                                if ui
+                                    .checkbox(
+                                        &mut entry.enable_hdr,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Auto Windows HDR",
+                                            "تفعيل HDR تلقائياً",
+                                        ))
+                                        .size(11.3)
+                                        .color(Color32::from_rgb(220, 230, 246)),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                }
+                                if !entry.is_uri {
+                                    if ui
+                                        .checkbox(
+                                            &mut entry.disable_fso,
+                                            egui::RichText::new(tr(
+                                                lang,
+                                                "Disable Fullscreen Opt. (FSO)",
+                                                "تعطيل تحسينات ملء الشاشة",
+                                            ))
+                                            .size(11.3)
+                                            .color(Color32::from_rgb(220, 230, 246)),
+                                        )
+                                        .changed()
+                                    {
+                                        let _ = crate::sys_auto::set_disable_fso_for_exe(
+                                            &entry.target,
+                                            entry.disable_fso,
+                                        );
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
+                                }
+                                let dm_hint = if entry.display_mode.is_some()
+                                    || entry.cpu_affinity_mask.is_some()
+                                {
+                                    tr(lang, "Set", "مضبوط")
+                                } else {
+                                    tr(lang, "Off", "معطّل")
+                                };
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &tr(lang, "Display & CPU Affinity...", "الشاشة وأنوية المعالج..."),
+                                    &dm_hint,
+                                    Color32::from_rgb(220, 230, 246),
+                                ) {
+                                    let dm_str = entry
+                                        .display_mode
+                                        .map(|d| format!("{}x{}@{}", d.width, d.height, d.refresh_hz))
+                                        .unwrap_or_default();
+                                    let aff_str = entry
+                                        .cpu_affinity_mask
+                                        .map(|m| format!("0x{m:X}"))
+                                        .unwrap_or_default();
+                                    menu.input_buf = format!("{dm_str} | {aff_str}");
+                                    menu.mode = MenuMode::EditDisplayAffinity;
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
                                 let audio_hint = entry
                                     .audio_output_device_name
                                     .as_deref()
@@ -1632,6 +2043,65 @@ impl PrismDeckApp {
                                     menu.mode = MenuMode::EditAudioDevice;
                                     menu_btn_clicked = true;
                                     ctx.request_repaint();
+                                }
+                                let comp_hint = entry
+                                    .companion_app
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(|_| tr(lang, "Set", "مضبوط"))
+                                    .unwrap_or_else(|| tr(lang, "Off", "معطّل"));
+                                if menu_row(
+                                    ui,
+                                    lang,
+                                    &tr(lang, "Companion App...", "تطبيق مرافق..."),
+                                    &comp_hint,
+                                    Color32::from_rgb(220, 230, 246),
+                                ) {
+                                    menu.mode = MenuMode::EditCompanionApp;
+                                    menu.input_buf = entry.companion_app.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut entry.focus_audio,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Focus Audio (Duck Others)",
+                                            "تركيز الصوت (خفض البقية)",
+                                        ))
+                                        .size(11.3)
+                                        .color(Color32::from_rgb(220, 230, 246)),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                }
+                                if entry
+                                    .save_dir
+                                    .as_deref()
+                                    .map(|s| !s.trim().is_empty())
+                                    .unwrap_or(false)
+                                {
+                                    if ui
+                                        .checkbox(
+                                            &mut entry.auto_backup_saves,
+                                            egui::RichText::new(tr(
+                                                lang,
+                                                "Auto-Backup Saves on Exit",
+                                                "نسخ الحفظ تلقائياً عند الإغلاق",
+                                            ))
+                                            .size(11.3)
+                                            .color(Color32::from_rgb(220, 230, 246)),
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
                                 }
                                 ui.horizontal(|ui| {
                                     if side_chip(
@@ -2031,6 +2501,96 @@ impl PrismDeckApp {
                                     }
                                 });
                             }
+                            MenuMode::EditConfigDir => {
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "Config / Mods Folder or .ini Path",
+                                        "مجلد المودات أو ملف الإعدادات (.ini)",
+                                    ))
+                                    .size(11.5)
+                                    .color(Color32::from_gray(190)),
+                                );
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut menu.input_buf)
+                                        .desired_width(204.0),
+                                );
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr(lang, "Browse...", "تصفح...")).clicked() {
+                                        if let Some(folder) =
+                                            browse_folder(hwnd_owner, "Select Config / Mods Folder")
+                                        {
+                                            menu.input_buf = folder.to_string_lossy().to_string();
+                                        }
+                                        menu_btn_clicked = true;
+                                    }
+                                    if ui.button(tr(lang, "Save", "حفظ")).clicked()
+                                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        let val = menu.input_buf.trim();
+                                        entry.config_dir = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Cancel", "إلغاء")).clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditNotes => {
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "Quick Notes (mods, codes, progress)",
+                                        "ملاحظات سريعة (مودات، أكواد، تقدم)",
+                                    ))
+                                    .size(11.5)
+                                    .color(Color32::from_gray(190)),
+                                );
+                                let te = ui.add(
+                                    egui::TextEdit::multiline(&mut menu.input_buf)
+                                        .desired_rows(3)
+                                        .desired_width(208.0),
+                                );
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr(lang, "Save", "حفظ")).clicked() {
+                                        entry.notes = menu.input_buf.trim().to_string();
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Clear", "مسح")).clicked() {
+                                        entry.notes.clear();
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Cancel", "إلغاء")).clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
                             MenuMode::EditSweeper => {
                                 align_label(
                                     ui,
@@ -2246,6 +2806,126 @@ impl PrismDeckApp {
                                             }
                                         }
                                     });
+                            }
+                            MenuMode::EditDisplayAffinity => {
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "Display Mode | CPU Mask",
+                                        "دقة الشاشة | قناع المعالج",
+                                    ))
+                                    .size(11.5)
+                                    .color(Color32::from_gray(205)),
+                                );
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new("e.g. 1920x1080@144 | 0xFF")
+                                        .size(9.5)
+                                        .color(Color32::from_rgb(138, 152, 182)),
+                                );
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut menu.input_buf)
+                                        .desired_width(204.0),
+                                );
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr(lang, "Save", "حفظ")).clicked()
+                                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        let parts: Vec<&str> = menu.input_buf.split('|').collect();
+                                        let dm_raw = parts.first().copied().unwrap_or("").trim();
+                                        let aff_raw = parts.get(1).copied().unwrap_or("").trim();
+
+                                        entry.display_mode = parse_display_mode_str(dm_raw);
+                                        entry.cpu_affinity_mask = parse_affinity_mask_str(aff_raw);
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Clear", "مسح")).clicked() {
+                                        entry.display_mode = None;
+                                        entry.cpu_affinity_mask = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Cancel", "إلغاء")).clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditCompanionApp => {
+                                align_label(
+                                    ui,
+                                    is_rtl,
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        "Companion App (.exe to launch with game)",
+                                        "تطبيق مرافق (يُشغّل مع اللعبة)",
+                                    ))
+                                    .size(11.5)
+                                    .color(Color32::from_gray(205)),
+                                );
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut menu.input_buf)
+                                        .desired_width(204.0),
+                                );
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut entry.companion_close_on_exit,
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Close companion when game exits",
+                                            "إغلاق التطبيق عند خروج اللعبة",
+                                        ))
+                                        .size(10.8)
+                                        .color(Color32::from_rgb(200, 214, 238)),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr(lang, "Browse...", "تصفح...")).clicked() {
+                                        if let Some(p) = browse_game_file(hwnd_owner) {
+                                            menu.input_buf = p.to_string_lossy().to_string();
+                                        }
+                                        menu_btn_clicked = true;
+                                    }
+                                    if ui.button(tr(lang, "Save", "حفظ")).clicked()
+                                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        let val = menu.input_buf.trim();
+                                        entry.companion_app = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button(tr(lang, "Clear", "مسح")).clicked() {
+                                        entry.companion_app = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
                             }
                             MenuMode::ConfirmReset => {
                                 align_label(
@@ -2655,4 +3335,43 @@ pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32
         },
     );
     resp.clicked()
+}
+
+fn parse_display_mode_str(raw: &str) -> Option<crate::storage::DisplayModeOverride> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (res_part, hz_part) = match s.split_once('@') {
+        Some((r, h)) => (r.trim(), h.trim()),
+        None => (s, ""),
+    };
+    let refresh_hz = hz_part.parse::<u32>().unwrap_or(0);
+    let (width, height) = if let Some((w, h)) = res_part.split_once(['x', 'X']) {
+        (w.trim().parse::<u32>().unwrap_or(0), h.trim().parse::<u32>().unwrap_or(0))
+    } else {
+        (0, 0)
+    };
+    if width == 0 && height == 0 && refresh_hz == 0 {
+        None
+    } else {
+        Some(crate::storage::DisplayModeOverride {
+            width,
+            height,
+            refresh_hz,
+        })
+    }
+}
+
+fn parse_affinity_mask_str(raw: &str) -> Option<usize> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parsed = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        usize::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<usize>().ok()
+    };
+    parsed.filter(|&m| m > 0)
 }

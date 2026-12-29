@@ -10,6 +10,16 @@ pub enum EntryCategory {
     Launcher,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DisplayModeOverride {
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub refresh_hz: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub id: String,
@@ -40,6 +50,12 @@ pub struct GameEntry {
     #[serde(default)]
     pub manual_tags: bool,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub config_dir: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
     pub run_as_admin: bool,
     #[serde(default)]
     pub high_priority: bool,
@@ -57,6 +73,22 @@ pub struct GameEntry {
     pub audio_output_device_id: Option<String>,
     #[serde(default)]
     pub audio_output_device_name: Option<String>,
+    #[serde(default)]
+    pub enable_hdr: bool,
+    #[serde(default)]
+    pub disable_fso: bool,
+    #[serde(default)]
+    pub display_mode: Option<DisplayModeOverride>,
+    #[serde(default)]
+    pub cpu_affinity_mask: Option<usize>,
+    #[serde(default)]
+    pub companion_app: Option<String>,
+    #[serde(default)]
+    pub companion_close_on_exit: bool,
+    #[serde(default)]
+    pub focus_audio: bool,
+    #[serde(default)]
+    pub auto_backup_saves: bool,
     #[serde(default)]
     pub total_play_secs: u64,
     #[serde(default)]
@@ -117,6 +149,24 @@ pub enum CaptureBackend {
     #[default]
     BitBlt,
     Wgc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlassPreset {
+    pub name: String,
+    pub theme: GlassTheme,
+    pub custom_hue: f32,
+    pub tint: f32,
+    pub frost: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SortOrder {
+    #[default]
+    Custom,
+    RecentlyPlayed,
+    MostPlayed,
+    Alphabetical,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -314,9 +364,29 @@ pub struct AppConfig {
     #[serde(default)]
     pub suppress_hotkey_in_fullscreen: bool,
     #[serde(default)]
+    pub win_key_lock: bool,
+    #[serde(default)]
+    pub prevent_sleep: bool,
+    #[serde(default)]
+    pub smart_monitor_summon: bool,
+    #[serde(default)]
+    pub audio_reactive_rim: bool,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub glass_presets: Vec<GlassPreset>,
+    #[serde(default)]
+    pub daily_play_secs: std::collections::HashMap<String, u64>,
+    #[serde(default)]
     pub capture_backend: CaptureBackend,
     #[serde(default)]
     pub hotkey: HotkeyConfig,
+    #[serde(default)]
+    pub quick_resume_enabled: bool,
+    #[serde(default = "default_quick_resume_hotkey")]
+    pub quick_resume_hotkey: HotkeyConfig,
+    #[serde(default)]
+    pub sort_order: SortOrder,
     #[serde(default = "default_gamepad_summon_mask")]
     pub gamepad_summon_mask: u16,
     #[serde(default)]
@@ -339,6 +409,15 @@ pub struct AppConfig {
     pub entries: Vec<GameEntry>,
 }
 
+fn default_quick_resume_hotkey() -> HotkeyConfig {
+    HotkeyConfig {
+        ctrl: false,
+        alt: true,
+        shift: true,
+        vk: 0x47, // Alt+Shift+G
+    }
+}
+
 fn default_collections() -> Vec<String> {
     vec![
         "Shooter".to_string(),
@@ -357,8 +436,18 @@ impl Default for AppConfig {
             show_in_streams: true,
             fullscreen_guard: false,
             suppress_hotkey_in_fullscreen: false,
+            win_key_lock: false,
+            prevent_sleep: false,
+            smart_monitor_summon: false,
+            audio_reactive_rim: false,
+            discord_rpc_enabled: false,
+            glass_presets: Vec::new(),
+            daily_play_secs: std::collections::HashMap::new(),
             capture_backend: CaptureBackend::BitBlt,
             hotkey: HotkeyConfig::default(),
+            quick_resume_enabled: false,
+            quick_resume_hotkey: default_quick_resume_hotkey(),
+            sort_order: SortOrder::Custom,
             gamepad_summon_mask: DEFAULT_GAMEPAD_SUMMON_MASK,
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
@@ -394,6 +483,21 @@ pub fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Converts a Unix timestamp (seconds) to a UTC `YYYY-MM-DD` date key for the local 30-day heatmap.
+pub fn unix_to_date_key(unix_secs: u64) -> String {
+    let z = (unix_secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 pub fn exe_dir() -> PathBuf {

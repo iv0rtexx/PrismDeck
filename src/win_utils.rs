@@ -75,9 +75,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const HOTKEY_ID: i32 = 0x5044;
+const RESUME_HOTKEY_ID: i32 = 0x5045;
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_WAKE_EXISTING: u32 = WM_APP + 43;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 44;
+const WM_REBIND_RESUME_HOTKEY: u32 = WM_APP + 45;
 const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE: usize = 1001;
@@ -101,6 +103,7 @@ pub enum ShellAction {
     AddGame,
     Center,
     ToggleAutostart,
+    QuickResume,
     LaunchGame(String),
     Quit,
 }
@@ -110,6 +113,7 @@ static HOTKEY_CB: OnceLock<Arc<dyn Fn(bool) + Send + Sync + 'static>> = OnceLock
 static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
 static TRAY_HWND: OnceLock<isize> = OnceLock::new();
 static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
+static RESUME_HOTKEY_STATE: OnceLock<Mutex<(bool, HotkeyConfig)>> = OnceLock::new();
 static SUPPRESS_HOTKEY_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static POWER_PLAN_STATE: OnceLock<Mutex<PowerPlanGuard>> = OnceLock::new();
 static AUDIO_DEVICE_STATE: OnceLock<Mutex<AudioDeviceGuard>> = OnceLock::new();
@@ -1552,6 +1556,48 @@ pub fn open_data_folder() {
     let _ = open_folder_path(&dir.to_string_lossy());
 }
 
+/// Updates the optional Quick-Resume global hotkey (e.g. Alt+Shift+G) on the shell thread.
+pub fn rebind_quick_resume_hotkey(enabled: bool, hk: HotkeyConfig) {
+    let st = RESUME_HOTKEY_STATE.get_or_init(|| Mutex::new((enabled, hk)));
+    if let Ok(mut g) = st.lock() {
+        *g = (enabled, hk);
+    }
+    if let Some(&raw) = TRAY_HWND.get() {
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd_from_isize(raw), WM_REBIND_RESUME_HOTKEY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Opens either a file (with default app, e.g. `.ini`) or a folder in Explorer.
+pub fn open_path_or_file(path_str: &str) -> bool {
+    let trimmed = path_str.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    if !p.exists() {
+        return false;
+    }
+    if p.is_dir() {
+        return open_folder_path(trimmed);
+    }
+    unsafe {
+        let path_w = HSTRING::from(trimmed);
+        let res = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (res.0 as isize) > 32
+    }
+}
+
 /// Runs a dedicated Win32 message thread owning BOTH the customizable global hotkey
 /// and the PrismDeck system tray icon + popup menu.
 pub fn start_shell_thread(
@@ -1607,6 +1653,14 @@ pub fn start_shell_thread(
             .is_ok();
             on_hotkey_status(hk_ok);
 
+            if let Some(st) = RESUME_HOTKEY_STATE.get() {
+                if let Ok(g) = st.lock() {
+                    if g.0 {
+                        let _ = RegisterHotKey(hwnd, RESUME_HOTKEY_ID, hk_modifiers(g.1), g.1.vk);
+                    }
+                }
+            }
+
             let tray_icon = create_prism_tray_icon();
             let mut nid = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -1630,6 +1684,14 @@ pub fn start_shell_thread(
                             cb(ShellAction::Toggle);
                         }
                     }
+                } else if msg.message == WM_HOTKEY && msg.wParam.0 == RESUME_HOTKEY_ID as usize {
+                    let suppress = SUPPRESS_HOTKEY_FULLSCREEN.load(AtomicOrdering::Relaxed)
+                        && is_exclusive_fullscreen();
+                    if !suppress {
+                        if let Some(cb) = ACTION_CB.get() {
+                            cb(ShellAction::QuickResume);
+                        }
+                    }
                 } else if msg.message == WM_REBIND_HOTKEY {
                     let hk = CURRENT_HOTKEY
                         .get()
@@ -1642,6 +1704,15 @@ pub fn start_shell_thread(
                     if let Some(cb) = HOTKEY_CB.get() {
                         cb(ok);
                     }
+                } else if msg.message == WM_REBIND_RESUME_HOTKEY {
+                    let _ = UnregisterHotKey(hwnd, RESUME_HOTKEY_ID);
+                    if let Some(st) = RESUME_HOTKEY_STATE.get() {
+                        if let Ok(g) = st.lock() {
+                            if g.0 {
+                                let _ = RegisterHotKey(hwnd, RESUME_HOTKEY_ID, hk_modifiers(g.1), g.1.vk);
+                            }
+                        }
+                    }
                 }
                 let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
                 windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
@@ -1652,6 +1723,7 @@ pub fn start_shell_thread(
                 let _ = DestroyIcon(tray_icon);
             }
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+            let _ = UnregisterHotKey(hwnd, RESUME_HOTKEY_ID);
         })
         .ok();
 }
@@ -1888,6 +1960,9 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 tag: None,
                 tags: Vec::new(),
                 manual_tags: false,
+                pinned: false,
+                config_dir: None,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
@@ -1897,6 +1972,14 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 auto_high_perf_power: false,
                 audio_output_device_id: None,
                 audio_output_device_name: None,
+                enable_hdr: false,
+                disable_fso: false,
+                display_mode: None,
+                cpu_affinity_mask: None,
+                companion_app: None,
+                companion_close_on_exit: false,
+                focus_audio: false,
+                auto_backup_saves: false,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -1979,6 +2062,9 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 tag: None,
                 tags: Vec::new(),
                 manual_tags: false,
+                pinned: false,
+                config_dir: None,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
@@ -1988,6 +2074,14 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 auto_high_perf_power: false,
                 audio_output_device_id: None,
                 audio_output_device_name: None,
+                enable_hdr: false,
+                disable_fso: false,
+                display_mode: None,
+                cpu_affinity_mask: None,
+                companion_app: None,
+                companion_close_on_exit: false,
+                focus_audio: false,
+                auto_backup_saves: false,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -2052,6 +2146,9 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         tag: None,
         tags: Vec::new(),
         manual_tags: false,
+        pinned: false,
+        config_dir: None,
+        notes: String::new(),
         run_as_admin: false,
         high_priority: false,
         save_dir: None,
@@ -2061,6 +2158,14 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         auto_high_perf_power: false,
         audio_output_device_id: None,
         audio_output_device_name: None,
+        enable_hdr: false,
+        disable_fso: false,
+        display_mode: None,
+        cpu_affinity_mask: None,
+        companion_app: None,
+        companion_close_on_exit: false,
+        focus_audio: false,
+        auto_backup_saves: false,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,
@@ -2171,6 +2276,11 @@ pub fn launch_entry(entry: &GameEntry) -> Result<LaunchResult, String> {
         unsafe {
             let handle = HANDLE(child.as_raw_handle());
             let _ = SetPriorityClass(handle, HIGH_PRIORITY_CLASS);
+        }
+    }
+    if let Some(mask) = entry.cpu_affinity_mask {
+        if mask > 0 {
+            let _ = crate::sys_auto::apply_cpu_affinity_by_pid(child.id(), mask);
         }
     }
     let job = assign_to_new_job(&child);

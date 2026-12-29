@@ -7,7 +7,7 @@ use crate::scanner;
 use crate::sessions::{SweepCoordinator, TrackedSession};
 use crate::storage::{
     now_unix, save_config, AppConfig, BottomAnchor, CaptureBackend, DockEdge, EntryCategory,
-    GameEntry, GlassTheme,
+    GameEntry, GlassTheme, SortOrder,
 };
 use crate::ui::helpers::{
     is_vertical_edge, spring_step, viewport_logical_for_work_area, window_top_left_for,
@@ -22,7 +22,7 @@ use crate::win_utils::{
     clamp_bottom_anchor, cursor_pos, focus_window, hide_window_for_capture, is_autostart_enabled,
     is_uri_protocol_registered, launch_entry, monitor_bounds_for_point,
     monitor_dpi_scale_for_point, primary_work_area, raise_topmost, rebind_global_hotkey,
-    release_game_audio_device, release_high_perf_power_plan, resolve_dropped_path,
+    rebind_quick_resume_hotkey, release_game_audio_device, release_high_perf_power_plan, resolve_dropped_path,
     restore_audio_device_if_active, restore_power_plan_if_active, run_hook_command_async,
     set_autostart_enabled, set_suppress_hotkey_in_fullscreen, set_window_bounds_physical,
     set_window_pos_physical, show_window_after_capture, start_shell_thread, work_area_for_point,
@@ -46,6 +46,11 @@ pub(crate) struct SharedState {
     pub(crate) is_open: bool,
     pub(crate) show_in_streams: bool,
     pub(crate) fullscreen_guard: bool,
+    pub(crate) win_key_lock: bool,
+    pub(crate) prevent_sleep: bool,
+    pub(crate) audio_reactive_rim: bool,
+    pub(crate) discord_rpc_enabled: bool,
+    pub(crate) audio_peak: f32,
     pub(crate) capture_backend: CaptureBackend,
     pub(crate) is_dragging: bool,
     pub(crate) viewport_logical: [f32; 2],
@@ -90,10 +95,14 @@ pub(crate) enum MenuMode {
     EditTrackedExe,
     EditTag,
     EditSaveDir,
+    EditConfigDir,
+    EditNotes,
     EditSweeper,
     EditPreLaunch,
     EditPostExit,
     EditAudioDevice,
+    EditDisplayAffinity,
+    EditCompanionApp,
     ConfirmReset,
 }
 
@@ -151,6 +160,9 @@ pub(crate) struct PrismDeckApp {
     pub(crate) collections_pill_anim: f32,
     pub(crate) collections_pill_reveal_until: Option<Instant>,
     pub(crate) collections_pill_hovered: bool,
+    pub(crate) audio_peak_cache: f32,
+    pub(crate) playtime_dashboard_open: bool,
+    pub(crate) new_preset_buf: String,
 
     // Toggle-only visibility state
     pub(crate) dock_edge: DockEdge,
@@ -298,6 +310,11 @@ impl PrismDeckApp {
             is_open: true,
             show_in_streams: config.show_in_streams,
             fullscreen_guard: config.fullscreen_guard,
+            win_key_lock: config.win_key_lock,
+            prevent_sleep: config.prevent_sleep,
+            audio_reactive_rim: config.audio_reactive_rim,
+            discord_rpc_enabled: config.discord_rpc_enabled,
+            audio_peak: 0.0,
             capture_backend: config.capture_backend,
             viewport_logical: [vp_w, vp_h],
             ..Default::default()
@@ -318,6 +335,7 @@ impl PrismDeckApp {
             let _ = save_config(&config);
         }
 
+        rebind_quick_resume_hotkey(config.quick_resume_enabled, config.quick_resume_hotkey);
         {
             let shared_sh = Arc::clone(&shared);
             let hwnd_sh = Arc::clone(&hwnd_raw);
@@ -332,6 +350,7 @@ impl PrismDeckApp {
                         ShellAction::Toggle
                             | ShellAction::AddGame
                             | ShellAction::Center
+                            | ShellAction::QuickResume
                             | ShellAction::LaunchGame(_)
                             | ShellAction::Quit
                     );
@@ -434,6 +453,9 @@ impl PrismDeckApp {
             collections_pill_anim: 0.0,
             collections_pill_reveal_until: None,
             collections_pill_hovered: false,
+            audio_peak_cache: 0.0,
+            playtime_dashboard_open: false,
+            new_preset_buf: String::new(),
             dock_edge: edge,
             is_open: true,
             window_hidden: false,
@@ -796,7 +818,8 @@ impl PrismDeckApp {
 
     pub(crate) fn visible_games(&self) -> Vec<GameEntry> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        self.config
+        let mut games: Vec<GameEntry> = self
+            .config
             .entries
             .iter()
             .filter(|e| e.category == EntryCategory::Game)
@@ -806,7 +829,24 @@ impl PrismDeckApp {
             })
             .filter(|e| q.is_empty() || e.title.to_ascii_lowercase().contains(&q))
             .cloned()
-            .collect()
+            .collect();
+
+        // Pinned games always stay at the front; within pinned/unpinned apply SortOrder.
+        games.sort_by(|a, b| {
+            b.pinned.cmp(&a.pinned).then_with(|| match self.config.sort_order {
+                SortOrder::Custom => std::cmp::Ordering::Equal,
+                SortOrder::RecentlyPlayed => b
+                    .last_played_unix
+                    .unwrap_or(0)
+                    .cmp(&a.last_played_unix.unwrap_or(0)),
+                SortOrder::MostPlayed => b.total_play_secs.cmp(&a.total_play_secs),
+                SortOrder::Alphabetical => a
+                    .title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase()),
+            })
+        });
+        games
     }
 
     pub(crate) fn unique_tags(&self) -> Vec<String> {
@@ -916,15 +956,18 @@ impl PrismDeckApp {
             }
             self.running_ids_cache = s.running_entry_ids.clone();
             self.session_unix_cache = s.session_started_unix.clone();
+            self.audio_peak_cache = s.audio_peak;
             if s.hotkey_ready {
                 self.hotkey_warning = !s.hotkey_ok;
             }
             if !s.playtime_deltas.is_empty() {
                 let deltas = std::mem::take(&mut s.playtime_deltas);
+                let today_key = crate::storage::unix_to_date_key(now_unix());
                 for (id, secs) in deltas {
                     if let Some(entry) = self.config.entries.iter_mut().find(|e| e.id == id) {
                         entry.total_play_secs = entry.total_play_secs.saturating_add(secs);
                         entry.last_played_unix = Some(now_unix());
+                        *self.config.daily_play_secs.entry(today_key.clone()).or_insert(0) += secs;
                         dirty = true;
                     }
                 }
@@ -967,6 +1010,25 @@ impl PrismDeckApp {
                     let next = !is_autostart_enabled();
                     if set_autostart_enabled(next).is_ok() {
                         self.autostart_cached = next;
+                    }
+                }
+                ShellAction::QuickResume => {
+                    if let Some(last_id) = self
+                        .config
+                        .entries
+                        .iter()
+                        .filter(|e| e.category == EntryCategory::Game && e.last_played_unix.is_some())
+                        .max_by_key(|e| e.last_played_unix.unwrap_or(0))
+                        .map(|e| e.id.clone())
+                    {
+                        let was_open = self.is_open;
+                        let origin = self.current_pill_rect().center();
+                        self.launch_game(&last_id, origin);
+                        if !was_open {
+                            // Keep dock closed/hidden when Quick-Resume is triggered while hidden!
+                            self.launching = None;
+                            self.set_open(false, ctx);
+                        }
                     }
                 }
                 ShellAction::LaunchGame(target_id) => {
@@ -1160,6 +1222,56 @@ impl PrismDeckApp {
         } else {
             false
         };
+        let hdr_activated = if entry.enable_hdr {
+            crate::sys_auto::activate_hdr_for_game(&entry.id)
+        } else {
+            false
+        };
+        let display_mode_activated = if let Some(dm) = entry.display_mode {
+            crate::sys_auto::activate_display_mode_for_game(&entry.id, dm)
+        } else {
+            false
+        };
+        let companion_close_exe = if let Some(ref comp_path) = entry.companion_app {
+            let trimmed = comp_path.trim().trim_matches('"');
+            if !trimmed.is_empty() && Path::new(trimmed).exists() {
+                let mut c = std::process::Command::new(trimmed);
+                if let Some(parent) = Path::new(trimmed).parent() {
+                    c.current_dir(parent);
+                }
+                let _ = c.spawn();
+                if entry.companion_close_on_exit {
+                    Path::new(trimmed)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let focus_audio_activated = if entry.focus_audio {
+            let gexe = entry
+                .tracked_process
+                .as_deref()
+                .or(entry.exe_name.as_deref());
+            crate::sys_auto::activate_focus_audio_for_game(&entry.id, gexe)
+        } else {
+            false
+        };
+        let auto_backup_save_dir = if entry.auto_backup_saves {
+            entry
+                .save_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        };
 
         match launch_entry(&entry) {
             Ok(result) => {
@@ -1195,6 +1307,11 @@ impl PrismDeckApp {
                             working_dir: entry.working_dir.clone(),
                             high_perf_power: power_activated,
                             custom_audio_device: audio_switched,
+                            hdr_activated,
+                            display_mode_activated,
+                            focus_audio_activated,
+                            companion_close_exe,
+                            auto_backup_save_dir,
                             seen_process_alive: seen_alive,
                             started_at: now,
                             started_unix: start_unix,
@@ -1204,6 +1321,12 @@ impl PrismDeckApp {
                     }
                     self.running_ids_cache.insert(entry.id.clone());
                     self.session_unix_cache.insert(entry.id.clone(), start_unix);
+                    if self.config.win_key_lock {
+                        crate::sys_auto::sync_win_key_lock(true);
+                    }
+                    if self.config.prevent_sleep {
+                        crate::sys_auto::sync_prevent_sleep(true);
+                    }
                 } else {
                     if power_activated {
                         release_high_perf_power_plan(&entry.id);
@@ -1211,13 +1334,25 @@ impl PrismDeckApp {
                     if audio_switched {
                         release_game_audio_device(&entry.id);
                     }
+                    if hdr_activated {
+                        crate::sys_auto::release_hdr_for_game(&entry.id);
+                    }
+                    if display_mode_activated {
+                        crate::sys_auto::release_display_mode_for_game(&entry.id);
+                    }
+                    if focus_audio_activated {
+                        crate::sys_auto::release_focus_audio_for_game(&entry.id);
+                    }
                 }
 
                 self.launching = Some(LaunchingInfo {
-                    title: entry.title,
+                    title: entry.title.clone(),
                     accent,
                     started: now,
                 });
+                if self.config.discord_rpc_enabled {
+                    crate::discord_ipc::set_activity_async(entry.title, start_unix);
+                }
                 self.entry_menu = None;
                 self.dock_menu_pos = None;
             }
@@ -1227,6 +1362,15 @@ impl PrismDeckApp {
                 }
                 if audio_switched {
                     release_game_audio_device(&entry.id);
+                }
+                if hdr_activated {
+                    crate::sys_auto::release_hdr_for_game(&entry.id);
+                }
+                if display_mode_activated {
+                    crate::sys_auto::release_display_mode_for_game(&entry.id);
+                }
+                if focus_audio_activated {
+                    crate::sys_auto::release_focus_audio_for_game(&entry.id);
                 }
                 self.launching = Some(LaunchingInfo {
                     title: format!("Failed: {}", entry.title),
@@ -1251,10 +1395,32 @@ impl PrismDeckApp {
             self.roulette = None;
             self.search_query.clear();
             self.last_passthrough = None;
+            if self.config.smart_monitor_summon {
+                if let Some(pt) = cursor_pos() {
+                    let wa = work_area_for_point(pt.x, pt.y);
+                    let dpi = monitor_dpi_scale_for_point(pt.x, pt.y);
+                    let gap_phys = (SCREEN_GAP_LOGICAL * dpi).round() as i32;
+                    match self.dock_edge {
+                        DockEdge::Bottom => {
+                            self.anchor_center_x = (wa.left + wa.right) / 2;
+                            self.anchor_center_y = wa.bottom - gap_phys;
+                        }
+                        DockEdge::Left => {
+                            self.anchor_center_x = wa.left + gap_phys;
+                            self.anchor_center_y = (wa.top + wa.bottom) / 2;
+                        }
+                        DockEdge::Right => {
+                            self.anchor_center_x = wa.right - gap_phys;
+                            self.anchor_center_y = (wa.top + wa.bottom) / 2;
+                        }
+                    }
+                }
+            }
+            self.apply_window_geometry(ctx, self.config.smart_monitor_summon);
             self.capture_backdrop_now();
-            self.apply_window_geometry(ctx, false);
             raise_topmost(self.hwnd_raw.load(Ordering::Relaxed), true);
         } else {
+            self.playtime_dashboard_open = false;
             self.entry_menu = None;
             self.entry_menu_closing = false;
             self.dock_menu_pos = None;
@@ -1412,7 +1578,11 @@ impl PrismDeckApp {
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
         let active =
-            if self.entry_menu.is_some() || self.dock_menu_pos.is_some() || self.scan_picker.is_some() {
+            if self.entry_menu.is_some()
+                || self.dock_menu_pos.is_some()
+                || self.scan_picker.is_some()
+                || self.playtime_dashboard_open
+            {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h))
             } else if self.collections_pill_anim > 0.05 {
                 let mut r = pill.expand(22.0);
@@ -1447,6 +1617,7 @@ impl PrismDeckApp {
             || self.entry_menu.is_some()
             || self.dock_menu_pos.is_some()
             || self.scan_picker.is_some()
+            || self.playtime_dashboard_open
         {
             false
         } else if !self.is_open {
@@ -1593,6 +1764,8 @@ impl Drop for PrismDeckApp {
     fn drop(&mut self) {
         restore_power_plan_if_active();
         restore_audio_device_if_active();
+        crate::sys_auto::restore_all_on_exit();
+        crate::discord_ipc::clear_activity_async();
         self.flush_live_sessions_now();
     }
 }
@@ -1605,6 +1778,8 @@ impl eframe::App for PrismDeckApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         restore_power_plan_if_active();
         restore_audio_device_if_active();
+        crate::sys_auto::restore_all_on_exit();
+        crate::discord_ipc::clear_activity_async();
         self.flush_live_sessions_now();
     }
 
@@ -1918,6 +2093,8 @@ impl eframe::App for PrismDeckApp {
 
         if self.scan_picker.is_some() {
             self.draw_scan_picker(ctx);
+        } else if self.playtime_dashboard_open {
+            self.draw_playtime_dashboard(ctx);
         } else if self.entry_menu.is_some() {
             self.draw_entry_menu(ctx);
         } else if self.dock_menu_pos.is_some() {

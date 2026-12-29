@@ -110,3 +110,92 @@ pub fn import_backup_zip(src: &Path) -> Result<(AppConfig, usize), String> {
     save_config(&parsed_cfg)?;
     Ok((parsed_cfg, icons_restored))
 }
+
+/// Directory storing per-game rolling save-game `.zip` backups:
+/// `%LOCALAPPDATA%\PrismDeck\save_backups\<game_id>\`
+pub fn save_backups_dir(entry_id: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|b| b.join("PrismDeck").join("save_backups"))
+        .unwrap_or_else(|| crate::storage::exe_dir().join("save_backups"));
+    let dir = base.join(entry_id);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Zips all files in `save_dir` into `%LOCALAPPDATA%\PrismDeck\save_backups\<entry_id>\save_<ts>.zip`
+/// and prunes older backups so only the last 3 backups are retained.
+pub fn backup_game_saves(entry_id: &str, save_dir: &str) -> Result<std::path::PathBuf, String> {
+    let src_root = Path::new(save_dir.trim().trim_matches('"'));
+    if !src_root.is_dir() {
+        return Err("Save folder does not exist".to_string());
+    }
+    let out_dir = save_backups_dir(entry_id);
+    let ts = crate::storage::now_unix();
+    let dest = out_dir.join(format!("save_{ts}.zip"));
+
+    let file = File::create(&dest).map_err(|e| format!("Create save zip failed: {e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    fn walk_zip(
+        root: &Path,
+        dir: &Path,
+        zip: &mut ZipWriter<File>,
+        opts: SimpleFileOptions,
+        count: &mut usize,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                walk_zip(root, &p, zip, opts, count);
+            } else if p.is_file() {
+                let len = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if len > 64 * 1024 * 1024 {
+                    continue;
+                }
+                if let Ok(rel) = p.strip_prefix(root) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if let Ok(bytes) = fs::read(&p) {
+                        if zip.start_file(rel_str, opts).is_ok() && zip.write_all(&bytes).is_ok() {
+                            *count += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut file_count = 0usize;
+    walk_zip(src_root, src_root, &mut zip, opts, &mut file_count);
+    zip.finish().map_err(|e| format!("Finalize save zip failed: {e}"))?;
+    if file_count == 0 {
+        let _ = fs::remove_file(&dest);
+        return Err("Save folder is empty".to_string());
+    }
+
+    // Keep only the last 3 `.zip` backups (sorted by filename / timestamp)
+    if let Ok(entries) = fs::read_dir(&out_dir) {
+        let mut zips: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        zips.sort();
+        while zips.len() > 3 {
+            let oldest = zips.remove(0);
+            let _ = fs::remove_file(oldest);
+        }
+    }
+
+    Ok(dest)
+}
