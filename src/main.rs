@@ -1,10 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cover_art;
+mod gamepad;
 mod icons;
+mod i18n;
 mod liquid_glass;
 mod scanner;
 mod storage;
 mod win_utils;
+
+use gamepad::GamepadAction;
+use i18n::tr;
 
 use eframe::egui_glow;
 use egui::{
@@ -177,6 +183,13 @@ struct PrismDeckApp {
     scan_filter: String,
     scan_picker_focus: bool,
     scanning_pc: Arc<AtomicBool>,
+    gamepad_queue: Arc<Mutex<Vec<GamepadAction>>>,
+    is_open_flag: Arc<AtomicBool>,
+    is_vertical_flag: Arc<AtomicBool>,
+    gamepad_focus_idx: Option<usize>,
+    cover_art_result: Arc<Mutex<Option<(String, Result<Vec<u8>, String>)>>>,
+    dock_menu_sgdb_mode: bool,
+    sgdb_key_buf: String,
 
     // Toggle-only visibility state
     dock_edge: DockEdge,
@@ -230,6 +243,7 @@ struct PrismDeckApp {
 
 impl PrismDeckApp {
     fn new(cc: &eframe::CreationContext<'_>, mut config: AppConfig) -> Self {
+        i18n::setup_fonts(&cc.egui_ctx);
         let hwnd_val = cc
             .window_handle()
             .ok()
@@ -546,6 +560,17 @@ impl PrismDeckApp {
         }
 
         let now = Instant::now();
+        let gamepad_queue: Arc<Mutex<Vec<GamepadAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let is_open_flag = Arc::new(AtomicBool::new(true));
+        let is_vertical_flag = Arc::new(AtomicBool::new(is_vertical_edge(edge)));
+        gamepad::start_gamepad_thread(
+            Arc::clone(&is_open_flag),
+            Arc::clone(&is_vertical_flag),
+            Arc::clone(&hwnd_raw),
+            Arc::clone(&gamepad_queue),
+            cc.egui_ctx.clone(),
+        );
+        let sgdb_key_buf = config.steamgriddb_api_key.clone();
         let (init_w, init_h) = if is_vertical_edge(edge) {
             (PILL_COLLAPSED_THICK, PILL_COLLAPSED_LEN)
         } else {
@@ -580,6 +605,13 @@ impl PrismDeckApp {
             scan_filter: String::new(),
             scan_picker_focus: false,
             scanning_pc: Arc::new(AtomicBool::new(false)),
+            gamepad_queue,
+            is_open_flag,
+            is_vertical_flag,
+            gamepad_focus_idx: None,
+            cover_art_result: Arc::new(Mutex::new(None)),
+            dock_menu_sgdb_mode: false,
+            sgdb_key_buf,
             dock_edge: edge,
             is_open: true,
             window_hidden: false,
@@ -688,6 +720,7 @@ impl PrismDeckApp {
         };
 
         self.dock_edge = new_edge;
+        self.is_vertical_flag.store(is_vertical_edge(new_edge), Ordering::Relaxed);
         self.anchor_center_x = new_cx;
         self.anchor_center_y = new_cy;
         self.config.dock_edge = new_edge;
@@ -1203,6 +1236,7 @@ impl PrismDeckApp {
 
     fn set_open(&mut self, open: bool, ctx: &Context) {
         self.is_open = open;
+        self.is_open_flag.store(open, Ordering::Relaxed);
         if let Ok(mut s) = self.shared.lock() {
             s.is_open = open;
             s.launched_game_focused = false;
@@ -1223,7 +1257,9 @@ impl PrismDeckApp {
             self.dock_menu_pos = None;
             self.dock_menu_closing = false;
             self.dock_menu_glass_mode = false;
+            self.dock_menu_sgdb_mode = false;
             self.recording_hotkey = false;
+            self.gamepad_focus_idx = None;
             self.launching = None;
             self.roulette = None;
             self.ripple = None;
@@ -1911,7 +1947,8 @@ impl PrismDeckApp {
                     (cursor + ICON_STEP * 0.5, fixed_axis)
                 };
                 let is_crowned = crown_id.as_deref() == Some(entry.id.as_str());
-                let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str());
+                let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str())
+                    || self.gamepad_focus_idx == Some(slot_index);
                 let (m, c, r, hov) = self.draw_icon_slot(
                     ui,
                     entry,
@@ -1977,7 +2014,7 @@ impl PrismDeckApp {
                     local_ptr,
                     dt,
                     false,
-                    false,
+                    self.gamepad_focus_idx == Some(slot_index),
                 );
                 needs_anim |= m;
                 if hov {
@@ -2573,6 +2610,64 @@ impl PrismDeckApp {
                             .max_height(max_scroll_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                if self.dock_menu_sgdb_mode {
+                                    let lang = self.config.language;
+                                    if menu_row(ui, &tr(lang, "< Back", "رجوع >"), "", style.muted) {
+                                        self.dock_menu_sgdb_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new(tr(lang, "SteamGridDB Cover Art (Opt-in)", "أغلفة SteamGridDB (اختياري)"))
+                                            .strong()
+                                            .size(12.0)
+                                            .color(style.text),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Offline until you click Fetch Art on a game.",
+                                            "بدون اتصال حتى تضغط جلب الغلاف للعبة.",
+                                        ))
+                                        .size(9.8)
+                                        .color(style.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(&mut self.sgdb_key_buf)
+                                            .password(true)
+                                            .hint_text("API Key from steamgriddb.com")
+                                            .desired_width(222.0),
+                                    );
+                                    if te.has_focus() {
+                                        menu_btn_clicked = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if side_chip(ui, &tr(lang, "Save Key", "حفظ"), false, 110.0) {
+                                            self.config.steamgriddb_api_key = self.sgdb_key_buf.trim().to_string();
+                                            let _ = save_config(&self.config);
+                                            self.toast = Some((
+                                                tr(lang, "SteamGridDB key saved", "تم حفظ المفتاح"),
+                                                Instant::now(),
+                                            ));
+                                            self.dock_menu_sgdb_mode = false;
+                                            menu_btn_clicked = true;
+                                        }
+                                        if side_chip(ui, &tr(lang, "Clear", "مسح"), false, 108.0) {
+                                            self.sgdb_key_buf.clear();
+                                            self.config.steamgriddb_api_key.clear();
+                                            let _ = save_config(&self.config);
+                                            self.toast = Some((
+                                                tr(lang, "SteamGridDB key cleared", "تم مسح المفتاح"),
+                                                Instant::now(),
+                                            ));
+                                            menu_btn_clicked = true;
+                                        }
+                                    });
+                                    return;
+                                }
                                 if self.dock_menu_glass_mode {
                                     if menu_row(ui, "< Back", "", style.muted) {
                                         self.dock_menu_glass_mode = false;
@@ -2703,13 +2798,14 @@ impl PrismDeckApp {
                                 });
                                 glass_divider(ui);
 
-                                if menu_row(ui, "Add Game / Launcher...", "", style.text) {
+                                let lang = self.config.language;
+                                if menu_row(ui, &tr(lang, "Add Game / Launcher...", "إضافة لعبة أو مشغّل..."), "", style.text) {
                                     self.pending_browse = true;
                                     menu_btn_clicked = true;
                                     instant_close = true;
                                     keep_open = false;
                                 }
-                                if menu_row(ui, "Scan PC for Games...", "All", style.scan_accent) {
+                                if menu_row(ui, &tr(lang, "Scan PC for Games...", "فحص الجهاز بحثاً عن الألعاب..."), &tr(lang, "All", "الكل"), style.scan_accent) {
                                     self.run_library_scan(ctx);
                                     menu_btn_clicked = true;
                                     instant_close = true;
@@ -2718,8 +2814,8 @@ impl PrismDeckApp {
                                 if let Some((last_id, last_title)) = last_played_entry {
                                     if menu_row(
                                         ui,
-                                        &format!("Resume {}", truncate_str(&last_title, 20)),
-                                        "Last",
+                                        &format!("{} {}", tr(lang, "Resume", "متابعة"), truncate_str(&last_title, 18)),
+                                        &tr(lang, "Last", "آخر"),
                                         style.title_accent,
                                     ) {
                                         self.launch_game(&last_id, self.current_pill_rect().center());
@@ -2729,7 +2825,7 @@ impl PrismDeckApp {
                                     }
                                 }
                                 if games_count >= 2
-                                    && menu_row(ui, "Surprise Me", "Spin", style.text)
+                                    && menu_row(ui, &tr(lang, "Surprise Me", "اختيار عشوائي"), &tr(lang, "Spin", "تدوير"), style.text)
                                 {
                                     self.start_roulette();
                                     menu_btn_clicked = true;
@@ -2771,9 +2867,21 @@ impl PrismDeckApp {
                                         }
                                     }
                                 });
-                                if menu_row(ui, "Glass Style & Blur...", ">", style.text) {
+                                if menu_row(ui, &tr(lang, "Glass Style & Blur...", "لون الزجاج والتمويه..."), ">", style.text) {
                                     self.dock_menu_glass_mode = true;
                                     menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                let sgdb_hint = if self.config.steamgriddb_api_key.trim().is_empty() {
+                                    tr(lang, "Off", "معطّل")
+                                } else {
+                                    tr(lang, "On", "مفعّل")
+                                };
+                                if menu_row(ui, &tr(lang, "SteamGridDB Key...", "مفتاح SteamGridDB..."), &sgdb_hint, style.text) {
+                                    self.sgdb_key_buf = self.config.steamgriddb_api_key.clone();
+                                    self.dock_menu_sgdb_mode = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
                                     ctx.request_repaint();
                                 }
 
@@ -2899,18 +3007,24 @@ impl PrismDeckApp {
 
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
-                                    let w = 75.0;
-                                    if side_chip(ui, "Data", false, w) {
+                                    let w = 55.0;
+                                    if side_chip(ui, &tr(lang, "Data", "ملفات"), false, w) {
                                         open_data_folder();
                                         menu_btn_clicked = true;
                                         keep_open = false;
                                     }
-                                    if side_chip(ui, "Updates", false, w) {
+                                    if side_chip(ui, &tr(lang, "Updates", "تحديث"), false, w) {
                                         open_releases_page();
                                         menu_btn_clicked = true;
                                         keep_open = false;
                                     }
-                                    if side_chip(ui, "Hide", false, w) {
+                                    if side_chip(ui, &self.config.language.label(), false, w) {
+                                        self.config.language = self.config.language.toggle();
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    if side_chip(ui, &tr(lang, "Hide", "إخفاء"), false, w) {
                                         self.set_open(false, ctx);
                                         menu_btn_clicked = true;
                                         instant_close = true;
@@ -2919,7 +3033,7 @@ impl PrismDeckApp {
                                 });
 
                                 glass_divider(ui);
-                                if menu_row(ui, "Quit PrismDeck", "", Color32::from_rgb(248, 113, 113)) {
+                                if menu_row(ui, &tr(lang, "Quit PrismDeck", "إغلاق PrismDeck"), "", Color32::from_rgb(248, 113, 113)) {
                                     self.pending_quit = true;
                                     menu_btn_clicked = true;
                                     instant_close = true;
@@ -2940,6 +3054,8 @@ impl PrismDeckApp {
         if !self.dock_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.recording_hotkey {
                 self.recording_hotkey = false;
+            } else if self.dock_menu_sgdb_mode {
+                self.dock_menu_sgdb_mode = false;
             } else if self.dock_menu_glass_mode {
                 self.dock_menu_glass_mode = false;
             } else {
@@ -3178,7 +3294,7 @@ impl PrismDeckApp {
                                     ctx.request_repaint();
                                 }
                                 ui.horizontal(|ui| {
-                                    if side_chip(ui, "Custom Icon...", false, 118.0) {
+                                    if side_chip(ui, "Custom Icon...", false, 78.0) {
                                         if let Some(icon_file) = browse_icon_file(hwnd_owner) {
                                             if let Some(extracted) = icons::apply_custom_icon(&entry.id, &icon_file) {
                                                 entry.accent_rgb = extracted.accent;
@@ -3194,7 +3310,34 @@ impl PrismDeckApp {
                                         menu_btn_clicked = true;
                                         ctx.request_repaint();
                                     }
-                                    if side_chip(ui, "Reset Icon", false, 90.0) {
+                                    if side_chip(ui, "Fetch Art", false, 68.0) {
+                                        let key = self.config.steamgriddb_api_key.clone();
+                                        if key.trim().is_empty() {
+                                            self.toast = Some((
+                                                "Add SteamGridDB API key in Dock Menu first".into(),
+                                                Instant::now(),
+                                            ));
+                                        } else {
+                                            let eid = entry.id.clone();
+                                            let title = entry.title.clone();
+                                            let slot = Arc::clone(&self.cover_art_result);
+                                            let ctx_bg = ctx.clone();
+                                            self.toast = Some((
+                                                format!("Fetching art for {title}..."),
+                                                Instant::now(),
+                                            ));
+                                            std::thread::spawn(move || {
+                                                let res = cover_art::fetch_cover_art(&title, &key);
+                                                if let Ok(mut g) = slot.lock() {
+                                                    *g = Some((eid, res));
+                                                }
+                                                ctx_bg.request_repaint();
+                                            });
+                                        }
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    if side_chip(ui, "Reset", false, 58.0) {
                                         let extracted = icons::extract_icon_fresh(entry);
                                         entry.accent_rgb = extracted.accent;
                                         let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
@@ -3937,6 +4080,87 @@ impl eframe::App for PrismDeckApp {
         self.drain_shell_and_playtime(ctx);
         self.drain_scan_results(ctx);
 
+        // Drain opt-in SteamGridDB cover art fetch result
+        let fetched_art = self.cover_art_result.lock().ok().and_then(|mut g| g.take());
+        if let Some((eid, res)) = fetched_art {
+            match res {
+                Ok(bytes) => {
+                    if let Some(extracted) = icons::apply_custom_icon_bytes(&eid, &bytes) {
+                        if let Some(entry) = self.config.entries.iter_mut().find(|e| e.id == eid) {
+                            entry.accent_rgb = extracted.accent;
+                            let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
+                            self.textures.insert(entry.id.clone(), tex);
+                            self.toast = Some((format!("Cover art applied: {}", entry.title), Instant::now()));
+                            let _ = save_config(&self.config);
+                        }
+                    } else {
+                        self.toast = Some(("Downloaded image could not be decoded".into(), Instant::now()));
+                    }
+                }
+                Err(msg) => {
+                    self.toast = Some((msg, Instant::now()));
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        // Drain XInput gamepad actions (LB+RB+Back summon, D-pad/stick nav, A launch, B close, Y spin)
+        let gp_actions: Vec<GamepadAction> = self
+            .gamepad_queue
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        if !gp_actions.is_empty() {
+            let mut order_ids: Vec<String> = self.visible_games().into_iter().map(|e| e.id).collect();
+            for e in &self.config.entries {
+                if e.category == EntryCategory::Launcher {
+                    order_ids.push(e.id.clone());
+                }
+            }
+            let total = order_ids.len();
+            for act in gp_actions {
+                match act {
+                    GamepadAction::Toggle => self.set_open(!self.is_open, ctx),
+                    GamepadAction::Prev if total > 0 => {
+                        let next = match self.gamepad_focus_idx {
+                            Some(i) => (i + total - 1) % total,
+                            None => 0,
+                        };
+                        self.gamepad_focus_idx = Some(next);
+                        self.scroll_target = ((next as f32 * ICON_STEP) - ICON_STEP * 2.0).max(0.0);
+                    }
+                    GamepadAction::Next if total > 0 => {
+                        let next = match self.gamepad_focus_idx {
+                            Some(i) => (i + 1) % total,
+                            None => 0,
+                        };
+                        self.gamepad_focus_idx = Some(next);
+                        self.scroll_target = ((next as f32 * ICON_STEP) - ICON_STEP * 2.0).max(0.0);
+                    }
+                    GamepadAction::Launch if total > 0 => {
+                        let idx = self.gamepad_focus_idx.unwrap_or(0).min(total - 1);
+                        let target_id = order_ids[idx].clone();
+                        self.gamepad_focus_idx = None;
+                        self.launch_game(&target_id, self.current_pill_rect().center());
+                    }
+                    GamepadAction::Close => {
+                        if self.entry_menu.is_some() {
+                            self.entry_menu_closing = true;
+                        } else if self.dock_menu_pos.is_some() {
+                            self.dock_menu_closing = true;
+                        } else {
+                            self.set_open(false, ctx);
+                        }
+                    }
+                    GamepadAction::Roulette => {
+                        self.start_roulette();
+                    }
+                    _ => {}
+                }
+            }
+            ctx.request_repaint();
+        }
+
         if self.pending_browse {
             self.pending_browse = false;
             self.open_file_browser(ctx);
@@ -4047,6 +4271,7 @@ impl eframe::App for PrismDeckApp {
                 self.dock_menu_pos = None;
                 self.dock_menu_closing = false;
                 self.dock_menu_glass_mode = false;
+                self.dock_menu_sgdb_mode = false;
                 self.recording_hotkey = false;
             }
         } else {

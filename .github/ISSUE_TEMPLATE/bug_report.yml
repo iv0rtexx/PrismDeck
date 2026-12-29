@@ -1,0 +1,69 @@
+name: Bug Report
+description: Report a crash, visual glitch, DPI/monitor bug, or unexpected behavior in PrismDeck
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open PrismDeck with Alt+G
+        2. Right-click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PrismDeck version
+      placeholder: v1.3.0-beta.2
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11 (24H2 / 25H2)
+        - Windows 11 (23H2 or older)
+        - Windows 10 (22H2)
+    validations:
+      required: true
+  - type: dropdown
+    id: dpi
+    attributes:
+      label: Display scaling (DPI)
+      options:
+        - 100%
+        - 125%
+        - 150%
+        - 175% / 200%+
+        - Mixed DPI (multi-monitor)
+    validations:
+      required: true
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitor setup & GPU
+      placeholder: "e.g. Dual 1080p + 1440p, RTX 3060"
+  - type: dropdown
+    id: stream_mode
+    attributes:
+      label: "Appear in Live Streams toggle"
+      options:
+        - On (PrintWindow blur)
+        - Off (4fps BitBlt blur)
+        - Not sure
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or extra notes
+      description: Attach a screenshot if visual, or mention your active glass theme and dock edge (Left / Bottom / Right).

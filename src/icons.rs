@@ -54,6 +54,15 @@ pub fn apply_custom_icon(entry_id: &str, source_path: &Path) -> Option<Extracted
     Some(ExtractedIcon { rgba, accent })
 }
 
+pub fn apply_custom_icon_bytes(entry_id: &str, bytes: &[u8]) -> Option<ExtractedIcon> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = resize_square(img.to_rgba8(), TARGET_SIZE);
+    let cache = icon_cache_path(entry_id);
+    let _ = rgba.save(&cache);
+    let accent = dominant_accent(&rgba);
+    Some(ExtractedIcon { rgba, accent })
+}
+
 pub fn rgba_to_texture(ctx: &Context, id: &str, rgba: &RgbaImage) -> TextureHandle {
     let size = [rgba.width() as usize, rgba.height() as usize];
     let color_image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());

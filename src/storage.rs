@@ -256,6 +256,10 @@ pub struct AppConfig {
     #[serde(default = "default_glass_frost")]
     pub glass_frost: f32,
     #[serde(default)]
+    pub language: crate::i18n::Language,
+    #[serde(default)]
+    pub steamgriddb_api_key: String,
+    #[serde(default)]
     pub entries: Vec<GameEntry>,
 }
 
@@ -270,6 +274,8 @@ impl Default for AppConfig {
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
             glass_frost: 0.78,
+            language: crate::i18n::Language::En,
+            steamgriddb_api_key: String::new(),
             entries: Vec::new(),
         }
     }
