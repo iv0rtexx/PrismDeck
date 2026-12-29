@@ -1,10 +1,13 @@
 use eframe::glow::{self, HasContext};
 use egui::{PaintCallbackInfo, Rect};
 use std::sync::{Arc, Mutex};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 #[derive(Clone)]
 pub struct BackdropFrame {
@@ -36,6 +39,11 @@ pub struct GlassUniforms {
     pub snapped_center: f32,
     /// Normalized [offset_x, offset_y, scale_x, scale_y] mapping window UV -> backdrop UV.
     pub backdrop_subrect: [f32; 4],
+    pub tint_rgb: [f32; 3],
+    pub tint_amount: f32,
+    pub frost: f32,
+    pub is_light: f32,
+    pub aurora: f32,
 }
 
 const VERT_SRC: &str = r#"#version 330 core
@@ -70,6 +78,11 @@ uniform vec2 u_ripple_origin;  // Launch ripple origin in logical px
 uniform float u_ripple_prog;   // [0..1], 0 = off
 uniform float u_snapped;       // 1.0 when snapped to horizontal center
 uniform vec4 u_backdrop_sub;   // [offX, offY, scaleX, scaleY] window UV -> backdrop UV
+uniform vec3 u_tint_color;     // User glass theme tint RGB [0..1]
+uniform float u_tint_amount;   // [0..1] how strongly the tint colors the glass
+uniform float u_frost;         // [0..1] frosted blur intensity
+uniform float u_is_light;      // 1.0 for bright Frost glass
+uniform float u_aurora;        // 1.0 for live iridescent Aurora wash
 
 float sdRoundRect(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
@@ -91,22 +104,33 @@ vec3 sampleBackdrop(vec2 uv) {
     if (u_has_backdrop > 0.5) {
         return texture(u_backdrop, mapped).rgb;
     }
-    // Clean fallback gradient when backdrop capture isn't ready yet
-    return mix(vec3(0.07, 0.09, 0.16), vec3(0.14, 0.17, 0.28), 1.0 - uv.y);
+    return mix(vec3(0.08, 0.11, 0.20), vec3(0.16, 0.20, 0.34), 1.0 - uv.y);
 }
 
-// 11-tap fast golden-angle Vogel disc frosted blur (4.5x faster than 3x17 taps!)
+// 25-tap Gaussian-weighted dual-ring Vogel disc frosted blur (smooth Tahoe / iOS 26 quality,
+// strictly scissor-clipped to the pill rect so idle GPU stays negligible).
 vec3 sampleBlur(vec2 uv, float blurPx) {
     vec2 texel = blurPx / max(u_resolution, vec2(1.0));
     const float GOLDEN = 2.39996323;
-    vec3 acc = sampleBackdrop(uv) * 1.5;
-    float wSum = 1.5;
-    for (int i = 0; i < 10; i++) {
+    vec3 acc = sampleBackdrop(uv) * 1.4;
+    float wSum = 1.4;
+
+    // Inner creamy ring (8 taps)
+    for (int i = 0; i < 8; i++) {
+        float a = float(i) * (6.2831853 / 8.0) + 0.19;
+        vec2 off = vec2(cos(a), sin(a)) * 0.42 * texel;
+        float w = 1.05;
+        acc += sampleBackdrop(uv + off) * w;
+        wSum += w;
+    }
+
+    // Outer silky ring (16 taps, golden-angle distributed)
+    for (int i = 0; i < 16; i++) {
         float fi = float(i) + 0.5;
-        float r = sqrt(fi / 10.0);
+        float r = sqrt(fi / 16.0);
         float a = fi * GOLDEN;
         vec2 off = vec2(cos(a), sin(a)) * r * texel;
-        float w = mix(1.15, 0.55, r);
+        float w = exp(-r * r * 1.65);
         acc += sampleBackdrop(uv + off) * w;
         wSum += w;
     }
@@ -118,7 +142,14 @@ vec3 boostSaturation(vec3 col, float sat) {
     return clamp(mix(vec3(luma), col, sat), 0.0, 1.0);
 }
 
-// Fine optical micro-roughness hash for tactile etched-glass sheen (Tahoe / iOS 26 style)
+vec3 auroraPalette(float t) {
+    vec3 a = vec3(0.42, 0.58, 0.92);
+    vec3 b = vec3(0.42, 0.36, 0.38);
+    vec3 c = vec3(1.0, 1.0, 1.0);
+    vec3 d = vec3(0.05, 0.34, 0.68);
+    return clamp(a + b * cos(6.28318 * (c * t + d)), 0.0, 1.0);
+}
+
 float microHash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -126,131 +157,154 @@ float microHash(vec2 p) {
 }
 
 void main() {
-    // Convert NDC to top-left logical coordinates
     vec2 uvTop = vec2(v_ndc.x * 0.5 + 0.5, 0.5 - v_ndc.y * 0.5);
     vec2 px = uvTop * u_resolution;
     vec2 p = px - u_pill_center;
 
     float d = sdRoundRect(p, u_pill_half, u_radius);
-
-    // Smooth anti-aliased pill mask
     float fillMask = 1.0 - smoothstep(-1.0, 1.0, d);
 
-    // Soft grounded multi-stop ambient drop shadow outside pill
-    float dShadow = sdRoundRect(p - vec2(0.0, 4.5), u_pill_half + vec2(1.0), u_radius + 1.0);
-    float shadow = (1.0 - smoothstep(-2.0, 22.0, dShadow)) * 0.44 * (1.0 - fillMask);
+    // Grounded ambient drop shadow
+    float dShadow = sdRoundRect(p - vec2(0.0, 5.0), u_pill_half + vec2(1.5), u_radius + 1.5);
+    float shadow = (1.0 - smoothstep(-2.0, 24.0, dShadow)) * 0.46 * (1.0 - fillMask);
     vec3 shadowCol = vec3(0.01, 0.02, 0.06);
 
-    // Optional outer neon launch halo
-    float halo = 0.0;
-    if (u_accent_str > 0.005) {
-        float dHalo = max(d, 0.0);
-        halo = exp(-dHalo * 0.14) * u_accent_str * 0.55 * (1.0 - fillMask);
+    // Subtle colored ambient glow outside the pill for active tint / launch halo
+    float themeGlowStr = max(u_accent_str, u_tint_amount * (0.28 + 0.24 * u_aurora));
+    vec3 themeGlowCol = (u_accent_str > 0.05) ? u_accent : u_tint_color;
+    float coordNorm = clamp(
+        (u_pill_half.x >= u_pill_half.y)
+            ? ((p.x / max(u_pill_half.x, 1.0)) * 0.5 + 0.5)
+            : ((p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5),
+        0.0,
+        1.0
+    );
+    if (u_aurora > 0.5 && u_accent_str <= 0.05) {
+        themeGlowCol = auroraPalette(u_time * 0.08 + coordNorm * 0.55);
     }
 
-    vec3 outRgb = shadowCol * shadow + u_accent * halo;
-    float outA = clamp(shadow + halo * 0.75, 0.0, 1.0);
+    float halo = 0.0;
+    if (themeGlowStr > 0.005) {
+        float dHalo = max(d, 0.0);
+        halo = exp(-dHalo * 0.13) * themeGlowStr * 0.48 * (1.0 - fillMask);
+    }
+
+    vec3 outRgb = shadowCol * shadow + themeGlowCol * halo;
+    float outA = clamp(shadow + halo * 0.72, 0.0, 1.0);
 
     if (fillMask > 0.001) {
         vec2 n = sdGrad(p, u_pill_half, u_radius);
 
-        // Optical glass thickness / convex bezel curve (Apple Liquid Glass / rf-glass style)
-        float bevelW = clamp(min(u_pill_half.x, u_pill_half.y) * 0.62, 16.0, 28.0);
+        // Convex liquid bezel curve
+        float bevelW = clamp(min(u_pill_half.x, u_pill_half.y) * 0.64, 16.0, 30.0);
         float depth = clamp(-d / bevelW, 0.0, 1.0);
-        float rimCurve = pow(1.0 - depth, 2.35);
+        float rimCurve = pow(1.0 - depth, 2.25);
 
-        // Snell-inspired lens displacement along outward SDF normal
-        float lensStrength = rimCurve * 20.0;
+        // Snell lens magnification along the curved glass rim
+        float lensStrength = rimCurve * 24.0;
         vec2 lensUv = (n * -lensStrength) / max(u_resolution, vec2(1.0));
 
-        // Refractive launch shockwave ripple traveling outward through the liquid glass
+        // Launch shockwave ripple
         vec2 rippleUv = vec2(0.0);
         float rippleGlow = 0.0;
         if (u_ripple_prog > 0.001 && u_ripple_prog < 1.0) {
             vec2 rVec = px - u_ripple_origin;
             float rDist = length(rVec);
-            float rRadius = u_ripple_prog * (u_pill_half.x * 2.25);
-            float wave = exp(-pow((rDist - rRadius) / 20.0, 2.0)) * (1.0 - u_ripple_prog);
+            float rRadius = u_ripple_prog * max(u_pill_half.x, u_pill_half.y) * 2.25;
+            float wave = exp(-pow((rDist - rRadius) / 22.0, 2.0)) * (1.0 - u_ripple_prog);
             vec2 rDir = (rDist > 0.5) ? (rVec / rDist) : vec2(0.0, 1.0);
-            rippleUv = rDir * wave * 14.0 / max(u_resolution, vec2(1.0));
-            rippleGlow = wave * 0.38;
+            rippleUv = rDir * wave * 15.0 / max(u_resolution, vec2(1.0));
+            rippleGlow = wave * 0.42;
         }
 
-        // Subtle chromatic dispersion (prism fringe!) along the curved bezel rim
-        float dispPx = (rimCurve * 2.8 + rippleGlow * 5.0);
+        // Chromatic dispersion (prism split) along the curved bezel
+        float dispPx = (rimCurve * 3.6 + rippleGlow * 6.0);
         vec2 dispUv = (n * -dispPx) / max(u_resolution, vec2(1.0));
 
-        // Frosted blur: tighter & sharper at the curved refracting rim, silky frosted inside
-        float blurPx = mix(5.5, 13.5, smoothstep(0.0, 0.85, depth));
+        // Strong creamy frosted blur inside; slightly tighter refracted edge on the curved lip
+        float maxBlur = mix(8.0, 28.0, clamp(u_frost, 0.0, 1.0));
+        float minBlur = maxBlur * 0.42;
+        float blurPx = mix(minBlur, maxBlur, smoothstep(0.0, 0.72, depth));
 
         vec2 sampleUv = uvTop + lensUv + rippleUv;
-        // Single frosted blur pass + 2 crisp edge-only chromatic dispersion taps (13 taps total vs 51!)
         vec3 baseBlur = sampleBlur(sampleUv, blurPx);
-        float dispBlend = clamp(rimCurve * 0.9 + rippleGlow * 1.4, 0.0, 1.0);
-        float rCh = mix(baseBlur.r, sampleBackdrop(sampleUv + dispUv).r, dispBlend * 0.65);
-        float bCh = mix(baseBlur.b, sampleBackdrop(sampleUv - dispUv).b, dispBlend * 0.65);
-        vec3 refracted = boostSaturation(vec3(rCh, baseBlur.g, bCh), 1.32);
+        float dispBlend = clamp(rimCurve * 0.95 + rippleGlow * 1.4, 0.0, 1.0);
+        float rCh = mix(baseBlur.r, sampleBackdrop(sampleUv + dispUv).r, dispBlend * 0.72);
+        float bCh = mix(baseBlur.b, sampleBackdrop(sampleUv - dispUv).b, dispBlend * 0.72);
+        vec3 refracted = boostSaturation(vec3(rCh, baseBlur.g, bCh), 1.44);
 
-        // Adaptive liquid tint based on live backdrop luminance
+        // Adaptive liquid tint + user color theme (or live Aurora shift!)
         float bgLuma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
-        vec3 darkGlass = vec3(0.06, 0.08, 0.14);
-        vec3 frostyTint = mix(darkGlass, vec3(0.14, 0.17, 0.25), smoothstep(0.15, 0.85, bgLuma));
-        float tintMix = mix(0.38, 0.52, smoothstep(0.1, 0.85, bgLuma));
-        vec3 glass = mix(refracted, frostyTint, tintMix);
+        vec3 baseGlass = mix(vec3(0.06, 0.08, 0.14), vec3(0.16, 0.19, 0.28), smoothstep(0.15, 0.85, bgLuma));
+        vec3 activeTint = u_tint_color;
+        if (u_aurora > 0.5) {
+            float flow = u_time * 0.085 + coordNorm * 0.62 + (p.y / max(u_pill_half.y, 1.0)) * 0.08;
+            activeTint = auroraPalette(flow);
+        }
+        vec3 targetTint = mix(baseGlass, activeTint, clamp(u_tint_amount * (0.95 + 0.15 * u_aurora), 0.0, 1.0));
+        float baseMix = mix(0.28, 0.44, smoothstep(0.10, 0.85, bgLuma));
+        if (u_is_light > 0.5) {
+            targetTint = mix(vec3(0.84, 0.89, 0.96), activeTint, 0.55);
+            baseMix = mix(0.42, 0.58, clamp(u_tint_amount, 0.0, 1.0));
+        } else {
+            baseMix = mix(baseMix, 0.58, u_tint_amount * 0.45);
+        }
+        vec3 glass = mix(refracted, targetTint, clamp(baseMix, 0.16, 0.72));
 
-        // Top-half curved dome caustic / vertical liquid gradient
+        // Top curved dome sheen
         float normY = clamp((p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5, 0.0, 1.0);
-        float topSheen = pow(max(1.0 - normY, 0.0), 2.8) * 0.16;
-        glass += vec3(0.86, 0.92, 1.0) * topSheen;
+        float topSheen = pow(max(1.0 - normY, 0.0), 2.6) * (u_is_light > 0.5 ? 0.28 : 0.16);
+        glass += mix(vec3(0.90, 0.95, 1.0), activeTint, 0.28 * u_tint_amount) * topSheen;
 
-        // Subtle etched-glass micro-grain (breaks plastic smoothness, never noisy)
-        float micro = (microHash(gl_FragCoord.xy) - 0.5) * 0.018;
+        // Subtle etched-glass micro-grain
+        float micro = (microHash(gl_FragCoord.xy) - 0.5) * 0.016;
         glass += vec3(micro);
 
-        // Fresnel inner specular rim with cursor-tilted key light + cool bottom bounce
-        float fresnel = pow(1.0 - depth, 3.4);
+        // Cursor-tilted Fresnel specular rim + cool bounce
+        float fresnel = pow(1.0 - depth, 3.2);
         vec2 cursorTilt = (u_cursor_active > 0.05)
             ? normalize((u_cursor - u_pill_center) / max(u_pill_half, vec2(1.0)) + vec2(-0.35, -0.94))
             : normalize(vec2(-0.35, -0.94));
         vec2 lightDir = normalize(mix(vec2(-0.35, -0.94), cursorTilt, 0.55));
-        float keyLight = pow(clamp(dot(n, lightDir) * 0.5 + 0.5, 0.0, 1.0), 1.6);
+        float keyLight = pow(clamp(dot(n, lightDir) * 0.5 + 0.5, 0.0, 1.0), 1.55);
         float bounceLight = clamp(dot(n, -lightDir), 0.0, 1.0);
 
-        // Crisp inner optical caustic band right inside the curved glass lip
-        float caustic = exp(-pow((d + 3.2) / 2.2, 2.0)) * fillMask;
-        glass += mix(vec3(0.85, 0.94, 1.0), u_accent, u_accent_str * 0.65) * caustic * 0.14;
+        // Inner optical caustic lip
+        float caustic = exp(-pow((d + 3.4) / 2.4, 2.0)) * fillMask;
+        vec3 causticCol = (u_accent_str > 0.05)
+            ? mix(vec3(0.86, 0.94, 1.0), u_accent, u_accent_str * 0.7)
+            : mix(vec3(0.88, 0.95, 1.0), activeTint, clamp(u_tint_amount * 1.15, 0.0, 0.9));
+        glass += causticCol * caustic * 0.20;
 
-        // Slow animated specular prism glint drifting across the glass edge
-        float sweepCoord = (p.x / max(u_pill_half.x, 1.0)) * 0.5 + 0.5;
-        float sweepPos = fract(u_time * 0.09);
-        float sweep = exp(-pow((sweepCoord - sweepPos) * 5.2, 2.0)) * fresnel * 0.36;
-        vec3 prismGlint = mix(vec3(0.62, 0.88, 1.0), vec3(0.95, 0.72, 1.0), sweepCoord);
+        // Slow drifting specular prism glint
+        float sweepPos = fract(u_time * 0.085);
+        float sweep = exp(-pow((coordNorm - sweepPos) * 5.0, 2.0)) * fresnel * 0.38;
+        vec3 prismGlint = (u_aurora > 0.5)
+            ? activeTint
+            : mix(vec3(0.68, 0.90, 1.0), vec3(0.96, 0.72, 1.0), coordNorm);
 
-        // Dynamic cursor-following liquid glare spot
+        // Cursor-following glare pool
         float cDist = length(px - u_cursor);
-        float cGlare = exp(-pow(cDist / 92.0, 2.0)) * u_cursor_active;
-        glass += vec3(0.80, 0.90, 1.0) * cGlare * 0.15;
-        float cRim = exp(-pow(cDist / 112.0, 2.0)) * u_cursor_active * fresnel * 0.48;
+        float cGlare = exp(-pow(cDist / 96.0, 2.0)) * u_cursor_active;
+        glass += mix(vec3(0.84, 0.92, 1.0), activeTint, 0.3 * u_tint_amount) * cGlare * 0.16;
+        float cRim = exp(-pow(cDist / 116.0, 2.0)) * u_cursor_active * fresnel * 0.52;
 
-        // Combine specular highlights + thin crisp refractive bevel edge
-        float outerEdge = smoothstep(-2.0, -0.3, d) * fillMask;
-        vec3 rimCol = vec3(1.0) * (fresnel * (0.22 + 0.38 * keyLight) + cRim)
-                    + vec3(0.55, 0.78, 1.0) * (fresnel * bounceLight * 0.24)
+        float outerEdge = smoothstep(-2.0, -0.25, d) * fillMask;
+        vec3 rimCol = vec3(1.0) * (fresnel * (0.24 + 0.42 * keyLight) + cRim)
+                    + mix(vec3(0.55, 0.78, 1.0), activeTint, 0.55 * u_tint_amount) * (fresnel * bounceLight * 0.28)
                     + prismGlint * sweep;
 
-        // Crisp subtle 1px glass edge highlight (or accent/snap tint)
-        vec3 edgeTint = vec3(0.92, 0.96, 1.0);
+        vec3 edgeTint = mix(vec3(0.92, 0.96, 1.0), activeTint, clamp(u_tint_amount * 0.85 + u_aurora * 0.35, 0.0, 0.85));
         if (u_accent_str > 0.02) {
             edgeTint = mix(edgeTint, u_accent, u_accent_str * 0.88);
         } else if (u_snapped > 0.5) {
             edgeTint = mix(edgeTint, vec3(0.22, 0.74, 0.98), 0.85);
         }
 
-        glass += rimCol * 0.72;
-        glass = mix(glass, edgeTint, outerEdge * mix(0.46, 0.82, max(u_accent_str, u_snapped)));
+        glass += rimCol * 0.78;
+        glass = mix(glass, edgeTint, outerEdge * mix(0.50, 0.84, max(u_accent_str, u_snapped)));
         glass += u_accent * (rippleGlow + u_accent_str * 0.16 * fresnel);
 
-        // Composite glass over shadow/halo using premultiplied alpha
         vec3 premulGlass = clamp(glass, 0.0, 1.0);
         outRgb = mix(outRgb, premulGlass, fillMask);
         outA = mix(outA, 1.0, fillMask);
@@ -267,7 +321,6 @@ pub struct LiquidGlassRenderer {
     backdrop_tex: glow::Texture,
     uploaded_version: u64,
     has_backdrop: bool,
-    // Cached uniform locations
     u_backdrop: Option<glow::UniformLocation>,
     u_has_backdrop: Option<glow::UniformLocation>,
     u_resolution: Option<glow::UniformLocation>,
@@ -284,6 +337,11 @@ pub struct LiquidGlassRenderer {
     u_ripple_prog: Option<glow::UniformLocation>,
     u_snapped: Option<glow::UniformLocation>,
     u_backdrop_sub: Option<glow::UniformLocation>,
+    u_tint_color: Option<glow::UniformLocation>,
+    u_tint_amount: Option<glow::UniformLocation>,
+    u_frost: Option<glow::UniformLocation>,
+    u_is_light: Option<glow::UniformLocation>,
+    u_aurora: Option<glow::UniformLocation>,
 }
 
 impl LiquidGlassRenderer {
@@ -329,6 +387,11 @@ impl LiquidGlassRenderer {
                 u_ripple_prog: gl.get_uniform_location(program, "u_ripple_prog"),
                 u_snapped: gl.get_uniform_location(program, "u_snapped"),
                 u_backdrop_sub: gl.get_uniform_location(program, "u_backdrop_sub"),
+                u_tint_color: gl.get_uniform_location(program, "u_tint_color"),
+                u_tint_amount: gl.get_uniform_location(program, "u_tint_amount"),
+                u_frost: gl.get_uniform_location(program, "u_frost"),
+                u_is_light: gl.get_uniform_location(program, "u_is_light"),
+                u_aurora: gl.get_uniform_location(program, "u_aurora"),
                 program,
                 vao,
                 backdrop_tex,
@@ -345,7 +408,6 @@ impl LiquidGlassRenderer {
         uniforms: &GlassUniforms,
         backdrop_slot: &Arc<Mutex<Option<BackdropFrame>>>,
     ) {
-        // Upload fresh backdrop texture only when a new capture version arrives
         if let Ok(guard) = backdrop_slot.lock() {
             if let Some(ref frame) = *guard {
                 if frame.version != self.uploaded_version && frame.width > 0 && frame.height > 0 {
@@ -375,7 +437,7 @@ impl LiquidGlassRenderer {
         let res_h = info.viewport.height();
         let vp = info.viewport_in_pixels();
         let ppp = info.pixels_per_point;
-        let pad = 28.0;
+        let pad = 32.0;
         let clip_x = vp.left_px + ((uniforms.rect.min.x - pad) * ppp).floor().max(0.0) as i32;
         let clip_w = ((uniforms.rect.width() + pad * 2.0) * ppp).ceil().max(1.0) as i32;
         let clip_top_px = ((uniforms.rect.min.y - pad) * ppp).floor().max(0.0);
@@ -434,6 +496,16 @@ impl LiquidGlassRenderer {
                 uniforms.backdrop_subrect[2],
                 uniforms.backdrop_subrect[3],
             );
+            gl.uniform_3_f32(
+                self.u_tint_color.as_ref(),
+                uniforms.tint_rgb[0],
+                uniforms.tint_rgb[1],
+                uniforms.tint_rgb[2],
+            );
+            gl.uniform_1_f32(self.u_tint_amount.as_ref(), uniforms.tint_amount);
+            gl.uniform_1_f32(self.u_frost.as_ref(), uniforms.frost);
+            gl.uniform_1_f32(self.u_is_light.as_ref(), uniforms.is_light);
+            gl.uniform_1_f32(self.u_aurora.as_ref(), uniforms.aurora);
 
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
@@ -460,14 +532,11 @@ unsafe fn compile_shader(
     Some(shader)
 }
 
-/// Captures the exact physical screen rectangle behind our window via GDI BitBlt.
-/// Works seamlessly when WDA_EXCLUDEFROMCAPTURE is set on our HWND so our own pill
-/// never appears inside the captured backdrop.
+/// Captures the exact physical screen rectangle via GDI BitBlt.
 pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version: u64) -> Option<BackdropFrame> {
-    if width <= 0 || height <= 0 || width > 4096 || height > 2048 {
+    if width <= 0 || height <= 0 || width > 4096 || height > 2560 {
         return None;
     }
-    // Downscale by 2x logically? Keep crisp 1:1 up to 1600px wide for true lens detail!
     unsafe {
         let screen_dc = GetDC(None);
         if screen_dc.0.is_null() {
@@ -492,7 +561,7 @@ pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version
             let mut bmi = BITMAPINFO::default();
             bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
             bmi.bmiHeader.biWidth = width;
-            bmi.bmiHeader.biHeight = -height; // top-down rows matching UV top-left origin
+            bmi.bmiHeader.biHeight = -height;
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB.0;
@@ -508,7 +577,6 @@ pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version
                 DIB_RGB_COLORS,
             );
             if rows > 0 {
-                // Convert BGRA -> RGBA in place (opaque backdrop)
                 for chunk in bgra.chunks_exact_mut(4) {
                     chunk.swap(0, 2);
                     chunk[3] = 255;
@@ -534,6 +602,206 @@ pub fn capture_screen_rect_rgba(x: i32, y: i32, width: i32, height: i32, version
             screen_y: y,
             screen_w: width,
             screen_h: height,
+        })
+    }
+}
+
+/// Renders an underlying application window (e.g. Chrome/Brave/Discord tab behind the dock)
+/// directly via Win32 `PrintWindow(PW_RENDERFULLCONTENT)` — WITHOUT PrismDeck on top of it,
+/// WITHOUT hiding PrismDeck, and while keeping `WDA_NONE` stream visibility!
+/// Returns only the cropped sub-region intersecting `target_rc` `(left, top, right, bottom)`.
+pub fn capture_window_region_rgba(
+    under_hwnd_raw: isize,
+    target_rc: (i32, i32, i32, i32),
+    version: u64,
+    base_monitor: Option<&BackdropFrame>,
+) -> Option<BackdropFrame> {
+    if under_hwnd_raw == 0 {
+        return None;
+    }
+    let out_w = (target_rc.2 - target_rc.0).max(0);
+    let out_h = (target_rc.3 - target_rc.1).max(0);
+    if out_w <= 0 || out_h <= 0 || out_w > 4096 || out_h > 2560 {
+        return None;
+    }
+
+    unsafe {
+        let under_hwnd = HWND(under_hwnd_raw as *mut core::ffi::c_void);
+        let mut wrc = RECT::default();
+        if GetWindowRect(under_hwnd, &mut wrc).is_err() {
+            return None;
+        }
+        let uw = wrc.right - wrc.left;
+        let uh = wrc.bottom - wrc.top;
+        if uw <= 4 || uh <= 4 || uw > 7680 || uh > 4320 {
+            return None;
+        }
+
+        let ix0 = target_rc.0.max(wrc.left);
+        let iy0 = target_rc.1.max(wrc.top);
+        let ix1 = target_rc.2.min(wrc.right);
+        let iy1 = target_rc.3.min(wrc.bottom);
+        if ix1 <= ix0 || iy1 <= iy0 {
+            return None;
+        }
+
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return None;
+        }
+        let src_dc = CreateCompatibleDC(screen_dc);
+        let dst_dc = CreateCompatibleDC(screen_dc);
+        if src_dc.0.is_null() || dst_dc.0.is_null() {
+            if !src_dc.0.is_null() {
+                let _ = DeleteDC(src_dc);
+            }
+            if !dst_dc.0.is_null() {
+                let _ = DeleteDC(dst_dc);
+            }
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+
+        let src_bmp = CreateCompatibleBitmap(screen_dc, uw, uh);
+        let crop_w = ix1 - ix0;
+        let crop_h = iy1 - iy0;
+        let dst_bmp = CreateCompatibleBitmap(screen_dc, crop_w, crop_h);
+        if src_bmp.0.is_null() || dst_bmp.0.is_null() {
+            if !src_bmp.0.is_null() {
+                let _ = DeleteObject(src_bmp);
+            }
+            if !dst_bmp.0.is_null() {
+                let _ = DeleteObject(dst_bmp);
+            }
+            let _ = DeleteDC(src_dc);
+            let _ = DeleteDC(dst_dc);
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+
+        let old_src = SelectObject(src_dc, src_bmp);
+        let old_dst = SelectObject(dst_dc, dst_bmp);
+
+        // PW_RENDERFULLCONTENT = 2 captures GPU-accelerated Chrome/Brave/Edge/Discord content!
+        let pw_ok = PrintWindow(under_hwnd, src_dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let mut crop_rgba = Vec::new();
+        if pw_ok {
+            let blt_ok = BitBlt(
+                dst_dc,
+                0,
+                0,
+                crop_w,
+                crop_h,
+                src_dc,
+                ix0 - wrc.left,
+                iy0 - wrc.top,
+                SRCCOPY,
+            )
+            .is_ok();
+            if blt_ok {
+                let mut bmi = BITMAPINFO::default();
+                bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = crop_w;
+                bmi.bmiHeader.biHeight = -crop_h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB.0;
+
+                let mut bgra = vec![0u8; (crop_w * crop_h * 4) as usize];
+                let rows = GetDIBits(
+                    dst_dc,
+                    dst_bmp,
+                    0,
+                    crop_h as u32,
+                    Some(bgra.as_mut_ptr().cast()),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                if rows > 0 {
+                    // Reject pure-black DRM / unsupported hardware-overlay frames
+                    let mut sum_luma: u64 = 0;
+                    let mut samples: u64 = 0;
+                    let step = ((bgra.len() / 4) / 256).max(1) * 4;
+                    let mut i = 0;
+                    while i + 3 < bgra.len() {
+                        sum_luma += bgra[i] as u64 + bgra[i + 1] as u64 + bgra[i + 2] as u64;
+                        samples += 1;
+                        i += step;
+                    }
+                    if samples > 0 && (sum_luma / samples) >= 4 {
+                        for chunk in bgra.chunks_exact_mut(4) {
+                            chunk.swap(0, 2);
+                            chunk[3] = 255;
+                        }
+                        crop_rgba = bgra;
+                    }
+                }
+            }
+        }
+
+        SelectObject(dst_dc, old_dst);
+        SelectObject(src_dc, old_src);
+        let _ = DeleteObject(dst_bmp);
+        let _ = DeleteObject(src_bmp);
+        let _ = DeleteDC(dst_dc);
+        let _ = DeleteDC(src_dc);
+        ReleaseDC(None, screen_dc);
+
+        if crop_rgba.is_empty() {
+            return None;
+        }
+
+        // Composite onto base monitor pixels so areas outside `under_hwnd` keep exact desktop/taskbar!
+        let mut out_rgba = vec![20u8; (out_w * out_h * 4) as usize];
+        if let Some(base) = base_monitor {
+            for dy in 0..out_h {
+                let sy = target_rc.1 + dy - base.screen_y;
+                if sy < 0 || sy >= base.screen_h {
+                    continue;
+                }
+                for dx in 0..out_w {
+                    let sx = target_rc.0 + dx - base.screen_x;
+                    if sx < 0 || sx >= base.screen_w {
+                        continue;
+                    }
+                    let bi = ((sy as usize) * (base.width as usize) + (sx as usize)) * 4;
+                    let oi = ((dy as usize) * (out_w as usize) + (dx as usize)) * 4;
+                    if bi + 4 <= base.rgba.len() && oi + 4 <= out_rgba.len() {
+                        out_rgba[oi..oi + 4].copy_from_slice(&base.rgba[bi..bi + 4]);
+                    }
+                }
+            }
+        } else {
+            for px in out_rgba.chunks_exact_mut(4) {
+                px[0] = 16;
+                px[1] = 20;
+                px[2] = 34;
+                px[3] = 255;
+            }
+        }
+
+        let ox = (ix0 - target_rc.0) as usize;
+        let oy = (iy0 - target_rc.1) as usize;
+        let cw = crop_w as usize;
+        let ch = crop_h as usize;
+        let ow = out_w as usize;
+        for row in 0..ch {
+            let src_off = row * cw * 4;
+            let dst_off = ((oy + row) * ow + ox) * 4;
+            if src_off + cw * 4 <= crop_rgba.len() && dst_off + cw * 4 <= out_rgba.len() {
+                out_rgba[dst_off..dst_off + cw * 4].copy_from_slice(&crop_rgba[src_off..src_off + cw * 4]);
+            }
+        }
+
+        Some(BackdropFrame {
+            width: out_w as u32,
+            height: out_h as u32,
+            rgba: out_rgba,
+            version,
+            screen_x: target_rc.0,
+            screen_y: target_rc.1,
+            screen_w: out_w,
+            screen_h: out_h,
         })
     }
 }

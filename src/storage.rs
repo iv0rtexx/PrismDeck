@@ -61,6 +61,92 @@ pub enum DockEdge {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GlassTheme {
+    #[default]
+    Adaptive,
+    Aurora,
+    Prism,
+    Violet,
+    Rose,
+    Emerald,
+    Amber,
+    Frost,
+    Custom,
+}
+
+impl GlassTheme {
+    pub const ALL: &'static [GlassTheme] = &[
+        GlassTheme::Adaptive,
+        GlassTheme::Aurora,
+        GlassTheme::Prism,
+        GlassTheme::Violet,
+        GlassTheme::Rose,
+        GlassTheme::Emerald,
+        GlassTheme::Amber,
+        GlassTheme::Frost,
+        GlassTheme::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GlassTheme::Adaptive => "Auto",
+            GlassTheme::Aurora => "Aurora",
+            GlassTheme::Prism => "Cyan",
+            GlassTheme::Violet => "Violet",
+            GlassTheme::Rose => "Rose",
+            GlassTheme::Emerald => "Mint",
+            GlassTheme::Amber => "Gold",
+            GlassTheme::Frost => "Frost",
+            GlassTheme::Custom => "Custom",
+        }
+    }
+
+    pub fn rgb(self, custom_hue: f32) -> [f32; 3] {
+        match self {
+            GlassTheme::Adaptive => [0.09, 0.12, 0.20],
+            GlassTheme::Aurora => [0.28, 0.72, 0.98],
+            GlassTheme::Prism => [0.14, 0.68, 0.98],
+            GlassTheme::Violet => [0.56, 0.34, 0.98],
+            GlassTheme::Rose => [0.96, 0.36, 0.62],
+            GlassTheme::Emerald => [0.14, 0.82, 0.60],
+            GlassTheme::Amber => [0.98, 0.68, 0.18],
+            GlassTheme::Frost => [0.88, 0.93, 0.99],
+            GlassTheme::Custom => hsl_to_rgb(custom_hue, 0.82, 0.56),
+        }
+    }
+
+    pub fn swatch_rgb(self, custom_hue: f32) -> [u8; 3] {
+        let c = self.rgb(custom_hue);
+        [
+            (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]
+    }
+}
+
+pub fn hsl_to_rgb(hue_deg: f32, s: f32, l: f32) -> [f32; 3] {
+    let h = hue_deg.rem_euclid(360.0) / 60.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = if h < 1.0 {
+        (c, x, 0.0)
+    } else if h < 2.0 {
+        (x, c, 0.0)
+    } else if h < 3.0 {
+        (0.0, c, x)
+    } else if h < 4.0 {
+        (0.0, x, c)
+    } else if h < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let m = l - c * 0.5;
+    [r1 + m, g1 + m, b1 + m]
+}
+
 /// Physical screen-space anchor for the island window (interpreted by dock_edge).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BottomAnchor {
@@ -77,6 +163,14 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
+    pub glass_theme: GlassTheme,
+    #[serde(default = "default_custom_hue")]
+    pub glass_custom_hue: f32,
+    #[serde(default = "default_glass_tint")]
+    pub glass_tint: f32,
+    #[serde(default = "default_glass_frost")]
+    pub glass_frost: f32,
+    #[serde(default)]
     pub entries: Vec<GameEntry>,
 }
 
@@ -86,6 +180,10 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            glass_theme: GlassTheme::Adaptive,
+            glass_custom_hue: 205.0,
+            glass_tint: 0.34,
+            glass_frost: 0.78,
             entries: Vec::new(),
         }
     }
@@ -93,6 +191,18 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_custom_hue() -> f32 {
+    205.0
+}
+
+fn default_glass_tint() -> f32 {
+    0.34
+}
+
+fn default_glass_frost() -> f32 {
+    0.78
 }
 
 pub fn now_unix() -> u64 {

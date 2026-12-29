@@ -47,15 +47,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PostMessageW,
+    DestroyIcon, DestroyMenu, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetShellWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
-    GWL_EXSTYLE, HICON, HWND_TOPMOST, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GW_HWNDNEXT, HICON, HWND_TOPMOST, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
 };
 
 const HOTKEY_ID: i32 = 0x5044;
@@ -342,6 +344,106 @@ pub fn set_window_bounds_physical(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i3
             h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+}
+
+pub fn hide_window_for_capture(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd_from_isize(hwnd_raw), SW_HIDE);
+    }
+}
+
+pub fn show_window_after_capture(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd_from_isize(hwnd_raw), SW_SHOW);
+    }
+}
+
+/// Finds the topmost visible application window directly beneath `our_hwnd` that overlaps
+/// `target_rc` `(left, top, right, bottom)`. Also returns a cheap title/foreground signature
+/// so the backdrop worker immediately re-captures when the user switches browser tabs!
+pub fn find_window_under_rect(
+    our_hwnd_raw: isize,
+    target_rc: (i32, i32, i32, i32),
+) -> Option<(isize, u64)> {
+    if our_hwnd_raw == 0 {
+        return None;
+    }
+    unsafe {
+        let our_hwnd = hwnd_from_isize(our_hwnd_raw);
+        let shell_hwnd = GetShellWindow();
+        let mut our_pid: u32 = 0;
+        GetWindowThreadProcessId(our_hwnd, Some(&mut our_pid));
+
+        let fg_hwnd = GetForegroundWindow();
+        let mut cur = GetWindow(our_hwnd, GW_HWNDNEXT).unwrap_or_default();
+        let mut steps = 0usize;
+
+        while !cur.0.is_null() && steps < 96 {
+            steps += 1;
+            let next = GetWindow(cur, GW_HWNDNEXT).unwrap_or_default();
+            if cur == shell_hwnd || !IsWindowVisible(cur).as_bool() || IsIconic(cur).as_bool() {
+                cur = next;
+                continue;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(cur, Some(&mut pid));
+            if pid == 0 || pid == our_pid {
+                cur = next;
+                continue;
+            }
+            let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
+            // Skip tool overlays and layered click-through/ghost frames
+            if (ex_style & (WS_EX_TOOLWINDOW.0 | 0x0000_0020)) != 0 {
+                cur = next;
+                continue;
+            }
+            let mut class_buf = [0u16; 64];
+            let clen = GetClassNameW(cur, &mut class_buf) as usize;
+            let class_name = String::from_utf16_lossy(&class_buf[..clen]);
+            if class_name == "Progman"
+                || class_name == "WorkerW"
+                || class_name == "Shell_TrayWnd"
+                || class_name == "Shell_SecondaryTrayWnd"
+                || class_name == "Windows.UI.Core.CoreWindow"
+            {
+                cur = next;
+                continue;
+            }
+
+            let mut rc = RECT::default();
+            if GetWindowRect(cur, &mut rc).is_ok() {
+                let w = rc.right - rc.left;
+                let h = rc.bottom - rc.top;
+                let overlaps = rc.right > target_rc.0
+                    && rc.left < target_rc.2
+                    && rc.bottom > target_rc.1
+                    && rc.top < target_rc.3;
+                if overlaps && w >= 120 && h >= 120 {
+                    let mut title_buf = [0u16; 256];
+                    let tlen = GetWindowTextW(cur, &mut title_buf) as usize;
+                    if tlen > 0 {
+                        let mut hash: u64 = 0xcbf29ce484222325;
+                        for &u in &title_buf[..tlen] {
+                            hash ^= u as u64;
+                            hash = hash.wrapping_mul(0x100000001b3);
+                        }
+                        hash ^= (rc.left as u64).rotate_left(17);
+                        hash ^= (rc.top as u64).rotate_left(31);
+                        hash ^= (fg_hwnd.0 as usize as u64).rotate_left(7);
+                        return Some((cur.0 as isize, hash));
+                    }
+                }
+            }
+            cur = next;
+        }
+        None
     }
 }
 

@@ -11,7 +11,10 @@ use egui::{
     Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, PaintCallback, Pos2, Rect,
     Sense, Stroke, StrokeKind, TextureHandle, Vec2, ViewportBuilder, ViewportCommand,
 };
-use liquid_glass::{capture_screen_rect_rgba, BackdropFrame, GlassUniforms, LiquidGlassRenderer};
+use liquid_glass::{
+    capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame, GlassUniforms,
+    LiquidGlassRenderer,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -21,16 +24,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use storage::{
     format_last_played, format_playtime, format_session_timer, load_config, now_unix,
     remove_cached_icon, save_config, AppConfig, BottomAnchor, DockEdge, EntryCategory, GameEntry,
+    GlassTheme,
 };
 use win_utils::{
     acquire_single_instance_or_wake, apply_stream_visibility, apply_tool_window_style,
-    browse_folder, browse_game_file, clamp_bottom_anchor, cursor_pos, focus_window,
-    force_kill_by_exe_name, foreground_exe_name, is_autostart_enabled, launch_entry,
-    load_brand_icon_rgba, monitor_bounds_for_point, open_data_folder, open_folder_path,
-    open_install_folder, primary_work_area, raise_topmost, resolve_dropped_path,
-    set_autostart_enabled, set_window_bounds_physical, set_window_pos_physical,
-    snapshot_running_exes, start_shell_thread, system_dpi_scale, window_rect_physical,
-    work_area_for_point, JobTracker, ScreenPoint, ShellAction,
+    browse_folder, browse_game_file, clamp_bottom_anchor, cursor_pos, find_window_under_rect,
+    focus_window, force_kill_by_exe_name, foreground_exe_name, hide_window_for_capture,
+    is_autostart_enabled, launch_entry, load_brand_icon_rgba, monitor_bounds_for_point,
+    open_data_folder, open_folder_path, open_install_folder, primary_work_area, raise_topmost,
+    resolve_dropped_path, set_autostart_enabled, set_window_bounds_physical,
+    set_window_pos_physical, show_window_after_capture, snapshot_running_exes, start_shell_thread,
+    system_dpi_scale, window_rect_physical, work_area_for_point, JobTracker, ScreenPoint,
+    ShellAction,
 };
 
 const VP_HORIZ_W: f32 = 1160.0;
@@ -74,8 +79,10 @@ struct SharedState {
     hotkey_ready: bool,
     is_open: bool,
     show_in_streams: bool,
+    is_dragging: bool,
     viewport_logical: [f32; 2],
     interactive_rect_local: Option<[f32; 4]>,
+    pill_rect_local: Option<[f32; 4]>,
     active_game_exes: Vec<String>,
     running_entry_ids: HashSet<String>,
     session_started_unix: HashMap<String, u64>,
@@ -147,6 +154,7 @@ struct PrismDeckApp {
     cursor_inside_local: Arc<AtomicBool>,
     cursor_local: Arc<Mutex<Option<[f32; 2]>>>,
     backdrop_slot: Arc<Mutex<Option<BackdropFrame>>>,
+    base_monitor_slot: Arc<Mutex<Option<BackdropFrame>>>,
     backdrop_ver: Arc<AtomicU64>,
     glass_renderer: Arc<Mutex<Option<LiquidGlassRenderer>>>,
     running_ids_cache: HashSet<String>,
@@ -194,6 +202,7 @@ struct PrismDeckApp {
     entry_menu: Option<EntryMenuState>,
     dock_menu_pos: Option<Pos2>,
     dock_menu_just_opened: bool,
+    dock_menu_glass_mode: bool,
     dragging_anchor: bool,
     drag_snapped_center: bool,
     drag_start_cursor: Option<ScreenPoint>,
@@ -260,11 +269,15 @@ impl PrismDeckApp {
 
         let backdrop_ver = Arc::new(AtomicU64::new(1));
         let initial_backdrop = if config.show_in_streams {
+            hide_window_for_capture(hwnd_val);
             let (mx, my, mw, mh) = monitor_bounds_for_point(anchor_cx, anchor_cy);
-            capture_screen_rect_rgba(mx, my, mw, mh, 1)
+            let f = capture_screen_rect_rgba(mx, my, mw, mh, 1);
+            show_window_after_capture(hwnd_val);
+            f
         } else {
             capture_screen_rect_rgba(wx, wy, win_w_phys, win_h_phys, 1)
         };
+        let base_monitor_slot = Arc::new(Mutex::new(initial_backdrop.clone()));
         let backdrop_slot = Arc::new(Mutex::new(initial_backdrop));
 
         let glass_renderer = Arc::new(Mutex::new(
@@ -326,6 +339,7 @@ impl PrismDeckApp {
             let inside_bg = Arc::clone(&cursor_inside_local);
             let cur_bg = Arc::clone(&cursor_local);
             let backdrop_bg = Arc::clone(&backdrop_slot);
+            let base_mon_bg = Arc::clone(&base_monitor_slot);
             let ver_bg = Arc::clone(&backdrop_ver);
             let ctx_bg = cc.egui_ctx.clone();
 
@@ -333,19 +347,23 @@ impl PrismDeckApp {
                 .name("prismdeck-bg".to_string())
                 .spawn(move || {
                     let mut last_inside = true;
+                    let mut last_under_sig: Option<(isize, u64)> = None;
+                    let mut last_pw_tick: u32 = 0;
                     let mut ticks: u32 = 0;
 
                     loop {
-                        let (is_open, show_in_streams, vp_log, rect_opt, active_exes) =
+                        let (is_open, show_in_streams, is_dragging, vp_log, rect_opt, pill_opt, active_exes) =
                             match shared_bg.lock() {
                                 Ok(s) => (
                                     s.is_open,
                                     s.show_in_streams,
+                                    s.is_dragging,
                                     s.viewport_logical,
                                     s.interactive_rect_local,
+                                    s.pill_rect_local,
                                     s.active_game_exes.clone(),
                                 ),
-                                Err(_) => (false, true, [VP_HORIZ_W, VP_HORIZ_H], None, Vec::new()),
+                                Err(_) => (false, true, false, [VP_HORIZ_W, VP_HORIZ_H], None, None, Vec::new()),
                             };
 
                         let mut wake = false;
@@ -372,15 +390,70 @@ impl PrismDeckApp {
                                 let win_w_phys = (win_rc.2 - win_rc.0).max(1);
                                 let win_h_phys = (win_rc.3 - win_rc.1).max(1);
 
-                                if !show_in_streams && ticks % 2 == 0 {
-                                    let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if let Some(frame) = capture_screen_rect_rgba(
-                                        win_rc.0, win_rc.1, win_w_phys, win_h_phys, v,
-                                    ) {
-                                        if let Ok(mut slot) = backdrop_bg.lock() {
-                                            *slot = Some(frame);
+                                if !show_in_streams {
+                                    // WDA_EXCLUDEFROMCAPTURE: true live desktop/tab/video BitBlt!
+                                    if ticks % 2 == 0 {
+                                        let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
+                                        if let Some(frame) = capture_screen_rect_rgba(
+                                            win_rc.0, win_rc.1, win_w_phys, win_h_phys, v,
+                                        ) {
+                                            if let Ok(mut slot) = backdrop_bg.lock() {
+                                                *slot = Some(frame);
+                                            }
+                                            wake = true;
                                         }
-                                        wake = true;
+                                    }
+                                } else if !is_dragging {
+                                    // Stream-visible (WDA_NONE): live PrintWindow capture of the
+                                    // actual tab/window directly behind the pill! Zero self-mirroring,
+                                    // zero flicker, updates instantly on tab switch or scrolling.
+                                    if ticks % 3 == 0 {
+                                        let sx = win_w_phys as f32 / vp_log[0].max(1.0);
+                                        let sy = win_h_phys as f32 / vp_log[1].max(1.0);
+                                        let pad_px = (36.0 * sx).round() as i32;
+                                        let pill_rc = match pill_opt {
+                                            Some(pr) => (
+                                                (win_rc.0 + (pr[0] * sx).floor() as i32 - pad_px).max(win_rc.0),
+                                                (win_rc.1 + (pr[1] * sy).floor() as i32 - pad_px).max(win_rc.1),
+                                                (win_rc.0 + (pr[2] * sx).ceil() as i32 + pad_px).min(win_rc.2),
+                                                (win_rc.1 + (pr[3] * sy).ceil() as i32 + pad_px).min(win_rc.3),
+                                            ),
+                                            None => win_rc,
+                                        };
+                                        let under = find_window_under_rect(hwnd, pill_rc);
+                                        let sig_changed = under != last_under_sig;
+                                        let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 12;
+
+                                        if let Some((under_hwnd, _sig)) = under {
+                                            if sig_changed || periodic_due {
+                                                let base_copy = base_mon_bg.lock().ok().and_then(|g| g.clone());
+                                                let v = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
+                                                if let Some(frame) = capture_window_region_rgba(
+                                                    under_hwnd,
+                                                    pill_rc,
+                                                    v,
+                                                    base_copy.as_ref(),
+                                                ) {
+                                                    if let Ok(mut slot) = backdrop_bg.lock() {
+                                                        *slot = Some(frame);
+                                                    }
+                                                    last_under_sig = under;
+                                                    last_pw_tick = ticks;
+                                                    wake = true;
+                                                }
+                                            }
+                                        } else if sig_changed {
+                                            // No app window under the pill (Desktop): restore clean base wallpaper!
+                                            last_under_sig = None;
+                                            let base_copy = base_mon_bg.lock().ok().and_then(|g| g.clone());
+                                            if let Some(mut b) = base_copy {
+                                                b.version = ver_bg.fetch_add(1, Ordering::Relaxed) + 1;
+                                                if let Ok(mut slot) = backdrop_bg.lock() {
+                                                    *slot = Some(b);
+                                                }
+                                                wake = true;
+                                            }
+                                        }
                                     }
                                 }
 
@@ -403,9 +476,12 @@ impl PrismDeckApp {
                                     }
                                 }
                             }
-                        } else if last_inside {
-                            last_inside = false;
-                            inside_bg.store(false, Ordering::Relaxed);
+                        } else {
+                            last_under_sig = None;
+                            if last_inside {
+                                last_inside = false;
+                                inside_bg.store(false, Ordering::Relaxed);
+                            }
                         }
 
                         ticks = ticks.wrapping_add(1);
@@ -439,6 +515,7 @@ impl PrismDeckApp {
             cursor_inside_local,
             cursor_local,
             backdrop_slot,
+            base_monitor_slot,
             backdrop_ver,
             glass_renderer,
             running_ids_cache: HashSet::new(),
@@ -480,6 +557,7 @@ impl PrismDeckApp {
             entry_menu: None,
             dock_menu_pos: None,
             dock_menu_just_opened: false,
+            dock_menu_glass_mode: false,
             dragging_anchor: false,
             drag_snapped_center: false,
             drag_start_cursor: None,
@@ -577,20 +655,50 @@ impl PrismDeckApp {
         let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
         let v = self.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
         let frame = if self.config.show_in_streams {
-            // Capture the full monitor behind the dock ONCE before opening so dragging
-            // and morphing between Bottom/Left/Right ALWAYS sample true unstretched pixels!
+            // Momentarily hide only during capture when already opaque so our own glass
+            // never gets photographed into the backdrop!
+            let need_hide = self.opacity > 0.005;
+            if need_hide {
+                hide_window_for_capture(hwnd);
+            }
             let (mx, my, mw, mh) = monitor_bounds_for_point(self.anchor_center_x, self.anchor_center_y);
-            capture_screen_rect_rgba(mx, my, mw, mh, v)
+            let f = capture_screen_rect_rgba(mx, my, mw, mh, v);
+            if need_hide {
+                show_window_after_capture(hwnd);
+            }
+            f
         } else if let Some(rc) = window_rect_physical(hwnd) {
             capture_screen_rect_rgba(rc.0, rc.1, rc.2 - rc.0, rc.3 - rc.1, v)
         } else {
             None
         };
         if let Some(f) = frame {
+            if self.config.show_in_streams {
+                if let Ok(mut b) = self.base_monitor_slot.lock() {
+                    *b = Some(f.clone());
+                }
+            }
             if let Ok(mut slot) = self.backdrop_slot.lock() {
                 *slot = Some(f);
             }
         }
+    }
+
+    fn apply_glass_theme(&mut self, theme: GlassTheme, ctx: &Context) {
+        self.config.glass_theme = theme;
+        if theme == GlassTheme::Adaptive {
+            self.config.glass_tint = 0.24;
+        } else if self.config.glass_tint < 0.28 {
+            self.config.glass_tint = 0.42;
+        }
+        let pill = self.current_pill_rect();
+        self.ripple = Some(RippleInfo {
+            origin: [pill.center().x, pill.center().y],
+            accent: theme.rgb(self.config.glass_custom_hue),
+            started: Instant::now(),
+        });
+        let _ = save_config(&self.config);
+        ctx.request_repaint();
     }
 
     fn center_dock(&mut self, ctx: &Context) {
@@ -1009,11 +1117,11 @@ impl PrismDeckApp {
             self.last_passthrough = None;
             self.apply_window_geometry(ctx, false);
             self.capture_backdrop_now();
-            // Activate on Alt+G so Raycast-style typing & 1-9 instant launch work immediately!
             raise_topmost(self.hwnd_raw.load(Ordering::Relaxed), true);
         } else {
             self.entry_menu = None;
             self.dock_menu_pos = None;
+            self.dock_menu_glass_mode = false;
             self.launching = None;
             self.roulette = None;
             self.search_query.clear();
@@ -1166,6 +1274,12 @@ impl PrismDeckApp {
         let visible_interactive = self.is_open || self.opacity > 0.02;
         if let Ok(mut s) = self.shared.lock() {
             s.viewport_logical = [vp_w, vp_h];
+            s.is_dragging = self.dragging_anchor;
+            s.pill_rect_local = if visible_interactive {
+                Some([pill.min.x, pill.min.y, pill.max.x, pill.max.y])
+            } else {
+                None
+            };
             s.interactive_rect_local = if visible_interactive {
                 Some([active.min.x, active.min.y, active.max.x, active.max.y])
             } else {
@@ -1377,6 +1491,13 @@ impl PrismDeckApp {
             }
         };
 
+        let theme = self.config.glass_theme;
+        let tint_rgb = theme.rgb(self.config.glass_custom_hue);
+        let tint_amount = match theme {
+            GlassTheme::Adaptive => self.config.glass_tint * 0.25,
+            GlassTheme::Aurora => self.config.glass_tint.max(0.45),
+            _ => self.config.glass_tint,
+        };
         let uniforms = GlassUniforms {
             rect: pill,
             radius: 30.0_f32.min(pill.width().min(pill.height()) * 0.48),
@@ -1390,6 +1511,11 @@ impl PrismDeckApp {
             ripple_progress,
             snapped_center: if self.drag_snapped_center { 1.0 } else { 0.0 },
             backdrop_subrect,
+            tint_rgb,
+            tint_amount,
+            frost: self.config.glass_frost,
+            is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
+            aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
         };
 
         let renderer = Arc::clone(&self.glass_renderer);
@@ -1447,10 +1573,12 @@ impl PrismDeckApp {
                 if self.dock_menu_pos.is_some() {
                     self.dock_menu_pos = None;
                     self.dock_menu_just_opened = false;
+                    self.dock_menu_glass_mode = false;
                 } else {
                     self.entry_menu = None;
                     self.dock_menu_pos = local_ptr.or(Some(pill.center()));
                     self.dock_menu_just_opened = true;
+                    self.dock_menu_glass_mode = false;
                 }
                 ctx.request_repaint();
             }
@@ -1512,6 +1640,9 @@ impl PrismDeckApp {
         }
 
         if self.open_anim_start.elapsed().as_secs_f32() < 0.85 {
+            needs_anim = true;
+        }
+        if self.config.glass_theme == GlassTheme::Aurora && self.is_open && self.opacity > 0.02 {
             needs_anim = true;
         }
 
@@ -2103,6 +2234,7 @@ impl PrismDeckApp {
         let mut keep_open = true;
         let mut menu_btn_clicked = false;
         let mut switch_edge: Option<DockEdge> = None;
+        let mut new_theme: Option<GlassTheme> = None;
         let (pivot, anchor) = self.menu_anchor(pos);
 
         let games_count = self
@@ -2132,12 +2264,116 @@ impl PrismDeckApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(14, 18, 30, 242))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 66)))
+                    .fill(Color32::from_rgba_unmultiplied(14, 18, 30, 244))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 68)))
                     .corner_radius(CornerRadius::same(14))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(228.0);
+                        ui.set_width(236.0);
+
+                        if self.dock_menu_glass_mode {
+                            if menu_row(ui, "< Back", "", Color32::from_rgb(160, 178, 210)) {
+                                self.dock_menu_glass_mode = false;
+                                menu_btn_clicked = true;
+                                ctx.request_repaint();
+                            }
+                            glass_divider(ui);
+                            ui.label(
+                                egui::RichText::new("Glass Color & Style")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(Color32::from_rgb(236, 244, 255)),
+                            );
+                            ui.add_space(4.0);
+
+                            // 3x3 preset theme grid
+                            for chunk in GlassTheme::ALL.chunks(3) {
+                                ui.horizontal(|ui| {
+                                    for &theme in chunk {
+                                        let active = self.config.glass_theme == theme;
+                                        if theme_chip(ui, theme, self.config.glass_custom_hue, active, 70.0) {
+                                            new_theme = Some(theme);
+                                            menu_btn_clicked = true;
+                                        }
+                                    }
+                                });
+                            }
+
+                            glass_divider(ui);
+                            let mut changed = false;
+
+                            ui.label(
+                                egui::RichText::new(format!("Custom Hue: {:.0} deg", self.config.glass_custom_hue))
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(185, 200, 228)),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.config.glass_custom_hue, 0.0..=360.0)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                self.config.glass_theme = GlassTheme::Custom;
+                                if self.config.glass_tint < 0.28 {
+                                    self.config.glass_tint = 0.45;
+                                }
+                                changed = true;
+                                menu_btn_clicked = true;
+                            }
+
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(format!("Color Tint: {:.0}%", self.config.glass_tint * 100.0))
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(185, 200, 228)),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.config.glass_tint, 0.0..=0.85)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                                menu_btn_clicked = true;
+                            }
+
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(format!("Blur Frost: {:.0}%", self.config.glass_frost * 100.0))
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(185, 200, 228)),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.config.glass_frost, 0.15..=1.0)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                                menu_btn_clicked = true;
+                            }
+
+                            if changed {
+                                let _ = save_config(&self.config);
+                                ctx.request_repaint();
+                            }
+
+                            glass_divider(ui);
+                            if menu_row(ui, "Reset Glass", "Default", Color32::from_rgb(200, 214, 238)) {
+                                self.config.glass_theme = GlassTheme::Adaptive;
+                                self.config.glass_custom_hue = 205.0;
+                                self.config.glass_tint = 0.34;
+                                self.config.glass_frost = 0.78;
+                                let _ = save_config(&self.config);
+                                menu_btn_clicked = true;
+                                ctx.request_repaint();
+                            }
+                            return;
+                        }
+
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("PrismDeck")
@@ -2147,7 +2383,7 @@ impl PrismDeckApp {
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(
-                                    egui::RichText::new("v1.1")
+                                    egui::RichText::new("v1.1.1")
                                         .size(10.5)
                                         .color(Color32::from_rgb(120, 134, 162)),
                                 );
@@ -2196,6 +2432,48 @@ impl PrismDeckApp {
                         }
 
                         glass_divider(ui);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Glass Color")
+                                    .size(10.0)
+                                    .color(Color32::from_rgb(138, 150, 178)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(self.config.glass_theme.label())
+                                        .size(10.0)
+                                        .color(Color32::from_rgb(176, 198, 230)),
+                                );
+                            });
+                        });
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            for &theme in &[
+                                GlassTheme::Adaptive,
+                                GlassTheme::Aurora,
+                                GlassTheme::Prism,
+                                GlassTheme::Violet,
+                                GlassTheme::Rose,
+                                GlassTheme::Emerald,
+                                GlassTheme::Amber,
+                                GlassTheme::Frost,
+                            ] {
+                                let active = self.config.glass_theme == theme;
+                                if color_swatch_dot(ui, theme, self.config.glass_custom_hue, active) {
+                                    new_theme = Some(theme);
+                                    menu_btn_clicked = true;
+                                }
+                            }
+                        });
+                        ui.add_space(2.0);
+                        if menu_row(ui, "Glass Style & Blur...", ">", Color32::from_rgb(210, 224, 248)) {
+                            self.dock_menu_glass_mode = true;
+                            menu_btn_clicked = true;
+                            ctx.request_repaint();
+                        }
+
+                        glass_divider(ui);
                         ui.label(
                             egui::RichText::new("Dock Edge")
                                 .size(10.0)
@@ -2236,9 +2514,20 @@ impl PrismDeckApp {
                             if let Ok(mut s) = self.shared.lock() {
                                 s.show_in_streams = stream_val;
                             }
+                            self.capture_backdrop_now();
                             let _ = save_config(&self.config);
                             menu_btn_clicked = true;
                         }
+                        let blur_hint = if self.config.show_in_streams {
+                            "Tab blur: PrintWindow live (off = 30fps GPU blur)"
+                        } else {
+                            "Tab blur: 30fps live BitBlt (hidden from streams)"
+                        };
+                        ui.label(
+                            egui::RichText::new(blur_hint)
+                                .size(9.5)
+                                .color(Color32::from_rgb(122, 138, 168)),
+                        );
                         if menu_row(ui, "Open Data Folder", "", Color32::from_rgb(205, 218, 240)) {
                             open_data_folder();
                             menu_btn_clicked = true;
@@ -2258,11 +2547,18 @@ impl PrismDeckApp {
                     });
             });
 
+        if let Some(theme) = new_theme {
+            self.apply_glass_theme(theme, ctx);
+        }
         if let Some(edge) = switch_edge {
             self.switch_dock_edge(ctx, edge, None);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            keep_open = false;
+            if self.dock_menu_glass_mode {
+                self.dock_menu_glass_mode = false;
+            } else {
+                keep_open = false;
+            }
         }
         if !just_opened
             && !menu_btn_clicked
@@ -2277,6 +2573,7 @@ impl PrismDeckApp {
         if !keep_open {
             self.dock_menu_pos = None;
             self.dock_menu_just_opened = false;
+            self.dock_menu_glass_mode = false;
         }
     }
 
@@ -3313,6 +3610,75 @@ fn menu_row(ui: &mut egui::Ui, label: &str, hint: &str, color: Color32) -> bool 
             Color32::from_rgb(128, 142, 170),
         );
     }
+    resp.clicked()
+}
+
+fn color_swatch_dot(ui: &mut egui::Ui, theme: GlassTheme, custom_hue: f32, active: bool) -> bool {
+    let size = 21.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let c = rect.center();
+    let r = if active {
+        8.6
+    } else if resp.hovered() {
+        8.2
+    } else {
+        7.4
+    };
+    if theme == GlassTheme::Aurora {
+        ui.painter().circle_filled(c, r, Color32::from_rgb(96, 165, 250));
+        ui.painter().circle_filled(Pos2::new(c.x + r * 0.25, c.y + r * 0.2), r * 0.62, Color32::from_rgb(232, 121, 249));
+        ui.painter().circle_filled(Pos2::new(c.x - r * 0.28, c.y - r * 0.22), r * 0.45, Color32::from_rgb(56, 224, 210));
+    } else if theme == GlassTheme::Adaptive {
+        ui.painter().circle_filled(c, r, Color32::from_rgb(42, 54, 78));
+        ui.painter().circle_filled(Pos2::new(c.x - 1.5, c.y - 1.5), r * 0.48, Color32::from_rgb(180, 200, 232));
+    } else {
+        let rgb = theme.swatch_rgb(custom_hue);
+        ui.painter().circle_filled(c, r, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    }
+    let stroke = if active {
+        Stroke::new(1.8_f32, Color32::WHITE)
+    } else if resp.hovered() {
+        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70))
+    };
+    ui.painter().circle_stroke(c, r, stroke);
+    resp.on_hover_text(theme.label()).clicked()
+}
+
+fn theme_chip(ui: &mut egui::Ui, theme: GlassTheme, custom_hue: f32, active: bool, width: f32) -> bool {
+    let rgb = theme.swatch_rgb(custom_hue);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let fill = if active {
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 78)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    };
+    let stroke_col = if active {
+        Color32::from_rgba_unmultiplied(rgb[0].max(160), rgb[1].max(160), rgb[2].max(160), 220)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0_f32, stroke_col), StrokeKind::Inside);
+    ui.painter().circle_filled(
+        Pos2::new(rect.min.x + 11.0, rect.center().y),
+        4.2,
+        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+    );
+    ui.painter().text(
+        Pos2::new(rect.min.x + 20.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        theme.label(),
+        FontId::proportional(10.8),
+        if active {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(206, 220, 242)
+        },
+    );
     resp.clicked()
 }
 

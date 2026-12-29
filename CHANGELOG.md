@@ -2,6 +2,16 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.1.1] - 2026-12-29
+
+### Added
+- **Live Underlying-Tab Blur (`PrintWindow`):** Even while `Appear in Live Streams` (`WDA_NONE`) is enabled, PrismDeck now renders the actual tab/window directly behind the pill via `PrintWindow(PW_RENDERFULLCONTENT)` whenever you switch tabs, Alt-Tab, or scroll — zero flicker, zero self-mirroring, and zero idle capture when closed. Opening the dock also ensures a clean hidden `BitBlt` base capture before fading in.
+- **25-Tap Dual-Ring Gaussian Frosted Glass:** Replaced the 11-tap blur with a smooth 25-tap dual-ring Gaussian-weighted Vogel disc blur, stronger vibrancy (`1.44×`), and wider bezel lens refraction + chromatic prism edge split.
+- **Glass Color Themes & Style Controls:** Added instant glowing color swatches in the dock right-click menu (`Auto`, `Aurora` live iridescent shift, `Cyan`, `Violet`, `Rose`, `Mint`, `Gold`, `Frost`) plus a **`Glass Style & Blur...`** submenu with a **`Custom` Hue slider (`0°–360°`)**, **Color Tint** slider, **Blur Frost** slider, and **Reset Glass**. All settings persist in `games.json`.
+
+### Changed
+- **Release Packaging Hygiene:** Set `strip = "none"` in `[profile.release]` and synchronized `build.rs` `VERSIONINFO` (`1.1.1`, `LegalCopyright`, `Comments`) so unsigned release builds retain clean symbol/metadata tables.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

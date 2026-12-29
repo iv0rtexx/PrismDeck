@@ -22,8 +22,8 @@ fn main() {
     let rc_content = format!(
         r#"1 ICON "{ico_escaped}"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,1,0
+PRODUCTVERSION 1,1,1,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -31,13 +31,15 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "PrismDeck"
-      VALUE "FileDescription", "PrismDeck - Native Liquid-Glass Game Dock"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "CompanyName", "iv0rtexx / PrismDeck (MIT Open Source)"
+      VALUE "FileDescription", "PrismDeck - Native Windows 10/11 Liquid-Glass Game Dock Launcher"
+      VALUE "FileVersion", "1.1.1"
       VALUE "InternalName", "PrismDeck"
+      VALUE "LegalCopyright", "Copyright (c) 2026 iv0rtexx - MIT License"
       VALUE "OriginalFilename", "PrismDeck.exe"
       VALUE "ProductName", "PrismDeck"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.1.1"
+      VALUE "Comments", "https://github.com/iv0rtexx/PrismDeck"
     END
   END
   BLOCK "VarFileInfo"
