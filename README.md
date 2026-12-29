@@ -28,7 +28,7 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.3.0-beta.7`):** Core launching, GLSL liquid-glass rendering, multi-store scanning, Xbox/PlayStation/Switch Pro/generic HID controller navigation with remappable summon combo, full Arabic/RTL UI, DPAPI-encrypted SteamGridDB keys, and playtime tracking work daily. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report PlayStation/Switch hardware, DPI, or multi-monitor edge cases.
+> **Beta (`v1.3.0-beta.8`):** Core launching, GLSL liquid-glass rendering, multi-store scanning, Xbox/PlayStation/Switch Pro/generic HID controller navigation with remappable summon combo, full Arabic/RTL UI, DPAPI-encrypted SteamGridDB keys, build-provenance attestation, and playtime tracking work daily. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report PlayStation/Switch hardware, DPI, or multi-monitor edge cases.
 
 ---
 
@@ -114,7 +114,7 @@ scoop install https://raw.githubusercontent.com/iv0rtexx/PrismDeck/main/scoop/pr
 ```
 
 ### Winget (Manifest Ready)
-A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.7/`](winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.7/) for submission to `microsoft/winget-pkgs` (not yet live in the official winget index).
+A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/`](winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/) for submission to `microsoft/winget-pkgs` (held for `v1.3.0` stable).
 
 ### Build from Source (MSVC)
 ```powershell
@@ -129,6 +129,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
+| **`v1.3.0-beta.8`** | GitHub Actions MSVC (attested) | [Pending scan (`a045fbd6...`)](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf) | Attested MSVC build (`4.76 MB`), `SECURITY.md`, mojibake repair, vertical dock fade |
 | **`v1.3.0-beta.7`** | GitHub Actions MSVC | **[`1/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428)** | Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Bkav Pro: Clean · Only `SecureAge` (`4.75 MB`) |
 | **`v1.3.0-beta.6`** | GitHub Actions MSVC | Not scanned (`95c5d9c8...`, superseded by `beta.7`) | MSVC build (`4.71 MB`), blocking Clippy `-D warnings` green |
 | **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender: Clean · CrowdStrike: Clean · Bkav Pro: Clean · Tags: `peexe`, `64bits` |
@@ -145,7 +146,7 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 
 ## Roadmap
 
-- **Now (`v1.3.0-beta.7`):** Xbox + PlayStation DS4/DualSense + Switch Pro + generic HID controllers, remappable summon combo, full Arabic/RTL UI, open-dock GPU reductions, DPAPI-encrypted SteamGridDB keys, blocking Clippy `-D warnings` CI, and modular architecture.
+- **Now (`v1.3.0-beta.8`):** Attested MSVC builds (`actions/attest-build-provenance`), `SECURITY.md`, mojibake title repair, vertical dock overflow fade, Xbox + PlayStation DS4/DualSense + Switch Pro + generic HID controllers, remappable summon combo, full Arabic/RTL UI, open-dock GPU reductions, DPAPI-encrypted SteamGridDB keys, blocking Clippy `-D warnings` CI.
 - **`v1.3.0` Stable:** Confirm real-world PS/Switch/generic HID and `125%` / `150%` mixed-DPI beta reports, verify fresh VirusTotal scan on the release MSVC binary, submit Winget PR to `microsoft/winget-pkgs`.
 - **`v1.4.0`:** Optional Auto-Show on Desktop / Ambient Dot mode, drag-to-reorder icons directly inside the pill, per-game Windows Power Plan switching, and optional soft audio cues.
 
