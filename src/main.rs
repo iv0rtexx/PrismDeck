@@ -40,8 +40,8 @@ use win_utils::{
 };
 
 const VP_HORIZ_W: f32 = 1160.0;
-const VP_HORIZ_H: f32 = 380.0;
-const VP_VERT_W: f32 = 380.0;
+const VP_HORIZ_H: f32 = 560.0;
+const VP_VERT_W: f32 = 460.0;
 const VP_VERT_H: f32 = 980.0;
 
 const PILL_EDGE_PAD: f32 = 24.0;
@@ -207,9 +207,13 @@ struct PrismDeckApp {
 
     // Menus & drag
     entry_menu: Option<EntryMenuState>,
+    entry_menu_anim: f32,
+    entry_menu_closing: bool,
     dock_menu_pos: Option<Pos2>,
     dock_menu_just_opened: bool,
     dock_menu_glass_mode: bool,
+    dock_menu_anim: f32,
+    dock_menu_closing: bool,
     dragging_anchor: bool,
     drag_snapped_center: bool,
     drag_start_cursor: Option<ScreenPoint>,
@@ -568,9 +572,13 @@ impl PrismDeckApp {
             aura_target_str: 0.0,
             icon_scales: HashMap::new(),
             entry_menu: None,
+            entry_menu_anim: 0.0,
+            entry_menu_closing: false,
             dock_menu_pos: None,
             dock_menu_just_opened: false,
             dock_menu_glass_mode: false,
+            dock_menu_anim: 0.0,
+            dock_menu_closing: false,
             dragging_anchor: false,
             drag_snapped_center: false,
             drag_start_cursor: None,
@@ -1630,16 +1638,17 @@ impl PrismDeckApp {
         if self.is_open && !self.dragging_anchor {
             let bg_resp = ui.interact(pill, ui.id().with("pill_bg"), Sense::click_and_drag());
             if bg_resp.secondary_clicked() {
-                // Right-click again on dock background cleanly toggles the menu closed!
-                if self.dock_menu_pos.is_some() {
-                    self.dock_menu_pos = None;
-                    self.dock_menu_just_opened = false;
-                    self.dock_menu_glass_mode = false;
+                // Right-click again on dock background smoothly toggles the menu closed!
+                if self.dock_menu_pos.is_some() && !self.dock_menu_closing {
+                    self.dock_menu_closing = true;
                 } else {
                     self.entry_menu = None;
+                    self.entry_menu_closing = false;
                     self.dock_menu_pos = local_ptr.or(Some(pill.center()));
                     self.dock_menu_just_opened = true;
                     self.dock_menu_glass_mode = false;
+                    self.dock_menu_closing = false;
+                    self.dock_menu_anim = 0.0;
                 }
                 ctx.request_repaint();
             }
@@ -2101,16 +2110,19 @@ impl PrismDeckApp {
             }
         }
         if let Some((id, pos, title)) = open_entry_menu {
-            // Right-clicking the SAME icon again closes its menu; a different icon switches to it!
+            // Right-clicking the SAME icon again smoothly closes its menu; a different icon switches to it!
             let same_open = self
                 .entry_menu
                 .as_ref()
-                .map(|m| m.entry_id == id)
+                .map(|m| m.entry_id == id && !self.entry_menu_closing)
                 .unwrap_or(false);
             if same_open {
-                self.entry_menu = None;
+                self.entry_menu_closing = true;
             } else {
                 self.dock_menu_pos = None;
+                self.dock_menu_closing = false;
+                self.entry_menu_closing = false;
+                self.entry_menu_anim = 0.0;
                 self.entry_menu = Some(EntryMenuState {
                     entry_id: id,
                     pos,
@@ -2379,15 +2391,29 @@ impl PrismDeckApp {
         let pill = self.current_pill_rect();
         match self.dock_edge {
             DockEdge::Bottom => {
-                (Align2::CENTER_BOTTOM, Pos2::new(slot.x.clamp(128.0, vp_w - 128.0), (pill.min.y - 10.0).max(20.0)))
+                (Align2::CENTER_BOTTOM, Pos2::new(slot.x.clamp(138.0, vp_w - 138.0), (pill.min.y - 10.0).clamp(24.0, vp_h - 24.0)))
             }
             DockEdge::Left => {
-                (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 10.0, slot.y.clamp(150.0, vp_h - 150.0)))
+                (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 10.0, slot.y.clamp(215.0, vp_h - 215.0)))
             }
             DockEdge::Right => {
-                (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 10.0, slot.y.clamp(150.0, vp_h - 150.0)))
+                (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 10.0, slot.y.clamp(215.0, vp_h - 215.0)))
             }
         }
+    }
+
+    fn menu_slide_offset(&self, t: f32) -> Vec2 {
+        let dist = (1.0 - t) * 14.0;
+        match self.dock_edge {
+            DockEdge::Bottom => Vec2::new(0.0, dist),
+            DockEdge::Left => Vec2::new(-dist, 0.0),
+            DockEdge::Right => Vec2::new(dist, 0.0),
+        }
+    }
+
+    fn glass_menu_style(&self) -> GlassMenuStyle {
+        let time = self.app_start.elapsed().as_secs_f32();
+        GlassMenuStyle::from_config(&self.config, time)
     }
 
     fn draw_dock_menu(&mut self, ctx: &Context) {
@@ -2397,11 +2423,22 @@ impl PrismDeckApp {
         let just_opened = self.dock_menu_just_opened;
         self.dock_menu_just_opened = false;
 
-        let mut keep_open = true;
+        let mut keep_open = !self.dock_menu_closing;
+        let mut instant_close = false;
         let mut menu_btn_clicked = false;
         let mut switch_edge: Option<DockEdge> = None;
         let mut new_theme: Option<GlassTheme> = None;
-        let (pivot, anchor) = self.menu_anchor(pos);
+
+        let eased = ease_out_cubic(self.dock_menu_anim.clamp(0.0, 1.0));
+        let (pivot, base_anchor) = self.menu_anchor(pos);
+        let anchor = base_anchor + self.menu_slide_offset(eased);
+        let (vp_w, vp_h) = self.vp_size();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
+        let max_scroll_h = match self.dock_edge {
+            DockEdge::Bottom => (base_anchor.y - 28.0).max(200.0),
+            DockEdge::Left | DockEdge::Right => (vp_h - 48.0).max(220.0),
+        };
 
         let games_count = self
             .config
@@ -2427,364 +2464,379 @@ impl PrismDeckApp {
         let area_resp = egui::Area::new(egui::Id::new("prismdeck_dock_menu"))
             .pivot(pivot)
             .fixed_pos(anchor)
+            .constrain_to(constrain)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(14, 18, 30, 244))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 68)))
-                    .corner_radius(CornerRadius::same(14))
+                ui.multiply_opacity(eased);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                let frame_resp = Frame::new()
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::same(10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(236.0);
+                        ui.set_width(244.0);
+                        paint_glass_menu_sheen(ui, style.sheen);
 
-                        if self.dock_menu_glass_mode {
-                            if menu_row(ui, "< Back", "", Color32::from_rgb(160, 178, 210)) {
-                                self.dock_menu_glass_mode = false;
-                                menu_btn_clicked = true;
-                                ctx.request_repaint();
-                            }
-                            glass_divider(ui);
-                            ui.label(
-                                egui::RichText::new("Glass Color & Style")
-                                    .strong()
-                                    .size(12.5)
-                                    .color(Color32::from_rgb(236, 244, 255)),
-                            );
-                            ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(max_scroll_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if self.dock_menu_glass_mode {
+                                    if menu_row(ui, "< Back", "", style.muted) {
+                                        self.dock_menu_glass_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new("Glass Color & Style")
+                                            .strong()
+                                            .size(12.5)
+                                            .color(style.text),
+                                    );
+                                    ui.add_space(4.0);
 
-                            // 3x3 preset theme grid
-                            for chunk in GlassTheme::ALL.chunks(3) {
+                                    for chunk in GlassTheme::ALL.chunks(3) {
+                                        ui.horizontal(|ui| {
+                                            for &theme in chunk {
+                                                let active = self.config.glass_theme == theme;
+                                                if theme_chip(ui, theme, self.config.glass_custom_hue, active, 74.0) {
+                                                    new_theme = Some(theme);
+                                                    menu_btn_clicked = true;
+                                                }
+                                            }
+                                        });
+                                    }
+
+                                    glass_divider(ui);
+                                    let mut changed = false;
+
+                                    ui.label(
+                                        egui::RichText::new(format!("Custom Hue: {:.0} deg", self.config.glass_custom_hue))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_custom_hue, 0.0..=360.0)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        self.config.glass_theme = GlassTheme::Custom;
+                                        if self.config.glass_tint < 0.28 {
+                                            self.config.glass_tint = 0.45;
+                                        }
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(format!("Color Tint: {:.0}%", self.config.glass_tint * 100.0))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_tint, 0.0..=0.85)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(format!("Blur Frost: {:.0}%", self.config.glass_frost * 100.0))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_frost, 0.15..=1.0)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    if changed {
+                                        let _ = save_config(&self.config);
+                                        ctx.request_repaint();
+                                    }
+
+                                    glass_divider(ui);
+                                    if menu_row(ui, "Reset Glass", "Default", style.text) {
+                                        self.config.glass_theme = GlassTheme::Adaptive;
+                                        self.config.glass_custom_hue = 205.0;
+                                        self.config.glass_tint = 0.34;
+                                        self.config.glass_frost = 0.78;
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    return;
+                                }
+
                                 ui.horizontal(|ui| {
-                                    for &theme in chunk {
+                                    ui.label(
+                                        egui::RichText::new("PrismDeck")
+                                            .strong()
+                                            .size(13.0)
+                                            .color(style.title_accent),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "v1.2.2  |  {}g / {}l / {}",
+                                                games_count,
+                                                launchers_count,
+                                                format_playtime(total_secs)
+                                            ))
+                                            .size(10.0)
+                                            .color(style.muted),
+                                        );
+                                    });
+                                });
+                                glass_divider(ui);
+
+                                if menu_row(ui, "Add Game / Launcher...", "", style.text) {
+                                    self.pending_browse = true;
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+                                if menu_row(ui, "Scan PC for Games...", "All", style.scan_accent) {
+                                    self.run_library_scan(ctx);
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+                                if let Some((last_id, last_title)) = last_played_entry {
+                                    if menu_row(
+                                        ui,
+                                        &format!("Resume {}", truncate_str(&last_title, 20)),
+                                        "Last",
+                                        style.title_accent,
+                                    ) {
+                                        self.launch_game(&last_id, self.current_pill_rect().center());
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                }
+                                if games_count >= 2
+                                    && menu_row(ui, "Surprise Me", "Spin", style.text)
+                                {
+                                    self.start_roulette();
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+
+                                glass_divider(ui);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Glass Color")
+                                            .size(10.0)
+                                            .color(style.muted),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(self.config.glass_theme.label())
+                                                .size(10.0)
+                                                .color(style.text),
+                                        );
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.5;
+                                    for &theme in &[
+                                        GlassTheme::Adaptive,
+                                        GlassTheme::Aurora,
+                                        GlassTheme::Prism,
+                                        GlassTheme::Violet,
+                                        GlassTheme::Rose,
+                                        GlassTheme::Emerald,
+                                        GlassTheme::Amber,
+                                        GlassTheme::Frost,
+                                    ] {
                                         let active = self.config.glass_theme == theme;
-                                        if theme_chip(ui, theme, self.config.glass_custom_hue, active, 70.0) {
+                                        if color_swatch_dot(ui, theme, self.config.glass_custom_hue, active) {
                                             new_theme = Some(theme);
                                             menu_btn_clicked = true;
                                         }
                                     }
                                 });
-                            }
-
-                            glass_divider(ui);
-                            let mut changed = false;
-
-                            ui.label(
-                                egui::RichText::new(format!("Custom Hue: {:.0} deg", self.config.glass_custom_hue))
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(185, 200, 228)),
-                            );
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.glass_custom_hue, 0.0..=360.0)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                self.config.glass_theme = GlassTheme::Custom;
-                                if self.config.glass_tint < 0.28 {
-                                    self.config.glass_tint = 0.45;
+                                if menu_row(ui, "Glass Style & Blur...", ">", style.text) {
+                                    self.dock_menu_glass_mode = true;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
                                 }
-                                changed = true;
-                                menu_btn_clicked = true;
-                            }
 
-                            ui.add_space(3.0);
-                            ui.label(
-                                egui::RichText::new(format!("Color Tint: {:.0}%", self.config.glass_tint * 100.0))
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(185, 200, 228)),
-                            );
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.glass_tint, 0.0..=0.85)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                                menu_btn_clicked = true;
-                            }
+                                glass_divider(ui);
+                                ui.horizontal(|ui| {
+                                    let w = 75.0;
+                                    if side_chip(ui, "Left", self.dock_edge == DockEdge::Left, w) {
+                                        switch_edge = Some(DockEdge::Left);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Bottom", self.dock_edge == DockEdge::Bottom, w) {
+                                        switch_edge = Some(DockEdge::Bottom);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Right", self.dock_edge == DockEdge::Right, w) {
+                                        switch_edge = Some(DockEdge::Right);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                });
 
-                            ui.add_space(3.0);
-                            ui.label(
-                                egui::RichText::new(format!("Blur Frost: {:.0}%", self.config.glass_frost * 100.0))
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(185, 200, 228)),
-                            );
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.config.glass_frost, 0.15..=1.0)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                                menu_btn_clicked = true;
-                            }
-
-                            if changed {
-                                let _ = save_config(&self.config);
-                                ctx.request_repaint();
-                            }
-
-                            glass_divider(ui);
-                            if menu_row(ui, "Reset Glass", "Default", Color32::from_rgb(200, 214, 238)) {
-                                self.config.glass_theme = GlassTheme::Adaptive;
-                                self.config.glass_custom_hue = 205.0;
-                                self.config.glass_tint = 0.34;
-                                self.config.glass_frost = 0.78;
-                                let _ = save_config(&self.config);
-                                menu_btn_clicked = true;
-                                ctx.request_repaint();
-                            }
-                            return;
-                        }
-
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("PrismDeck")
-                                    .strong()
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(160, 220, 255)),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new("v1.2.1")
-                                        .size(10.5)
-                                        .color(Color32::from_rgb(120, 134, 162)),
-                                );
-                            });
-                        });
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} games  |  {} launchers  |  {}",
-                                games_count,
-                                launchers_count,
-                                format_playtime(total_secs)
-                            ))
-                            .size(10.5)
-                            .color(Color32::from_rgb(142, 158, 190)),
-                        );
-                        glass_divider(ui);
-
-                        if menu_row(ui, "Add Game / Launcher...", "", Color32::from_rgb(235, 242, 255)) {
-                            self.pending_browse = true;
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-                        if menu_row(ui, "Scan PC for Games...", "All", Color32::from_rgb(167, 243, 208)) {
-                            self.run_library_scan(ctx);
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-                        if let Some((last_id, last_title)) = last_played_entry {
-                            if menu_row(
-                                ui,
-                                &format!("Resume {}", truncate_str(&last_title, 18)),
-                                "Last",
-                                Color32::from_rgb(125, 211, 252),
-                            ) {
-                                self.launch_game(&last_id, self.current_pill_rect().center());
-                                menu_btn_clicked = true;
-                                keep_open = false;
-                            }
-                        }
-                        if games_count >= 2
-                            && menu_row(ui, "Surprise Me", "Spin", Color32::from_rgb(220, 232, 255))
-                        {
-                            self.start_roulette();
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-
-                        glass_divider(ui);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Glass Color")
-                                    .size(10.0)
-                                    .color(Color32::from_rgb(138, 150, 178)),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(self.config.glass_theme.label())
-                                        .size(10.0)
-                                        .color(Color32::from_rgb(176, 198, 230)),
-                                );
-                            });
-                        });
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            for &theme in &[
-                                GlassTheme::Adaptive,
-                                GlassTheme::Aurora,
-                                GlassTheme::Prism,
-                                GlassTheme::Violet,
-                                GlassTheme::Rose,
-                                GlassTheme::Emerald,
-                                GlassTheme::Amber,
-                                GlassTheme::Frost,
-                            ] {
-                                let active = self.config.glass_theme == theme;
-                                if color_swatch_dot(ui, theme, self.config.glass_custom_hue, active) {
-                                    new_theme = Some(theme);
+                                glass_divider(ui);
+                                let mut autostart_val = self.autostart_cached;
+                                if ui.checkbox(&mut autostart_val, egui::RichText::new("Start with Windows").color(style.text)).changed() {
+                                    if set_autostart_enabled(autostart_val).is_ok() {
+                                        self.autostart_cached = autostart_val;
+                                    }
                                     menu_btn_clicked = true;
                                 }
-                            }
-                        });
-                        ui.add_space(2.0);
-                        if menu_row(ui, "Glass Style & Blur...", ">", Color32::from_rgb(210, 224, 248)) {
-                            self.dock_menu_glass_mode = true;
-                            menu_btn_clicked = true;
-                            ctx.request_repaint();
-                        }
-
-                        glass_divider(ui);
-                        ui.label(
-                            egui::RichText::new("Dock Edge")
-                                .size(10.0)
-                                .color(Color32::from_rgb(138, 150, 178)),
-                        );
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            let w = 68.0;
-                            if side_chip(ui, "Left", self.dock_edge == DockEdge::Left, w) {
-                                switch_edge = Some(DockEdge::Left);
-                                menu_btn_clicked = true;
-                                keep_open = false;
-                            }
-                            if side_chip(ui, "Bottom", self.dock_edge == DockEdge::Bottom, w) {
-                                switch_edge = Some(DockEdge::Bottom);
-                                menu_btn_clicked = true;
-                                keep_open = false;
-                            }
-                            if side_chip(ui, "Right", self.dock_edge == DockEdge::Right, w) {
-                                switch_edge = Some(DockEdge::Right);
-                                menu_btn_clicked = true;
-                                keep_open = false;
-                            }
-                        });
-
-                        glass_divider(ui);
-                        let mut autostart_val = self.autostart_cached;
-                        if ui.checkbox(&mut autostart_val, "Start with Windows").changed() {
-                            if set_autostart_enabled(autostart_val).is_ok() {
-                                self.autostart_cached = autostart_val;
-                            }
-                            menu_btn_clicked = true;
-                        }
-                        let mut stream_val = self.config.show_in_streams;
-                        if ui.checkbox(&mut stream_val, "Appear in Live Streams").changed() {
-                            self.config.show_in_streams = stream_val;
-                            apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), stream_val);
-                            if let Ok(mut s) = self.shared.lock() {
-                                s.show_in_streams = stream_val;
-                            }
-                            self.capture_backdrop_now();
-                            let _ = save_config(&self.config);
-                            menu_btn_clicked = true;
-                        }
-                        let blur_hint = if self.config.show_in_streams {
-                            "Tab blur: PrintWindow live (off = 30fps GPU blur)"
-                        } else {
-                            "Tab blur: 30fps live BitBlt (hidden from streams)"
-                        };
-                        ui.label(
-                            egui::RichText::new(blur_hint)
-                                .size(9.5)
-                                .color(Color32::from_rgb(122, 138, 168)),
-                        );
-                        // Customizable Global Hotkey Recorder
-                        if self.recording_hotkey {
-                            let rec_hint = "Press Ctrl/Alt/Shift + Key (Esc cancel)";
-                            ui.label(
-                                egui::RichText::new(rec_hint)
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(250, 204, 21)),
-                            );
-                            let mut captured: Option<HotkeyConfig> = None;
-                            let mut cancel = false;
-                            ctx.input(|i| {
-                                if i.key_pressed(egui::Key::Escape) {
-                                    cancel = true;
+                                let mut stream_val = self.config.show_in_streams;
+                                if ui.checkbox(&mut stream_val, egui::RichText::new("Appear in Live Streams").color(style.text)).changed() {
+                                    self.config.show_in_streams = stream_val;
+                                    apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), stream_val);
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.show_in_streams = stream_val;
+                                    }
+                                    self.capture_backdrop_now();
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let blur_hint = if self.config.show_in_streams {
+                                    "Live tab blur: PrintWindow (off = 30fps GPU)"
                                 } else {
-                                    for ev in &i.events {
-                                        if let egui::Event::Key {
-                                            key,
-                                            pressed: true,
-                                            repeat: false,
-                                            modifiers,
-                                            ..
-                                        } = ev
-                                        {
-                                            if let Some(vk) = egui_key_to_vk(*key) {
-                                                // Require a modifier OR F1..F12 so normal typing isn't swallowed globally
-                                                let is_fn = (0x70..=0x87).contains(&vk);
-                                                if modifiers.ctrl || modifiers.alt || modifiers.shift || is_fn {
-                                                    captured = Some(HotkeyConfig {
-                                                        ctrl: modifiers.ctrl || modifiers.command,
-                                                        alt: modifiers.alt,
-                                                        shift: modifiers.shift,
-                                                        vk,
-                                                    });
+                                    "Live tab blur: 30fps BitBlt (hidden from streams)"
+                                };
+                                ui.label(
+                                    egui::RichText::new(blur_hint)
+                                        .size(9.5)
+                                        .color(style.muted),
+                                );
+
+                                // Customizable Global Hotkey Recorder
+                                if self.recording_hotkey {
+                                    ui.label(
+                                        egui::RichText::new("Press Ctrl/Alt/Shift + Key (Esc cancel)")
+                                            .size(10.5)
+                                            .color(Color32::from_rgb(250, 204, 21)),
+                                    );
+                                    let mut captured: Option<HotkeyConfig> = None;
+                                    let mut cancel = false;
+                                    ctx.input(|i| {
+                                        if i.key_pressed(egui::Key::Escape) {
+                                            cancel = true;
+                                        } else {
+                                            for ev in &i.events {
+                                                if let egui::Event::Key {
+                                                    key,
+                                                    pressed: true,
+                                                    repeat: false,
+                                                    modifiers,
+                                                    ..
+                                                } = ev
+                                                {
+                                                    if let Some(vk) = egui_key_to_vk(*key) {
+                                                        let is_fn = (0x70..=0x87).contains(&vk);
+                                                        if modifiers.ctrl || modifiers.alt || modifiers.shift || is_fn {
+                                                            captured = Some(HotkeyConfig {
+                                                                ctrl: modifiers.ctrl || modifiers.command,
+                                                                alt: modifiers.alt,
+                                                                shift: modifiers.shift,
+                                                                vk,
+                                                            });
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
+                                    });
+                                    if cancel {
+                                        self.recording_hotkey = false;
+                                        menu_btn_clicked = true;
+                                    } else if let Some(new_hk) = captured {
+                                        self.config.hotkey = new_hk;
+                                        self.recording_hotkey = false;
+                                        rebind_global_hotkey(new_hk);
+                                        let _ = save_config(&self.config);
+                                        self.toast = Some((
+                                            format!("Hotkey set to {}", new_hk.display()),
+                                            Instant::now(),
+                                        ));
+                                        menu_btn_clicked = true;
+                                    }
+                                } else {
+                                    let hk_label = format!("Hotkey: {}", self.config.hotkey.display());
+                                    let hint_txt = if self.hotkey_warning { "Busy!" } else { "Rebind" };
+                                    let hk_col = if self.hotkey_warning {
+                                        Color32::from_rgb(248, 113, 113)
+                                    } else {
+                                        style.text
+                                    };
+                                    if menu_row(ui, &hk_label, hint_txt, hk_col) {
+                                        self.recording_hotkey = true;
+                                        menu_btn_clicked = true;
+                                        focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                        ctx.request_repaint();
                                     }
                                 }
+
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let w = 75.0;
+                                    if side_chip(ui, "Data", false, w) {
+                                        open_data_folder();
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Updates", false, w) {
+                                        open_releases_page();
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Hide", false, w) {
+                                        self.set_open(false, ctx);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                });
+
+                                glass_divider(ui);
+                                if menu_row(ui, "Quit PrismDeck", "", Color32::from_rgb(248, 113, 113)) {
+                                    self.pending_quit = true;
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
                             });
-                            if cancel {
-                                self.recording_hotkey = false;
-                                menu_btn_clicked = true;
-                            } else if let Some(new_hk) = captured {
-                                self.config.hotkey = new_hk;
-                                self.recording_hotkey = false;
-                                rebind_global_hotkey(new_hk);
-                                let _ = save_config(&self.config);
-                                self.toast = Some((
-                                    format!("Hotkey set to {}", new_hk.display()),
-                                    Instant::now(),
-                                ));
-                                menu_btn_clicked = true;
-                            }
-                        } else {
-                            let hk_label = format!("Hotkey: {}", self.config.hotkey.display());
-                            let hint_txt = if self.hotkey_warning { "Busy!" } else { "Rebind" };
-                            let hk_col = if self.hotkey_warning {
-                                Color32::from_rgb(248, 113, 113)
-                            } else {
-                                Color32::from_rgb(205, 218, 240)
-                            };
-                            if menu_row(ui, &hk_label, hint_txt, hk_col) {
-                                self.recording_hotkey = true;
-                                menu_btn_clicked = true;
-                                focus_window(self.hwnd_raw.load(Ordering::Relaxed));
-                                ctx.request_repaint();
-                            }
-                        }
-                        if menu_row(ui, "Open Data Folder", "", Color32::from_rgb(205, 218, 240)) {
-                            open_data_folder();
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-                        if menu_row(ui, "Check for Updates...", "GitHub", Color32::from_rgb(160, 220, 255)) {
-                            open_releases_page();
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-                        let hk_disp = self.config.hotkey.display();
-                        if menu_row(ui, "Hide Dock", &hk_disp, Color32::from_rgb(205, 218, 240)) {
-                            self.set_open(false, ctx);
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
-                        glass_divider(ui);
-                        if menu_row(ui, "Quit PrismDeck", "", Color32::from_rgb(248, 113, 113)) {
-                            self.pending_quit = true;
-                            menu_btn_clicked = true;
-                            keep_open = false;
-                        }
                     });
+                let _ = frame_resp;
             });
 
         if let Some(theme) = new_theme {
@@ -2793,7 +2845,7 @@ impl PrismDeckApp {
         if let Some(edge) = switch_edge {
             self.switch_dock_edge(ctx, edge, None);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !self.dock_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.recording_hotkey {
                 self.recording_hotkey = false;
             } else if self.dock_menu_glass_mode {
@@ -2803,6 +2855,7 @@ impl PrismDeckApp {
             }
         }
         if !just_opened
+            && !self.dock_menu_closing
             && !menu_btn_clicked
             && ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
         {
@@ -2813,10 +2866,17 @@ impl PrismDeckApp {
             }
         }
         if !keep_open {
-            self.dock_menu_pos = None;
-            self.dock_menu_just_opened = false;
-            self.dock_menu_glass_mode = false;
-            self.recording_hotkey = false;
+            if instant_close {
+                self.dock_menu_pos = None;
+                self.dock_menu_just_opened = false;
+                self.dock_menu_glass_mode = false;
+                self.dock_menu_closing = false;
+                self.dock_menu_anim = 0.0;
+                self.recording_hotkey = false;
+            } else if !self.dock_menu_closing {
+                self.dock_menu_closing = true;
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -2828,7 +2888,8 @@ impl PrismDeckApp {
             return;
         };
 
-        let mut keep_open = true;
+        let mut keep_open = !self.entry_menu_closing;
+        let mut instant_close = false;
         let mut menu_btn_clicked = false;
         let mut menu = menu;
         let just_opened = menu.just_opened;
@@ -2838,7 +2899,12 @@ impl PrismDeckApp {
         let mut reorder_dir: Option<isize> = None;
         let mut dirty = false;
 
-        let (pivot, anchor) = self.menu_anchor(menu.pos);
+        let eased = ease_out_cubic(self.entry_menu_anim.clamp(0.0, 1.0));
+        let (pivot, base_anchor) = self.menu_anchor(menu.pos);
+        let anchor = base_anchor + self.menu_slide_offset(eased);
+        let (vp_w, vp_h) = self.vp_size();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
         let vertical = is_vertical_edge(self.dock_edge);
 
         let mut launch_now_id: Option<String> = None;
@@ -2848,15 +2914,25 @@ impl PrismDeckApp {
         let area_resp = egui::Area::new(egui::Id::new("prismdeck_entry_menu"))
             .pivot(pivot)
             .fixed_pos(anchor)
+            .constrain_to(constrain)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                ui.multiply_opacity(eased);
+                ui.spacing_mut().item_spacing.y = 1.5;
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(14, 18, 30, 242))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 66)))
-                    .corner_radius(CornerRadius::same(14))
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::same(10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(228.0);
+                        ui.set_width(232.0);
+                        paint_glass_menu_sheen(ui, style.sheen);
                         let entry = &mut self.config.entries[idx];
 
                         match menu.mode {
@@ -3272,10 +3348,11 @@ impl PrismDeckApp {
                     });
             });
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !self.entry_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             keep_open = false;
         }
         if !just_opened
+            && !self.entry_menu_closing
             && !menu_btn_clicked
             && (menu.mode == MenuMode::Main || menu.mode == MenuMode::Options)
             && ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
@@ -3288,6 +3365,7 @@ impl PrismDeckApp {
         }
 
         if let Some(id) = launch_now_id {
+            instant_close = true;
             self.launch_game(&id, menu.pos);
         }
 
@@ -3295,6 +3373,7 @@ impl PrismDeckApp {
             let _ = self.move_entry_in_category(&menu.entry_id, dir);
         }
         if let Some(id) = remove_id {
+            instant_close = true;
             self.config.entries.retain(|e| e.id != id);
             self.textures.remove(&id);
             remove_cached_icon(&id);
@@ -3305,6 +3384,13 @@ impl PrismDeckApp {
         }
         if keep_open {
             self.entry_menu = Some(menu);
+        } else if !instant_close {
+            self.entry_menu_closing = true;
+            self.entry_menu = Some(menu);
+            ctx.request_repaint();
+        } else {
+            self.entry_menu_closing = false;
+            self.entry_menu_anim = 0.0;
         }
     }
     fn draw_scan_picker(&mut self, ctx: &Context) {
@@ -3817,6 +3903,48 @@ impl eframe::App for PrismDeckApp {
                 ui_anim = self.draw_pill(ctx, ui, dt);
             });
 
+        // Update menu open / close animations smoothly!
+        let mut menu_anim = false;
+        if self.dock_menu_pos.is_some() {
+            let speed = if self.dock_menu_closing { 7.8 } else { 5.8 };
+            let target = if self.dock_menu_closing { 0.0 } else { 1.0 };
+            if self.dock_menu_anim < target {
+                self.dock_menu_anim = (self.dock_menu_anim + dt * speed).min(target);
+                menu_anim = true;
+            } else if self.dock_menu_anim > target {
+                self.dock_menu_anim = (self.dock_menu_anim - dt * speed).max(target);
+                menu_anim = true;
+            }
+            if self.dock_menu_closing && self.dock_menu_anim <= 0.01 {
+                self.dock_menu_pos = None;
+                self.dock_menu_closing = false;
+                self.dock_menu_glass_mode = false;
+                self.recording_hotkey = false;
+            }
+        } else {
+            self.dock_menu_anim = 0.0;
+            self.dock_menu_closing = false;
+        }
+
+        if self.entry_menu.is_some() {
+            let speed = if self.entry_menu_closing { 7.8 } else { 5.8 };
+            let target = if self.entry_menu_closing { 0.0 } else { 1.0 };
+            if self.entry_menu_anim < target {
+                self.entry_menu_anim = (self.entry_menu_anim + dt * speed).min(target);
+                menu_anim = true;
+            } else if self.entry_menu_anim > target {
+                self.entry_menu_anim = (self.entry_menu_anim - dt * speed).max(target);
+                menu_anim = true;
+            }
+            if self.entry_menu_closing && self.entry_menu_anim <= 0.01 {
+                self.entry_menu = None;
+                self.entry_menu_closing = false;
+            }
+        } else {
+            self.entry_menu_anim = 0.0;
+            self.entry_menu_closing = false;
+        }
+
         if self.scan_picker.is_some() {
             self.draw_scan_picker(ctx);
         } else if self.entry_menu.is_some() {
@@ -3827,9 +3955,15 @@ impl eframe::App for PrismDeckApp {
             self.draw_auxiliary_strips(ctx);
         }
 
+        if self.config.glass_theme == GlassTheme::Aurora
+            && (self.dock_menu_pos.is_some() || self.entry_menu.is_some())
+        {
+            menu_anim = true;
+        }
+
         self.sync_passthrough(ctx);
 
-        if state_anim || spring_anim || ui_anim {
+        if state_anim || spring_anim || ui_anim || menu_anim {
             ctx.request_repaint();
         }
     }
@@ -3947,28 +4081,115 @@ fn poll_tracked_sessions(
     changed
 }
 
+struct GlassMenuStyle {
+    fill: Color32,
+    border: Color32,
+    halo: Color32,
+    sheen: Color32,
+    text: Color32,
+    muted: Color32,
+    title_accent: Color32,
+    scan_accent: Color32,
+}
+
+impl GlassMenuStyle {
+    fn from_config(cfg: &AppConfig, time: f32) -> Self {
+        let theme = cfg.glass_theme;
+        let is_light = theme == GlassTheme::Frost;
+        let tint_rgb = if theme == GlassTheme::Aurora {
+            let phase = time * 0.55;
+            [
+                (phase.sin() * 0.35 + 0.55).clamp(0.0, 1.0),
+                ((phase + 2.09).sin() * 0.32 + 0.62).clamp(0.0, 1.0),
+                ((phase + 4.18).sin() * 0.32 + 0.68).clamp(0.0, 1.0),
+            ]
+        } else {
+            theme.rgb(cfg.glass_custom_hue)
+        };
+        let t_amt = if theme == GlassTheme::Adaptive {
+            0.08
+        } else {
+            cfg.glass_tint.clamp(0.18, 0.72) * 0.48
+        };
+        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mix = |a: f32, b: f32, k: f32| a * (1.0 - k) + b * k;
+
+        if is_light {
+            Self {
+                fill: Color32::from_rgba_unmultiplied(54, 68, 92, 228),
+                border: Color32::from_rgba_unmultiplied(240, 248, 255, 168),
+                halo: Color32::from_rgba_unmultiplied(210, 228, 255, 82),
+                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+                text: Color32::from_rgb(246, 250, 255),
+                muted: Color32::from_rgb(198, 212, 236),
+                title_accent: Color32::from_rgb(218, 236, 255),
+                scan_accent: Color32::from_rgb(167, 243, 208),
+            }
+        } else {
+            let base = [0.055_f32, 0.075, 0.128];
+            let fr = to_u8(mix(base[0], tint_rgb[0], t_amt));
+            let fg = to_u8(mix(base[1], tint_rgb[1], t_amt));
+            let fb = to_u8(mix(base[2], tint_rgb[2], t_amt));
+            let br = to_u8(mix(0.82, tint_rgb[0], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let bg = to_u8(mix(0.90, tint_rgb[1], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let bb = to_u8(mix(1.0, tint_rgb[2], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let hr = to_u8(tint_rgb[0]);
+            let hg = to_u8(tint_rgb[1]);
+            let hb = to_u8(tint_rgb[2]);
+            Self {
+                fill: Color32::from_rgba_unmultiplied(fr, fg, fb, 232),
+                border: Color32::from_rgba_unmultiplied(br, bg, bb, 108),
+                halo: Color32::from_rgba_unmultiplied(hr, hg, hb, if theme == GlassTheme::Adaptive { 55 } else { 80 }),
+                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                text: Color32::from_rgb(236, 244, 255),
+                muted: Color32::from_rgb(152, 168, 198),
+                title_accent: Color32::from_rgb(
+                    to_u8(mix(0.68, tint_rgb[0], 0.55)),
+                    to_u8(mix(0.88, tint_rgb[1], 0.55)),
+                    to_u8(mix(1.0, tint_rgb[2], 0.55)),
+                ),
+                scan_accent: Color32::from_rgb(167, 243, 208),
+            }
+        }
+    }
+}
+
+fn paint_glass_menu_sheen(ui: &egui::Ui, sheen: Color32) {
+    let rect = ui.max_rect().expand(6.0);
+    let top_band = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.min.y + 30.0).min(rect.max.y)));
+    ui.painter().rect_filled(top_band, CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 }, sheen);
+    ui.painter().line_segment(
+        [Pos2::new(rect.min.x + 12.0, rect.min.y + 0.8), Pos2::new(rect.max.x - 12.0, rect.min.y + 0.8)],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 78)),
+    );
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
 fn glass_divider(ui: &mut egui::Ui) {
-    ui.add_space(4.0);
+    ui.add_space(3.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, 28));
-    ui.add_space(4.0);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, 30));
+    ui.add_space(3.0);
 }
 
 fn menu_row(ui: &mut egui::Ui, label: &str, hint: &str, color: Color32) -> bool {
-    let desired = Vec2::new(ui.available_width(), 24.0);
+    let desired = Vec2::new(ui.available_width(), 21.5);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(7),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
         );
     }
     ui.painter().text(
         Pos2::new(rect.min.x + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(12.0),
+        FontId::proportional(11.8),
         color,
     );
     if !hint.is_empty() {
@@ -3976,8 +4197,8 @@ fn menu_row(ui: &mut egui::Ui, label: &str, hint: &str, color: Color32) -> bool 
             Pos2::new(rect.max.x - 8.0, rect.center().y),
             Align2::RIGHT_CENTER,
             hint,
-            FontId::proportional(10.5),
-            Color32::from_rgb(128, 142, 170),
+            FontId::proportional(10.0),
+            Color32::from_rgb(138, 154, 184),
         );
     }
     resp.clicked()

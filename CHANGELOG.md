@@ -2,6 +2,14 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.2.2] - 2026-12-29
+
+### Fixed
+- **Right-Click Menu Clipping:** Increased horizontal viewport headroom (`VP_HORIZ_H` `380 → 560`, `VP_VERT_W` `380 → 460`), tightened row density, grouped `Data` / `Updates` / `Hide` into one crisp 3-chip row, and added `.constrain_to(...)` + `ScrollArea::vertical()` fallback so no menu can ever clip off-screen on Bottom, Left, or Right.
+
+### Added
+- **Theme-Matched Liquid-Glass Menus & Animations:** Right-click dock & entry menus now inherit your active `GlassTheme` (`Auto`, `Aurora` live color shifting, `Cyan`, `Violet`, `Rose`, `Mint`, `Gold`, `Frost`, `Custom`) with a curved top glass sheen, colored outer halo, Fresnel border, and smooth slide/fade open & close animations.
+
 ## [1.2.1] - 2026-12-29
 
 ### Changed
