@@ -37,17 +37,19 @@ jobs:
           Copy-Item target/release/prismdeck.exe dist/PrismDeck.exe -Force
           $hash = (Get-FileHash dist/PrismDeck.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  PrismDeck.exe" | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
-          @"
-          ## Verification
-
-          - **SHA-256 (`PrismDeck.exe`):** ``$hash``
-          - **VirusTotal Lookup:** https://www.virustotal.com/gui/file/$hash
-
-          Verify locally in PowerShell:
-          ````powershell
-          Get-FileHash .\PrismDeck.exe -Algorithm SHA256
-          ````
-          "@ | Set-Content -Path dist/RELEASE_CHECKSUM.md -Encoding utf8
+          $bt = '`'
+          $fence = '```'
+          @(
+            '## Verification'
+            ''
+            "- **SHA-256 (${bt}PrismDeck.exe${bt}):** ${bt}${hash}${bt}"
+            "- **VirusTotal Lookup:** https://www.virustotal.com/gui/file/$hash"
+            ''
+            'Verify locally in PowerShell:'
+            "${fence}powershell"
+            'Get-FileHash .\PrismDeck.exe -Algorithm SHA256'
+            $fence
+          ) -join "`n" | Set-Content -Path dist/RELEASE_CHECKSUM.md -Encoding utf8
           Write-Output "SHA256=$hash"
 
       - name: Upload PrismDeck.exe artifact
