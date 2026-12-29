@@ -1,6 +1,6 @@
 //! 100% offline heuristic & curated game auto-categorizer.
 //! Zero network calls — matches normalized titles, `.exe` names, Steam AppIDs,
-//! and keyword heuristics to assign one or more default PrismDeck collections.
+//! and keyword heuristics to assign a default tag to newly added games.
 
 use crate::storage::{EntryCategory, GameEntry};
 
@@ -17,9 +17,9 @@ fn normalize(s: &str) -> String {
         .collect()
 }
 
-fn push_unique(out: &mut Vec<String>, cat: &str) {
+fn push_unique(out: &mut Vec<&'static str>, cat: &'static str) {
     if !out.iter().any(|existing| existing.eq_ignore_ascii_case(cat)) {
-        out.push(cat.to_string());
+        out.push(cat);
     }
 }
 
@@ -33,128 +33,56 @@ fn extract_steam_appid(target: &str) -> Option<&str> {
 }
 
 /// Curated Steam AppID mappings (fast exact match).
-fn classify_steam_appid(appid: &str, out: &mut Vec<String>) {
+fn classify_steam_appid(appid: &str, out: &mut Vec<&'static str>) {
     match appid {
-        // Shooter
-        "730" | "10" | "240" => {
+        "730" | "10" | "240" | "1172470" | "2357570" | "359550" | "2767030" | "578080" | "440" => {
             push_unique(out, CAT_SHOOTER);
             push_unique(out, CAT_COMP);
         }
-        "1172470" => {
+        "1938090" | "2923300" | "1238840" | "1238810" | "1517290" => {
             push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COMP);
-        } // Apex Legends
-        "2357570" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COMP);
-        } // Overwatch 2
-        "359550" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COMP);
-        } // Rainbow Six Siege
-        "2767030" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COMP);
-        } // Marvel Rivals
-        "578080" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COMP);
-        } // PUBG
-        "1938090" | "2923300" => push_unique(out, CAT_SHOOTER), // Call of Duty
-        "1238840" | "1238810" | "1517290" => push_unique(out, CAT_SHOOTER), // Battlefield
+        }
         "782330" | "379720" => {
             push_unique(out, CAT_SHOOTER);
             push_unique(out, CAT_STORY);
-        } // DOOM Eternal / 2016
-        "1085660" => {
+        }
+        "1085660" | "1240440" | "976730" | "230410" | "553850" | "550" | "500" | "548430"
+        | "218620" | "1272080" => {
             push_unique(out, CAT_SHOOTER);
             push_unique(out, CAT_COOP);
-        } // Destiny 2
-        "1240440" | "976730" => {
-            push_unique(out, CAT_SHOOTER);
+        }
+        "1966720" | "739630" | "1426210" | "892970" | "105600" | "728880" | "677160"
+        | "1393690" | "2296990" => {
             push_unique(out, CAT_COOP);
-        } // Halo Infinite / MCC
-        "230410" => {
-            push_unique(out, CAT_SHOOTER);
+        }
+        "620" | "271590" | "3240220" | "1086940" => {
+            push_unique(out, CAT_STORY);
             push_unique(out, CAT_COOP);
-        } // Warframe
-        "440" => {
-            push_unique(out, CAT_SHOOTER);
+        }
+        "1091500" | "292030" | "1174180" | "1245620" | "814380" | "374320" | "1593500"
+        | "2322010" | "1817070" | "1817190" | "2651280" | "489830" | "377160" | "1151640"
+        | "367520" | "1145360" | "1145350" | "2050650" | "883710" | "1196590" | "870780"
+        | "108710" | "208650" | "200260" | "2215430" | "2358720" => {
+            push_unique(out, CAT_STORY);
+        }
+        "570" | "1364780" | "1778820" | "291550" => {
             push_unique(out, CAT_COMP);
-        } // Team Fortress 2
-
-        // Co-op
-        "553850" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COOP);
-        } // Helldivers 2
-        "550" | "500" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COOP);
-        } // Left 4 Dead 2 / 1
-        "1966720" => push_unique(out, CAT_COOP), // Lethal Company
-        "739630" => push_unique(out, CAT_COOP),  // Phasmophobia
-        "548430" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COOP);
-        } // Deep Rock Galactic
-        "1426210" => push_unique(out, CAT_COOP), // It Takes Two
-        "620" => {
-            push_unique(out, CAT_COOP);
-            push_unique(out, CAT_STORY);
-        } // Portal 2
-        "892970" => push_unique(out, CAT_COOP),  // Valheim
-        "105600" => push_unique(out, CAT_COOP),  // Terraria
-        "218620" | "1272080" => {
-            push_unique(out, CAT_SHOOTER);
-            push_unique(out, CAT_COOP);
-        } // Payday 2 / 3
-        "728880" => push_unique(out, CAT_COOP),  // Overcooked! 2
-        "677160" | "1393690" | "2296990" => push_unique(out, CAT_COOP), // We Were Here series
-        "271590" | "3240220" => {
-            push_unique(out, CAT_STORY);
-            push_unique(out, CAT_COOP);
-        } // GTA V / Enhanced
-
-        // Offline / Story
-        "1091500" | "292030" => push_unique(out, CAT_STORY), // Cyberpunk / Witcher 3
-        "1174180" => push_unique(out, CAT_STORY),            // Red Dead Redemption 2
-        "1245620" | "814380" | "374320" => push_unique(out, CAT_STORY), // Elden Ring / Sekiro / DS3
-        "1593500" | "2322010" => push_unique(out, CAT_STORY), // God of War / Ragnarok
-        "1817070" | "1817190" | "2651280" => push_unique(out, CAT_STORY), // Spider-Man series
-        "489830" | "377160" | "1151640" => push_unique(out, CAT_STORY), // Skyrim / Fallout 4 / Horizon
-        "367520" | "1145360" | "1145350" => push_unique(out, CAT_STORY), // Hollow Knight / Hades 1 & 2
-        "2050650" | "883710" | "1196590" => push_unique(out, CAT_STORY), // Resident Evil 4/2/Village
-        "870780" | "108710" => push_unique(out, CAT_STORY),  // Control / Alan Wake
-        "208650" | "200260" => push_unique(out, CAT_STORY),  // Batman Arkham
-        "2215430" => push_unique(out, CAT_STORY),            // Ghost of Tsushima
-        "2358720" => push_unique(out, CAT_STORY),            // Black Myth: Wukong
-        "1086940" => {
-            push_unique(out, CAT_STORY);
-            push_unique(out, CAT_COOP);
-        } // Baldur's Gate 3
-
-        // Competitive
-        "570" => push_unique(out, CAT_COMP),     // Dota 2
+        }
         "252950" => {
             push_unique(out, CAT_COMP);
             push_unique(out, CAT_SPORTS);
-        } // Rocket League
-        "1364780" | "1778820" | "291550" => push_unique(out, CAT_COMP), // SF6 / Tekken 8 / Brawlhalla
-
-        // Sports & Racing
-        "2195250" | "2669320" | "1665460" => push_unique(out, CAT_SPORTS), // EA FC / eFootball
-        "1551360" | "1293830" => push_unique(out, CAT_SPORTS), // Forza Horizon 5 / 4
-        "244210" | "805550" => push_unique(out, CAT_SPORTS),   // Assetto Corsa / ACC
-        "2488620" | "2108330" => push_unique(out, CAT_SPORTS), // F1 24 / F1 23
-        "1846380" | "1222680" => push_unique(out, CAT_SPORTS), // Need for Speed Unbound / Heat
+        }
+        "2195250" | "2669320" | "1665460" | "1551360" | "1293830" | "244210" | "805550"
+        | "2488620" | "2108330" | "1846380" | "1222680" => {
+            push_unique(out, CAT_SPORTS);
+        }
         _ => {}
     }
 }
 
-/// Curated title/exe patterns: `(normalized_substring, categories)`.
+/// Curated normalized title/exe patterns: `(normalized_substring, categories)`.
 const CURATED_RULES: &[(&str, &[&str])] = &[
-    // --- Shooter ---
+    // Shooter
     ("valorant", &[CAT_SHOOTER, CAT_COMP]),
     ("counterstrike", &[CAT_SHOOTER, CAT_COMP]),
     ("cs2", &[CAT_SHOOTER, CAT_COMP]),
@@ -187,8 +115,7 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("stalker", &[CAT_SHOOTER, CAT_STORY]),
     ("xdefiant", &[CAT_SHOOTER, CAT_COMP]),
     ("readyornot", &[CAT_SHOOTER, CAT_COOP]),
-
-    // --- Co-op ---
+    // Co-op
     ("wewerehere", &[CAT_COOP]),
     ("ittakestwo", &[CAT_COOP]),
     ("splitfiction", &[CAT_COOP]),
@@ -224,8 +151,7 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("grounded", &[CAT_COOP]),
     ("raft", &[CAT_COOP]),
     ("cuphead", &[CAT_COOP, CAT_STORY]),
-
-    // --- Offline / Story ---
+    // Offline / Story
     ("spiderman", &[CAT_STORY]),
     ("thewitcher", &[CAT_STORY]),
     ("witcher3", &[CAT_STORY]),
@@ -263,10 +189,8 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("jedisurvivor", &[CAT_STORY]),
     ("jedifallenorder", &[CAT_STORY]),
     ("detroitbecomehuman", &[CAT_STORY]),
-    ("lifesstrange", &[CAT_STORY]),
     ("lifeisstrange", &[CAT_STORY]),
     ("deathstranding", &[CAT_STORY]),
-    ("sekiroshadowsdietwice", &[CAT_STORY]),
     ("subnautica", &[CAT_STORY]),
     ("outerwilds", &[CAT_STORY]),
     ("undertale", &[CAT_STORY]),
@@ -284,8 +208,7 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("plaguetale", &[CAT_STORY]),
     ("clairobscur", &[CAT_STORY]),
     ("expedition33", &[CAT_STORY]),
-
-    // --- Competitive ---
+    // Competitive
     ("leagueoflegends", &[CAT_COMP]),
     ("dota2", &[CAT_COMP]),
     ("rocketleague", &[CAT_COMP, CAT_SPORTS]),
@@ -302,8 +225,7 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("deadlock", &[CAT_COMP, CAT_SHOOTER]),
     ("chess", &[CAT_COMP]),
     ("rematch", &[CAT_COMP, CAT_SPORTS]),
-
-    // --- Sports & Racing ---
+    // Sports & Racing
     ("easportsfc", &[CAT_SPORTS]),
     ("fc24", &[CAT_SPORTS]),
     ("fc25", &[CAT_SPORTS]),
@@ -320,7 +242,6 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("nfs", &[CAT_SPORTS]),
     ("assettocorsa", &[CAT_SPORTS]),
     ("iracing", &[CAT_SPORTS]),
-    ("gran turismo", &[CAT_SPORTS]),
     ("granturismo", &[CAT_SPORTS]),
     ("thecrew", &[CAT_SPORTS]),
     ("dirtrally", &[CAT_SPORTS]),
@@ -329,20 +250,18 @@ const CURATED_RULES: &[(&str, &[&str])] = &[
     ("wwe2k", &[CAT_SPORTS]),
 ];
 
-/// Classifies a single `GameEntry` completely offline and returns 1+ matching category names.
+/// Classifies a single `GameEntry` offline and returns 1+ matching category names.
 pub fn classify_entry(entry: &GameEntry) -> Vec<String> {
     if entry.category == EntryCategory::Launcher {
         return Vec::new();
     }
 
-    let mut out = Vec::new();
+    let mut out: Vec<&'static str> = Vec::new();
 
-    // 1. Steam AppID exact match
     if let Some(appid) = extract_steam_appid(&entry.target) {
         classify_steam_appid(appid, &mut out);
     }
 
-    // 2. Normalized title / exe / target match against curated dictionary
     let title_n = normalize(&entry.title);
     let exe_n = entry
         .exe_name
@@ -354,7 +273,9 @@ pub fn classify_entry(entry: &GameEntry) -> Vec<String> {
     for &(pattern, cats) in CURATED_RULES {
         let hit = title_n.contains(pattern)
             || (!exe_n.is_empty() && exe_n.contains(pattern))
-            || (!pattern.eq_ignore_ascii_case("peak") && !pattern.eq_ignore_ascii_case("repo") && target_n.contains(pattern));
+            || (!pattern.eq_ignore_ascii_case("peak")
+                && !pattern.eq_ignore_ascii_case("repo")
+                && target_n.contains(pattern));
         if hit {
             for &c in cats {
                 push_unique(&mut out, c);
@@ -362,7 +283,6 @@ pub fn classify_entry(entry: &GameEntry) -> Vec<String> {
         }
     }
 
-    // 3. Fallback keyword heuristics when no curated rule matched
     if out.is_empty() {
         let hay = format!(
             "{} {} {}",
@@ -387,15 +307,21 @@ pub fn classify_entry(entry: &GameEntry) -> Vec<String> {
         }
     }
 
-    out
+    out.into_iter().map(str::to_string).collect()
 }
 
-/// Applies offline auto-categorization to a single newly added entry if it doesn't have manual tags.
+/// Applies offline auto-categorization to a newly added game if it has no manual tags yet.
 pub fn categorize_new_entry(entry: &mut GameEntry) -> bool {
     if entry.manual_tags || entry.category != EntryCategory::Game {
         return false;
     }
-    if !entry.tags.is_empty() || entry.tag.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+    if !entry.tags.is_empty()
+        || entry
+            .tag
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
         return false;
     }
     let cats = classify_entry(entry);
@@ -407,8 +333,7 @@ pub fn categorize_new_entry(entry: &mut GameEntry) -> bool {
     true
 }
 
-/// Auto-categorizes all entries in the library that do NOT have `manual_tags == true`.
-/// Returns how many entries were updated.
+/// Auto-categorizes all library games that do NOT have `manual_tags == true`.
 pub fn categorize_library(entries: &mut [GameEntry]) -> usize {
     let mut updated = 0usize;
     for entry in entries.iter_mut() {
@@ -426,4 +351,59 @@ pub fn categorize_library(entries: &mut [GameEntry]) -> usize {
         }
     }
     updated
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(title: &str, target: &str) -> GameEntry {
+        GameEntry {
+            id: "test".into(),
+            title: title.into(),
+            target: target.into(),
+            args: String::new(),
+            working_dir: None,
+            icon_path: None,
+            icon_index: 0,
+            category: EntryCategory::Game,
+            accent_rgb: [56, 189, 248],
+            is_uri: target.contains("://"),
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        }
+    }
+
+    #[test]
+    fn classifies_steam_and_title_offline_without_overwriting_existing_tag() {
+        let mut r6 = sample("Unknown Title", "steam://rungameid/359550");
+        assert!(categorize_new_entry(&mut r6));
+        assert_eq!(r6.tag.as_deref(), Some(CAT_SHOOTER));
+
+        let mut rl = sample("Rocket League", "epic://rl");
+        assert!(categorize_new_entry(&mut rl));
+        assert_eq!(rl.tag.as_deref(), Some(CAT_COMP));
+
+        let mut manual = sample("Cyberpunk 2077", "steam://rungameid/1091500");
+        manual.tag = Some("Favorites".into());
+        assert!(!categorize_new_entry(&mut manual));
+        assert_eq!(manual.tag.as_deref(), Some("Favorites"));
+
+        let mut launcher = sample("Steam", r"C:\Steam\steam.exe");
+        launcher.category = EntryCategory::Launcher;
+        assert!(!categorize_new_entry(&mut launcher));
+        assert_eq!(launcher.tag, None);
+    }
 }

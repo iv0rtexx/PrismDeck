@@ -22,13 +22,10 @@
 use crate::app::SharedState;
 use crate::liquid_glass::{capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame};
 use crate::sessions::{poll_tracked_sessions, TrackedSession};
-use crate::storage::CaptureBackend;
 use crate::ui::helpers::{VP_HORIZ_H, VP_HORIZ_W};
-use crate::wgc_capture::WgcCaptureSession;
 use crate::win_utils::{
     cursor_pos, find_window_under_rect, foreground_exe_name, hide_window_for_capture,
-    is_exclusive_fullscreen, monitor_bounds_for_point, show_window_after_capture,
-    window_rect_physical,
+    is_window_visible, monitor_bounds_for_point, show_window_after_capture, window_rect_physical,
 };
 use egui::Context;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -55,15 +52,11 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
             let mut last_under_sig: Option<(isize, u64)> = None;
             let mut last_pw_tick: u32 = 0;
             let mut ticks: u32 = 0;
-            let mut wgc_session: Option<WgcCaptureSession> = None;
 
             loop {
                 let (
                     is_open,
                     show_in_streams,
-                    fullscreen_guard,
-                    audio_reactive_rim,
-                    capture_backend,
                     is_dragging,
                     vp_log,
                     rect_opt,
@@ -73,9 +66,6 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     Ok(s) => (
                         s.is_open,
                         s.show_in_streams,
-                        s.fullscreen_guard,
-                        s.audio_reactive_rim,
-                        s.capture_backend,
                         s.is_dragging,
                         s.viewport_logical,
                         s.interactive_rect_local,
@@ -85,9 +75,6 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     Err(_) => (
                         false,
                         true,
-                        false,
-                        false,
-                        CaptureBackend::BitBlt,
                         false,
                         [VP_HORIZ_W, VP_HORIZ_H],
                         None,
@@ -115,62 +102,12 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
 
                 if is_open {
-                    if audio_reactive_rim && ticks.is_multiple_of(2) {
-                        let peak = crate::sys_auto::get_audio_peak_level();
-                        if let Ok(mut s) = h.shared.lock() {
-                            let prev = s.audio_peak;
-                            s.audio_peak = prev * 0.55 + peak * 0.45;
-                            if (s.audio_peak - prev).abs() > 0.015 || s.audio_peak > 0.03 {
-                                wake = true;
-                            }
-                        }
-                    }
                     let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
                     if let Some(win_rc) = window_rect_physical(hwnd) {
                         let win_w_phys = (win_rc.2 - win_rc.0).max(1);
                         let win_h_phys = (win_rc.3 - win_rc.1).max(1);
 
-                        let pause_blur = fullscreen_guard && is_exclusive_fullscreen();
-
-                        if pause_blur {
-                            wgc_session = None;
-                        } else if capture_backend == CaptureBackend::Wgc && !show_in_streams {
-                            if ticks.is_multiple_of(6) {
-                                let pill_rc = compute_pill_capture_rect(
-                                    win_rc,
-                                    win_w_phys,
-                                    win_h_phys,
-                                    vp_log,
-                                    pill_opt,
-                                    32.0,
-                                );
-                                let cx = (pill_rc.0 + pill_rc.2) / 2;
-                                let cy = (pill_rc.1 + pill_rc.3) / 2;
-                                if wgc_session
-                                    .as_ref()
-                                    .map(|s| !s.matches_point(cx, cy))
-                                    .unwrap_or(true)
-                                {
-                                    wgc_session = WgcCaptureSession::start_for_point(cx, cy);
-                                }
-                                let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
-                                let frame_opt = wgc_session
-                                    .as_mut()
-                                    .and_then(|s| s.try_capture_region(pill_rc, v))
-                                    .or_else(|| {
-                                        let pw = (pill_rc.2 - pill_rc.0).max(1);
-                                        let ph = (pill_rc.3 - pill_rc.1).max(1);
-                                        capture_screen_rect_rgba(pill_rc.0, pill_rc.1, pw, ph, v)
-                                    });
-                                if let Some(frame) = frame_opt {
-                                    if let Ok(mut slot) = h.backdrop_slot.lock() {
-                                        *slot = Some(frame);
-                                    }
-                                    wake = true;
-                                }
-                            }
-                        } else if !show_in_streams {
-                            wgc_session = None;
+                        if !show_in_streams {
                             // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
                             // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
                             if ticks.is_multiple_of(6) {
@@ -195,7 +132,6 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                 }
                             }
                         } else if !is_dragging {
-                            wgc_session = None;
                             // Stream-visible (WDA_NONE): capture underlying tab on switch/move
                             // OR lazy 12s refresh so DWM isn't hammered with 1080p readbacks!
                             if ticks.is_multiple_of(5) {
@@ -266,11 +202,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         }
                     }
                 } else {
-                    wgc_session = None;
                     last_under_sig = None;
-                    if let Ok(mut s) = h.shared.lock() {
-                        s.audio_peak = 0.0;
-                    }
                     if last_inside {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);
@@ -278,7 +210,8 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
 
                 ticks = ticks.wrapping_add(1);
-                if wake {
+                // Avoid triggering eframe 0.31's ControlFlow::Poll spin bug (#5229) when SW_HIDE is set.
+                if wake && is_open && is_window_visible(h.hwnd_raw.load(Ordering::Relaxed)) {
                     h.ctx.request_repaint();
                 }
 

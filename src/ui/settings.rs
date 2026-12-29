@@ -1,25 +1,25 @@
-//! Modern Two-Column Liquid Glass Settings Panel
+//! Two-column Liquid Glass Settings Panel (safe, offline-by-default port).
 //! - Slim icon sidebar (Left in LTR, mirrored to Right in Arabic RTL)
 //! - Instant cross-category Search bar with clear (`x`) button
-//! - 5 Category Tabs: Appearance, Performance & Display, Controls & Input, Data & Integrations, About & Stats
-//! - Grouped frosted Glass Cards, theme-tinted Pill Toggle Switches, Visual Dock Edge Monitor Selector,
-//!   and compact live Liquid Glass Preview strip.
+//! - 5 Tabs: Appearance, Display, Controls, Library, About & Stats
+//! - Rendered directly on the real GLSL 330 Liquid Glass SDF shader.
 
 use crate::app::{PrismDeckApp, SettingsTab};
+use crate::auto_categorize::categorize_library;
 use crate::gamepad::ControllerFamily;
 use crate::i18n::{tr, Language};
+use crate::scanner::detect_broken_entry_ids;
 use crate::storage::{
-    format_playtime, save_config, save_sgdb_key, CaptureBackend, DockEdge, EntryCategory,
-    GlassPreset, GlassTheme, HotkeyConfig, SortOrder, DEFAULT_GAMEPAD_SUMMON_MASK,
+    format_playtime, save_config, save_sgdb_key, DockEdge, EntryCategory, GlassPreset, GlassTheme,
+    HotkeyConfig, SortOrder, DEFAULT_GAMEPAD_SUMMON_MASK,
 };
-use crate::ui::helpers::{ease_out_cubic, egui_key_to_vk, truncate_str};
+use crate::ui::helpers::{ease_out_cubic, egui_key_to_vk};
 use crate::ui::menus::{
-    align_label, color_swatch_dot, glass_divider, menu_row, side_chip, GlassMenuStyle,
+    align_label, color_swatch_dot, glass_divider, side_chip, GlassMenuStyle,
 };
 use crate::win_utils::{
     apply_stream_visibility, focus_window, open_data_folder, open_releases_page,
-    rebind_global_hotkey, rebind_quick_resume_hotkey, register_uri_protocol, set_autostart_enabled,
-    set_suppress_hotkey_in_fullscreen, unregister_uri_protocol,
+    rebind_global_hotkey, set_autostart_enabled,
 };
 use egui::{
     Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke,
@@ -62,10 +62,9 @@ impl PrismDeckApp {
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
         let mut style = self.glass_menu_style();
         if self.config.glass_theme != GlassTheme::Frost {
-            // High-contrast crisp white typography over live translucent Liquid Glass
-            style.text = Color32::from_rgb(245, 247, 250); // #F5F7FA
-            style.title_accent = Color32::from_rgba_unmultiplied(255, 255, 255, 184); // 0.72
-            style.muted = Color32::from_rgba_unmultiplied(255, 255, 255, 148); // 0.58
+            style.text = Color32::from_rgb(245, 247, 250);
+            style.title_accent = Color32::from_rgba_unmultiplied(255, 255, 255, 184);
+            style.muted = Color32::from_rgba_unmultiplied(255, 255, 255, 148);
         }
 
         let accent_rgb_f = self.config.glass_theme.rgb(self.config.glass_custom_hue);
@@ -79,15 +78,14 @@ impl PrismDeckApp {
             )
         };
 
-        // Compact width & height proportional to the Dock (no empty dark void)
         let total_w = match self.dock_edge {
             DockEdge::Bottom => (vp_w - 36.0).clamp(420.0, 504.0),
             DockEdge::Left | DockEdge::Right => (vp_w - 110.0).clamp(320.0, 430.0),
         };
-        let sidebar_w = if total_w >= 450.0 { 164.0 } else { 132.0 };
+        let sidebar_w = if total_w >= 450.0 { 160.0 } else { 128.0 };
         let content_w = (total_w - sidebar_w - 18.0).max(170.0);
         let max_body_h = match self.dock_edge {
-            DockEdge::Bottom => (base_anchor.y - 44.0).clamp(210.0, 308.0),
+            DockEdge::Bottom => (base_anchor.y - 44.0).clamp(210.0, 310.0),
             DockEdge::Left | DockEdge::Right => (vp_h - 80.0).clamp(240.0, 370.0),
         };
         let local_ptr = ctx.input(|i| i.pointer.hover_pos());
@@ -104,7 +102,6 @@ impl PrismDeckApp {
                 ui.visuals_mut().widgets.hovered.fg_stroke.color = Color32::WHITE;
                 ui.visuals_mut().widgets.active.fg_stroke.color = Color32::WHITE;
 
-                // Reserve slot underneath all Settings widgets for the GLSL 330 Liquid Glass SDF shader
                 let bg_idx = ui.painter().add(egui::Shape::Noop);
 
                 let frame_resp = Frame::NONE
@@ -112,11 +109,9 @@ impl PrismDeckApp {
                     .show(ui, |ui| {
                         ui.set_width(total_w);
 
-                        // Minimal Clean Header: PrismDeck + version pill + close (x)
-                        self.draw_settings_top_bar(ui, ctx, lang, is_rtl, &style, &mut act);
+                        self.draw_settings_top_bar(ui, ctx, lang, &style, &mut act);
                         glass_divider(ui);
 
-                        // Two-column body (Sidebar left in LTR, mirrored to right in Arabic RTL)
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             if is_rtl {
@@ -153,15 +148,30 @@ impl PrismDeckApp {
                         });
                     });
 
-                // Render the real GLSL 330 Liquid Glass SDF shader on the exact fitted panel_rect
                 let panel_rect = frame_resp.response.rect;
-                let cb = self.build_glass_pill_callback(
-                    panel_rect,
-                    24.0,
-                    eased * self.opacity,
-                    local_ptr,
-                );
-                ui.painter().set(bg_idx, egui::Shape::Callback(cb));
+                let has_shader = self
+                    .glass_renderer
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if has_shader {
+                    let cb = self.build_glass_pill_callback(
+                        panel_rect,
+                        24.0,
+                        eased * self.opacity,
+                        local_ptr,
+                    );
+                    ui.painter().set(bg_idx, egui::Shape::Callback(cb));
+                } else {
+                    ui.painter().set(
+                        bg_idx,
+                        egui::Shape::rect_filled(
+                            panel_rect,
+                            CornerRadius::same(24),
+                            Color32::from_rgba_unmultiplied(16, 20, 34, (220.0 * eased) as u8),
+                        ),
+                    );
+                }
             });
 
         if let Some(theme) = act.new_theme {
@@ -198,7 +208,6 @@ impl PrismDeckApp {
                 self.dock_menu_pos = None;
                 self.dock_menu_just_opened = false;
                 self.dock_menu_glass_mode = false;
-                self.dock_menu_collections_mode = false;
                 self.dock_menu_sgdb_mode = false;
                 self.dock_menu_closing = false;
                 self.dock_menu_anim = 0.0;
@@ -217,7 +226,6 @@ impl PrismDeckApp {
         ui: &mut egui::Ui,
         ctx: &Context,
         lang: Language,
-        _is_rtl: bool,
         style: &GlassMenuStyle,
         act: &mut PanelActions,
     ) {
@@ -239,7 +247,7 @@ impl PrismDeckApp {
                 .inner_margin(Margin::symmetric(6, 1))
                 .show(ui, |ui| {
                     ui.label(
-                        egui::RichText::new("v1.3")
+                        egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                             .size(9.5)
                             .color(style.title_accent),
                     );
@@ -265,10 +273,33 @@ impl PrismDeckApp {
                     act.instant_close = true;
                     act.keep_open = false;
                 }
+                let broken_n = self.broken_entry_ids.len();
+                if broken_n > 0 {
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 42))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(248, 113, 113, 150),
+                        ))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    &format!("{broken_n} Missing"),
+                                    &format!("{broken_n} مفقودة"),
+                                ))
+                                .size(9.5)
+                                .color(Color32::from_rgb(254, 202, 202)),
+                            );
+                        });
+                }
             });
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_settings_sidebar(
         &mut self,
         ui: &mut egui::Ui,
@@ -279,7 +310,6 @@ impl PrismDeckApp {
         accent_col: Color32,
         act: &mut PanelActions,
     ) {
-        // Soft translucent glass pill Search Bar with vector clear (`x`) button
         let (te, cleared) = glass_text_input(
             ui,
             &mut self.settings_search,
@@ -297,9 +327,9 @@ impl PrismDeckApp {
 
         let tabs = [
             (SettingsTab::Appearance, "Appearance", "المظهر"),
-            (SettingsTab::Performance, "Performance", "الأداء والشاشة"),
+            (SettingsTab::Display, "Display", "الشاشة"),
             (SettingsTab::Controls, "Controls", "التحكم"),
-            (SettingsTab::Data, "Data & Sync", "البيانات والتكامل"),
+            (SettingsTab::Library, "Library", "المكتبة"),
             (SettingsTab::About, "About & Stats", "حول والإحصائيات"),
         ];
 
@@ -320,22 +350,6 @@ impl PrismDeckApp {
                 act.clicked_inside = true;
                 ctx.request_repaint();
             }
-            ui.add_space(2.0);
-        }
-
-        ui.add_space(10.0);
-        glass_divider(ui);
-        if menu_row(
-            ui,
-            lang,
-            &tr(lang, "Quit PrismDeck", "إغلاق PrismDeck"),
-            "",
-            Color32::from_rgb(248, 113, 113),
-        ) {
-            self.pending_quit = true;
-            act.clicked_inside = true;
-            act.instant_close = true;
-            act.keep_open = false;
         }
     }
 
@@ -348,37 +362,37 @@ impl PrismDeckApp {
         is_rtl: bool,
         style: &GlassMenuStyle,
         accent_col: Color32,
-        max_h: f32,
+        max_body_h: f32,
         recording_pad: bool,
         act: &mut PanelActions,
     ) {
-        let q = self.settings_search.trim().to_ascii_lowercase();
-
         egui::ScrollArea::vertical()
-            .max_height(max_h)
+            .id_salt("settings_body_scroll")
+            .max_height(max_body_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let q = self.settings_search.trim().to_ascii_lowercase();
                 if !q.is_empty() {
                     self.draw_settings_search_results(
-                        ui, ctx, lang, is_rtl, style, accent_col, &q, act,
+                        ui, ctx, &q, lang, is_rtl, style, accent_col, recording_pad, act,
                     );
                     return;
                 }
-
                 match self.settings_tab {
                     SettingsTab::Appearance => {
                         self.draw_tab_appearance(ui, ctx, lang, is_rtl, style, accent_col, act);
                     }
-                    SettingsTab::Performance => {
-                        self.draw_tab_performance(ui, ctx, lang, is_rtl, style, accent_col, act);
+                    SettingsTab::Display => {
+                        self.draw_tab_display(ui, ctx, lang, is_rtl, style, accent_col, act);
                     }
                     SettingsTab::Controls => {
                         self.draw_tab_controls(
                             ui, ctx, lang, is_rtl, style, accent_col, recording_pad, act,
                         );
                     }
-                    SettingsTab::Data => {
-                        self.draw_tab_data(ui, ctx, lang, is_rtl, style, accent_col, act);
+                    SettingsTab::Library => {
+                        self.draw_tab_library(ui, ctx, lang, is_rtl, style, accent_col, act);
                     }
                     SettingsTab::About => {
                         self.draw_tab_about(ui, ctx, lang, is_rtl, style, act);
@@ -387,9 +401,7 @@ impl PrismDeckApp {
             });
     }
 
-    // ========================================================================
-    // TAB 1: APPEARANCE
-    // ========================================================================
+    #[allow(clippy::too_many_arguments)]
     fn draw_tab_appearance(
         &mut self,
         ui: &mut egui::Ui,
@@ -400,249 +412,89 @@ impl PrismDeckApp {
         accent_col: Color32,
         act: &mut PanelActions,
     ) {
-        // Compact Live Liquid Glass Preview Strip
-        draw_mini_glass_preview(
-            ui,
-            &self.config,
-            self.app_start.elapsed().as_secs_f32(),
-            &self.config.glass_theme.label_for(lang),
-        );
-        ui.add_space(5.0);
+        let cur_label = self.config.glass_theme.label_for(lang);
+        let elapsed = self.app_start.elapsed().as_secs_f32();
+        glass_card(ui, style, &tr(lang, "Liquid Glass Theme", "سمة الزجاج السائل"), is_rtl, |ui| {
+            draw_mini_glass_preview(ui, &self.config, elapsed, &cur_label);
+            ui.add_space(6.0);
 
-        glass_card(ui, style, &tr(lang, "Glass Theme & Finish", "لون وملمس الزجاج"), is_rtl, |ui| {
+            let presets = [
+                GlassTheme::Adaptive,
+                GlassTheme::Aurora,
+                GlassTheme::Prism,
+                GlassTheme::Violet,
+                GlassTheme::Rose,
+                GlassTheme::Emerald,
+                GlassTheme::Amber,
+                GlassTheme::Frost,
+            ];
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for &theme in &[
-                    GlassTheme::Adaptive,
-                    GlassTheme::Aurora,
-                    GlassTheme::Prism,
-                    GlassTheme::Violet,
-                    GlassTheme::Rose,
-                    GlassTheme::Emerald,
-                    GlassTheme::Amber,
-                    GlassTheme::Frost,
-                    GlassTheme::Custom,
-                ] {
-                    let active = self.config.glass_theme == theme;
-                    if color_swatch_dot(ui, lang, theme, self.config.glass_custom_hue, active) {
-                        act.new_theme = Some(theme);
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                for preset in presets {
+                    let active = self.config.glass_theme == preset;
+                    if color_swatch_dot(ui, lang, preset, self.config.glass_custom_hue, active) {
+                        act.new_theme = Some(preset);
                         act.clicked_inside = true;
                     }
                 }
             });
-            ui.add_space(5.0);
+            ui.add_space(6.0);
 
-            let mut changed = false;
-            align_label(
-                ui,
-                is_rtl,
-                egui::RichText::new(tr(
-                    lang,
-                    &format!("Custom Hue: {:.0}°", self.config.glass_custom_hue),
-                    &format!("درجة اللون: {:.0}°", self.config.glass_custom_hue),
-                ))
-                .size(10.2)
-                .color(style.muted),
-            );
+            let mut hue = self.config.glass_custom_hue;
             if ui
                 .add(
-                    egui::Slider::new(&mut self.config.glass_custom_hue, 0.0..=360.0)
+                    egui::Slider::new(&mut hue, 0.0..=360.0)
+                        .text(tr(lang, "Hue", "اللون"))
                         .show_value(false),
                 )
                 .changed()
             {
+                self.config.glass_custom_hue = hue;
                 self.config.glass_theme = GlassTheme::Custom;
-                if self.config.glass_tint < 0.28 {
-                    self.config.glass_tint = 0.45;
-                }
-                changed = true;
-                act.clicked_inside = true;
-            }
-
-            align_label(
-                ui,
-                is_rtl,
-                egui::RichText::new(tr(
-                    lang,
-                    &format!("Color Tint: {:.0}%", self.config.glass_tint * 100.0),
-                    &format!("قوة التلوين: {:.0}%", self.config.glass_tint * 100.0),
-                ))
-                .size(10.2)
-                .color(style.muted),
-            );
-            if ui
-                .add(egui::Slider::new(&mut self.config.glass_tint, 0.0..=0.85).show_value(false))
-                .changed()
-            {
-                changed = true;
-                act.clicked_inside = true;
-            }
-
-            align_label(
-                ui,
-                is_rtl,
-                egui::RichText::new(tr(
-                    lang,
-                    &format!("Blur Frost: {:.0}%", self.config.glass_frost * 100.0),
-                    &format!("تمويه الضباب: {:.0}%", self.config.glass_frost * 100.0),
-                ))
-                .size(10.2)
-                .color(style.muted),
-            );
-            if ui
-                .add(egui::Slider::new(&mut self.config.glass_frost, 0.15..=1.0).show_value(false))
-                .changed()
-            {
-                changed = true;
-                act.clicked_inside = true;
-            }
-
-            if changed {
                 let _ = save_config(&self.config);
+                act.clicked_inside = true;
                 ctx.request_repaint();
             }
 
-            ui.add_space(4.0);
-            let mut rim_val = self.config.audio_reactive_rim;
-            if pill_toggle(
-                ui,
-                &mut rim_val,
-                &tr(lang, "Audio-Reactive Glass Rim", "حافة زجاجية متفاعلة مع الصوت"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.audio_reactive_rim = rim_val;
-                if let Ok(mut s) = self.shared.lock() {
-                    s.audio_reactive_rim = rim_val;
-                    if !rim_val {
-                        s.audio_peak = 0.0;
-                    }
-                }
+            let mut tint = self.config.glass_tint;
+            if ui
+                .add(egui::Slider::new(&mut tint, 0.0..=1.0).text(tr(lang, "Tint", "الصبغة")))
+                .changed()
+            {
+                self.config.glass_tint = tint;
                 let _ = save_config(&self.config);
                 act.clicked_inside = true;
-            }
-
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                if side_chip(ui, &tr(lang, "Reset Glass", "استعادة الافتراضي"), false, 108.0) {
-                    self.config.glass_theme = GlassTheme::Adaptive;
-                    self.config.glass_custom_hue = 205.0;
-                    self.config.glass_tint = 0.34;
-                    self.config.glass_frost = 0.78;
-                    let _ = save_config(&self.config);
-                    act.clicked_inside = true;
-                    ctx.request_repaint();
-                }
-                if side_chip(ui, &tr(lang, "Copy Preset JSON", "نسخ JSON"), false, 114.0) {
-                    let preset = GlassPreset {
-                        name: "Current".to_string(),
-                        theme: self.config.glass_theme,
-                        custom_hue: self.config.glass_custom_hue,
-                        tint: self.config.glass_tint,
-                        frost: self.config.glass_frost,
-                    };
-                    if let Ok(js) = serde_json::to_string(&preset) {
-                        ctx.copy_text(js);
-                        self.toast = Some((
-                            tr(lang, "Glass preset copied", "تم نسخ إعداد الزجاج"),
-                            Instant::now(),
-                        ));
-                    }
-                    act.clicked_inside = true;
-                }
-            });
-        });
-
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Glass Presets", "الإعدادات المحفوظة"), is_rtl, |ui| {
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 56.0).max(100.0);
-                let (te, _) = glass_text_input(
-                    ui,
-                    &mut self.new_preset_buf,
-                    &tr(lang, "Preset name...", "اسم الإعداد..."),
-                    w,
-                    style.text,
-                    style.muted,
-                    false,
-                    false,
-                );
-                if te.clicked() {
-                    act.clicked_inside = true;
-                }
-                if side_chip(ui, &tr(lang, "Save", "حفظ"), false, 48.0) {
-                    let pname = self.new_preset_buf.trim().to_string();
-                    let final_name = if pname.is_empty() {
-                        format!("Preset {}", self.config.glass_presets.len() + 1)
-                    } else {
-                        pname
-                    };
-                    self.config
-                        .glass_presets
-                        .retain(|p| !p.name.eq_ignore_ascii_case(&final_name));
-                    self.config.glass_presets.push(GlassPreset {
-                        name: final_name,
-                        theme: self.config.glass_theme,
-                        custom_hue: self.config.glass_custom_hue,
-                        tint: self.config.glass_tint,
-                        frost: self.config.glass_frost,
-                    });
-                    self.new_preset_buf.clear();
-                    let _ = save_config(&self.config);
-                    act.clicked_inside = true;
-                }
-            });
-            let mut load_p: Option<GlassPreset> = None;
-            let mut del_p: Option<String> = None;
-            if !self.config.glass_presets.is_empty() {
-                ui.add_space(3.0);
-                for p in &self.config.glass_presets {
-                    ui.horizontal(|ui| {
-                        let cw = (ui.available_width() - 28.0).max(90.0);
-                        if side_chip(ui, &truncate_str(&p.name, 20), false, cw) {
-                            load_p = Some(p.clone());
-                            act.clicked_inside = true;
-                        }
-                        if ui.small_button("×").clicked() {
-                            del_p = Some(p.name.clone());
-                            act.clicked_inside = true;
-                        }
-                    });
-                }
-            }
-            if let Some(lp) = load_p {
-                self.config.glass_theme = lp.theme;
-                self.config.glass_custom_hue = lp.custom_hue;
-                self.config.glass_tint = lp.tint;
-                self.config.glass_frost = lp.frost;
-                let _ = save_config(&self.config);
                 ctx.request_repaint();
             }
-            if let Some(dp) = del_p {
-                self.config.glass_presets.retain(|p| p.name != dp);
+
+            let mut frost = self.config.glass_frost;
+            if ui
+                .add(egui::Slider::new(&mut frost, 0.0..=1.0).text(tr(lang, "Frost", "الضبابية")))
+                .changed()
+            {
+                self.config.glass_frost = frost;
                 let _ = save_config(&self.config);
+                act.clicked_inside = true;
                 ctx.request_repaint();
             }
         });
 
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Dock Position & Language", "موضع الشريط واللغة"), is_rtl, |ui| {
-            // Visual Monitor-Frame Dock Edge Selector
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Dock Position", "موضع الشريط"), is_rtl, |ui| {
+            let gap = 6.0;
+            let card_w = ((ui.available_width() - gap * 2.0) / 3.0).max(58.0);
             ui.horizontal(|ui| {
-                let cw = ((ui.available_width() - 12.0) / 3.0).max(66.0);
+                ui.spacing_mut().item_spacing.x = gap;
                 if dock_edge_card(
                     ui,
                     &tr(lang, "Left", "يسار"),
                     DockEdge::Left,
                     self.dock_edge == DockEdge::Left,
                     accent_col,
-                    cw,
+                    card_w,
                 ) {
                     act.switch_edge = Some(DockEdge::Left);
                     act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
                 }
                 if dock_edge_card(
                     ui,
@@ -650,12 +502,10 @@ impl PrismDeckApp {
                     DockEdge::Bottom,
                     self.dock_edge == DockEdge::Bottom,
                     accent_col,
-                    cw,
+                    card_w,
                 ) {
                     act.switch_edge = Some(DockEdge::Bottom);
                     act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
                 }
                 if dock_edge_card(
                     ui,
@@ -663,51 +513,125 @@ impl PrismDeckApp {
                     DockEdge::Right,
                     self.dock_edge == DockEdge::Right,
                     accent_col,
-                    cw,
+                    card_w,
                 ) {
                     act.switch_edge = Some(DockEdge::Right);
                     act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
                 }
             });
             ui.add_space(5.0);
+            let btn_w = ui.available_width();
+            if side_chip(ui, &tr(lang, "Center Dock", "توسيط الشريط"), false, btn_w) {
+                self.center_dock(ctx);
+                act.clicked_inside = true;
+            }
+        });
+
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Glass Presets", "الإعدادات المحفوظة"), is_rtl, |ui| {
+            let input_w = (ui.available_width() - 62.0).max(90.0);
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(tr(lang, "Language:", "اللغة:"))
-                        .size(11.0)
-                        .color(style.muted),
+                let (te, _) = glass_text_input(
+                    ui,
+                    &mut self.new_preset_buf,
+                    &tr(lang, "Preset name...", "اسم النمط..."),
+                    input_w,
+                    style.text,
+                    style.muted,
+                    false,
+                    false,
                 );
-                if side_chip(ui, "English", lang == Language::En, 74.0) {
-                    self.config.language = Language::En;
-                    let _ = save_config(&self.config);
+                if te.clicked() || te.changed() {
                     act.clicked_inside = true;
-                    ctx.request_repaint();
                 }
-                if side_chip(ui, "عربي", lang == Language::Ar, 74.0) {
-                    self.config.language = Language::Ar;
-                    let _ = save_config(&self.config);
+                if side_chip(ui, &tr(lang, "Save", "حفظ"), true, 54.0) {
+                    let name = self.new_preset_buf.trim().to_string();
+                    if !name.is_empty() {
+                        self.config
+                            .glass_presets
+                            .retain(|p| !p.name.eq_ignore_ascii_case(&name));
+                        self.config.glass_presets.push(GlassPreset {
+                            name,
+                            theme: self.config.glass_theme,
+                            custom_hue: self.config.glass_custom_hue,
+                            tint: self.config.glass_tint,
+                            frost: self.config.glass_frost,
+                        });
+                        self.new_preset_buf.clear();
+                        let _ = save_config(&self.config);
+                    }
                     act.clicked_inside = true;
-                    ctx.request_repaint();
                 }
             });
+            if !self.config.glass_presets.is_empty() {
+                ui.add_space(5.0);
+                let mut apply_idx: Option<usize> = None;
+                let mut del_idx: Option<usize> = None;
+                for (i, p) in self.config.glass_presets.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let bw = (ui.available_width() - 28.0).max(80.0);
+                        if side_chip(ui, &p.name, false, bw) {
+                            apply_idx = Some(i);
+                            act.clicked_inside = true;
+                        }
+                        if side_chip(ui, "x", false, 22.0) {
+                            del_idx = Some(i);
+                            act.clicked_inside = true;
+                        }
+                    });
+                }
+                if let Some(i) = apply_idx {
+                    if let Some(p) = self.config.glass_presets.get(i).cloned() {
+                        self.config.glass_theme = p.theme;
+                        self.config.glass_custom_hue = p.custom_hue;
+                        self.config.glass_tint = p.tint;
+                        self.config.glass_frost = p.frost;
+                        let _ = save_config(&self.config);
+                        ctx.request_repaint();
+                    }
+                } else if let Some(i) = del_idx {
+                    if i < self.config.glass_presets.len() {
+                        self.config.glass_presets.remove(i);
+                        let _ = save_config(&self.config);
+                    }
+                }
+            }
         });
     }
 
-    // ========================================================================
-    // TAB 2: PERFORMANCE & DISPLAY
-    // ========================================================================
-    fn draw_tab_performance(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tab_display(
         &mut self,
         ui: &mut egui::Ui,
-        _ctx: &Context,
+        ctx: &Context,
         lang: Language,
         is_rtl: bool,
         style: &GlassMenuStyle,
         accent_col: Color32,
         act: &mut PanelActions,
     ) {
-        glass_card(ui, style, &tr(lang, "System & Window", "النظام والنافذة"), is_rtl, |ui| {
+        glass_card(ui, style, &tr(lang, "Visibility & Startup", "الظهور والتشغيل"), is_rtl, |ui| {
+            let mut stream_val = self.config.show_in_streams;
+            if pill_toggle(
+                ui,
+                &mut stream_val,
+                &tr(lang, "Appear in Live Streams", "الظهور في البث المباشر"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.show_in_streams = stream_val;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.show_in_streams = stream_val;
+                }
+                let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+                apply_stream_visibility(hwnd, stream_val);
+                self.capture_backdrop_now();
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+
             let mut auto_val = self.autostart_cached;
             if pill_toggle(
                 ui,
@@ -722,29 +646,16 @@ impl PrismDeckApp {
                 }
                 act.clicked_inside = true;
             }
-            let mut stream_val = self.config.show_in_streams;
-            if pill_toggle(
-                ui,
-                &mut stream_val,
-                &tr(lang, "Appear in Live Streams", "الظهور في البث المباشر"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.show_in_streams = stream_val;
-                apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), stream_val);
-                if let Ok(mut s) = self.shared.lock() {
-                    s.show_in_streams = stream_val;
-                }
-                self.capture_backdrop_now();
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
+
             let mut smart_mon = self.config.smart_monitor_summon;
             if pill_toggle(
                 ui,
                 &mut smart_mon,
-                &tr(lang, "Smart Multi-Monitor Summon", "استدعاء ذكي على شاشة المؤشر"),
+                &tr(
+                    lang,
+                    "Smart Multi-Monitor Summon",
+                    "استدعاء ذكي على شاشة المؤشر",
+                ),
                 accent_col,
                 style.text,
                 is_rtl,
@@ -753,125 +664,67 @@ impl PrismDeckApp {
                 let _ = save_config(&self.config);
                 act.clicked_inside = true;
             }
-            let mut sleep_val = self.config.prevent_sleep;
-            if pill_toggle(
-                ui,
-                &mut sleep_val,
-                &tr(lang, "Prevent Sleep (In-Game)", "منع السكون (أثناء اللعب)"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.prevent_sleep = sleep_val;
-                if let Ok(mut s) = self.shared.lock() {
-                    s.prevent_sleep = sleep_val;
-                }
-                crate::sys_auto::sync_prevent_sleep(
-                    sleep_val && !self.running_ids_cache.is_empty(),
-                );
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
         });
 
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Anti-Stutter & Fullscreen", "منع التقطيع وملء الشاشة"), is_rtl, |ui| {
-            let mut fs_guard = self.config.fullscreen_guard;
-            if pill_toggle(
-                ui,
-                &mut fs_guard,
-                &tr(lang, "Fullscreen Guard (DND)", "حماية ملء الشاشة (DND)"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.fullscreen_guard = fs_guard;
-                set_suppress_hotkey_in_fullscreen(
-                    fs_guard && self.config.suppress_hotkey_in_fullscreen,
-                );
-                if let Ok(mut s) = self.shared.lock() {
-                    s.fullscreen_guard = fs_guard;
-                }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-            if self.config.fullscreen_guard {
-                let mut sup_hk = self.config.suppress_hotkey_in_fullscreen;
-                if pill_toggle(
-                    ui,
-                    &mut sup_hk,
-                    &tr(lang, "Suppress Hotkey in Fullscreen", "تعطيل الاختصار في ملء الشاشة"),
-                    accent_col,
-                    style.muted,
-                    is_rtl,
-                ) {
-                    self.config.suppress_hotkey_in_fullscreen = sup_hk;
-                    set_suppress_hotkey_in_fullscreen(sup_hk);
-                    let _ = save_config(&self.config);
-                    act.clicked_inside = true;
-                }
-            }
-        });
-
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Advanced Capture", "التقاط متقدم"), is_rtl, |ui| {
-            if collapsible_row(
-                ui,
-                &tr(lang, "Capture Backend (BitBlt / WGC)", "محرك التقاط الخلفية (BitBlt / WGC)"),
-                self.settings_adv_perf,
-                style.text,
-                is_rtl,
-            ) {
-                self.settings_adv_perf = !self.settings_adv_perf;
-                act.clicked_inside = true;
-            }
-            if self.settings_adv_perf {
-                ui.add_space(3.0);
-                let hint = if self.config.show_in_streams {
-                    tr(lang, "Stream-visible uses PrintWindow; turn off streams for live capture.", "الظهور بالبث يستخدم PrintWindow.")
-                } else if self.config.capture_backend == CaptureBackend::Wgc {
-                    tr(lang, "WGC (GPU) fixes black capture on hardware-accelerated windows.", "WGC يحل الشاشة السوداء للنوافذ المسرّعة.")
-                } else {
-                    tr(lang, "BitBlt (Default): lightweight 4fps cropped capture.", "BitBlt: التقاط خفيف 4fps.")
-                };
-                align_label(ui, is_rtl, egui::RichText::new(hint).size(9.5).color(style.muted));
-                ui.add_space(3.0);
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Game Sort Order", "ترتيب الألعاب"), is_rtl, |ui| {
+            let gap = 5.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(70.0);
+            let orders = [
+                (SortOrder::Custom, "Custom", "يدوي"),
+                (SortOrder::RecentlyPlayed, "Recent", "الأحدث"),
+                (SortOrder::MostPlayed, "Most Played", "الأكثر لعباً"),
+                (SortOrder::Alphabetical, "A - Z", "أبجدي"),
+            ];
+            for pair in orders.chunks(2) {
                 ui.horizontal(|ui| {
-                    let w = ((ui.available_width() - 6.0) / 2.0).max(90.0);
-                    if side_chip(
-                        ui,
-                        &tr(lang, "BitBlt (Default)", "BitBlt (افتراضي)"),
-                        self.config.capture_backend == CaptureBackend::BitBlt,
-                        w,
-                    ) {
-                        self.config.capture_backend = CaptureBackend::BitBlt;
-                        if let Ok(mut s) = self.shared.lock() {
-                            s.capture_backend = CaptureBackend::BitBlt;
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for &(ord, en, ar) in pair {
+                        if side_chip(ui, &tr(lang, en, ar), self.config.sort_order == ord, w) {
+                            self.config.sort_order = ord;
+                            let _ = save_config(&self.config);
+                            act.clicked_inside = true;
+                            ctx.request_repaint();
                         }
-                        let _ = save_config(&self.config);
-                        act.clicked_inside = true;
-                    }
-                    if side_chip(
-                        ui,
-                        "WGC (GPU)",
-                        self.config.capture_backend == CaptureBackend::Wgc,
-                        w,
-                    ) {
-                        self.config.capture_backend = CaptureBackend::Wgc;
-                        if let Ok(mut s) = self.shared.lock() {
-                            s.capture_backend = CaptureBackend::Wgc;
-                        }
-                        let _ = save_config(&self.config);
-                        act.clicked_inside = true;
                     }
                 });
+                ui.add_space(3.0);
             }
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(tr(
+                    lang,
+                    "Tip: Press Tab / Ctrl+1..9 on the dock to switch collections.",
+                    "تلميح: اضغط Tab أو Ctrl+1..9 للتبديل بين التصنيفات.",
+                ))
+                .size(9.5)
+                .color(style.muted),
+            );
+        });
+
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Language", "اللغة"), is_rtl, |ui| {
+            let gap = 6.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(70.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if side_chip(ui, "English", lang == Language::En, w) {
+                    self.config.language = Language::En;
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+                if side_chip(ui, "العربية", lang == Language::Ar, w) {
+                    self.config.language = Language::Ar;
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+            });
         });
     }
 
-    // ========================================================================
-    // TAB 3: CONTROLS & INPUT
-    // ========================================================================
     #[allow(clippy::too_many_arguments)]
     fn draw_tab_controls(
         &mut self,
@@ -880,270 +733,196 @@ impl PrismDeckApp {
         lang: Language,
         is_rtl: bool,
         style: &GlassMenuStyle,
-        accent_col: Color32,
+        _accent_col: Color32,
         recording_pad: bool,
         act: &mut PanelActions,
     ) {
-        glass_card(ui, style, &tr(lang, "Hotkeys & Gameplay Lock", "الاختصارات وقفل اللعب"), is_rtl, |ui| {
+        glass_card(ui, style, &tr(lang, "Global Hotkey", "الاختصار العام"), is_rtl, |ui| {
+            let hk_label = if self.recording_hotkey {
+                tr(lang, "Press key combo... (Esc cancel)", "اضغط الاختصار... (Esc إلغاء)")
+            } else {
+                format!(
+                    "{}: {}",
+                    tr(lang, "Toggle Dock", "إظهار / إخفاء"),
+                    self.config.hotkey.display()
+                )
+            };
+            align_label(ui, is_rtl, egui::RichText::new(hk_label).size(11.0).color(style.text));
+            ui.add_space(4.0);
+
             if self.recording_hotkey {
-                align_label(
-                    ui,
-                    is_rtl,
-                    egui::RichText::new(tr(
-                        lang,
-                        "Press Ctrl/Alt/Shift + Key (Esc cancel)",
-                        "اضغط Ctrl/Alt/Shift + مفتاح (Esc للإلغاء)",
-                    ))
-                    .size(10.5)
-                    .color(Color32::from_rgb(250, 204, 21)),
-                );
-                let mut captured: Option<HotkeyConfig> = None;
-                let mut cancel = false;
-                ctx.input(|i| {
-                    if i.key_pressed(egui::Key::Escape) {
-                        cancel = true;
-                    } else {
-                        for ev in &i.events {
-                            if let egui::Event::Key {
-                                key,
-                                pressed: true,
-                                repeat: false,
-                                modifiers,
-                                ..
-                            } = ev
-                            {
-                                if let Some(vk) = egui_key_to_vk(*key) {
-                                    let is_fn = (0x70..=0x87).contains(&vk);
-                                    if modifiers.ctrl || modifiers.alt || modifiers.shift || is_fn {
-                                        captured = Some(HotkeyConfig {
-                                            ctrl: modifiers.ctrl || modifiers.command,
-                                            alt: modifiers.alt,
-                                            shift: modifiers.shift,
-                                            vk,
-                                        });
-                                    }
-                                }
+                let captured = ctx.input(|i| {
+                    let mods = i.modifiers;
+                    for ev in &i.events {
+                        if let egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        } = ev
+                        {
+                            if *key == egui::Key::Escape {
+                                continue;
+                            }
+                            if let Some(vk) = egui_key_to_vk(*key) {
+                                return Some(HotkeyConfig {
+                                    ctrl: mods.ctrl,
+                                    alt: mods.alt,
+                                    shift: mods.shift,
+                                    vk,
+                                });
                             }
                         }
                     }
+                    None
                 });
-                if cancel {
-                    self.recording_hotkey = false;
-                    act.clicked_inside = true;
-                } else if let Some(new_hk) = captured {
+                if let Some(new_hk) = captured {
                     self.config.hotkey = new_hk;
-                    self.recording_hotkey = false;
                     rebind_global_hotkey(new_hk);
                     let _ = save_config(&self.config);
+                    self.recording_hotkey = false;
                     self.toast = Some((
-                        format!("Hotkey set to {}", new_hk.display()),
+                        format!("{} {}", tr(lang, "Hotkey:", "الاختصار:"), new_hk.display()),
                         Instant::now(),
                     ));
-                    act.clicked_inside = true;
-                }
-            } else {
-                let hk_label = tr(
-                    lang,
-                    &format!("Summon Hotkey: {}", self.config.hotkey.display()),
-                    &format!("اختصار الاستدعاء: {}", self.config.hotkey.display()),
-                );
-                let hint_txt = if self.hotkey_warning {
-                    tr(lang, "Busy!", "مستخدم!")
-                } else {
-                    tr(lang, "Rebind", "تغيير")
-                };
-                if menu_row(ui, lang, &hk_label, &hint_txt, style.text) {
-                    self.recording_hotkey = true;
-                    act.clicked_inside = true;
-                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
                     ctx.request_repaint();
                 }
             }
 
-            let mut qr_val = self.config.quick_resume_enabled;
-            let qr_lbl = tr(
-                lang,
-                &format!("Quick-Resume ({})", self.config.quick_resume_hotkey.display()),
-                &format!("استئناف سريع ({})", self.config.quick_resume_hotkey.display()),
-            );
-            if pill_toggle(ui, &mut qr_val, &qr_lbl, accent_col, style.text, is_rtl) {
-                self.config.quick_resume_enabled = qr_val;
-                rebind_quick_resume_hotkey(qr_val, self.config.quick_resume_hotkey);
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-
-            let mut wkl_val = self.config.win_key_lock;
-            if pill_toggle(
-                ui,
-                &mut wkl_val,
-                &tr(lang, "Win-Key Lock (In-Game)", "قفل زر Windows (أثناء اللعب)"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.win_key_lock = wkl_val;
-                if let Ok(mut s) = self.shared.lock() {
-                    s.win_key_lock = wkl_val;
+            let gap = 6.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(66.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let rec_lbl = if self.recording_hotkey {
+                    tr(lang, "Cancel", "إلغاء")
+                } else {
+                    tr(lang, "Rebind", "تغيير")
+                };
+                if side_chip(ui, &rec_lbl, self.recording_hotkey, w) {
+                    self.recording_hotkey = !self.recording_hotkey;
+                    if self.recording_hotkey {
+                        focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                    }
+                    act.clicked_inside = true;
                 }
-                crate::sys_auto::sync_win_key_lock(wkl_val && !self.running_ids_cache.is_empty());
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
+                if side_chip(ui, &tr(lang, "Default", "افتراضي"), false, w) {
+                    let def = HotkeyConfig::default();
+                    self.config.hotkey = def;
+                    rebind_global_hotkey(def);
+                    self.recording_hotkey = false;
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                }
+            });
         });
 
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Controller / Gamepad", "يد التحكم"), is_rtl, |ui| {
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Game Controller", "يد التحكم"), is_rtl, |ui| {
             let fam = self
                 .gamepad
                 .connected_family
                 .lock()
                 .ok()
                 .and_then(|g| *g);
-            let display_fam = fam.unwrap_or(ControllerFamily::Xbox);
-            let combo_txt = display_fam.format_combo(self.config.gamepad_summon_mask);
-            if recording_pad {
+            let fam_disp = fam.unwrap_or(ControllerFamily::Xbox);
+            let status_txt = match fam {
+                Some(f) => format!("{}: {}", tr(lang, "Connected", "متصل"), f.display_name(lang)),
+                None => tr(lang, "No controller detected", "لا توجد يد تحكم متصلة"),
+            };
+            align_label(ui, is_rtl, egui::RichText::new(status_txt).size(10.5).color(style.muted));
+
+            let combo_txt = if recording_pad {
+                let preview = self.gamepad.preview_combo.load(Ordering::Relaxed);
+                if preview == 0 {
+                    tr(lang, "Hold 2+ buttons & release...", "اضغط زرين معاً ثم اتركهما...")
+                } else {
+                    fam_disp.format_combo(preview)
+                }
+            } else {
+                format!(
+                    "{}: {}",
+                    tr(lang, "Summon", "استدعاء"),
+                    fam_disp.format_combo(self.config.gamepad_summon_mask)
+                )
+            };
+            align_label(ui, is_rtl, egui::RichText::new(combo_txt).size(11.0).color(style.text));
+            ui.add_space(4.0);
+
+            let gap = 6.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(66.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let lbl = if recording_pad {
+                    tr(lang, "Cancel", "إلغاء")
+                } else {
+                    tr(lang, "Rebind", "تغيير")
+                };
+                if side_chip(ui, &lbl, recording_pad, w) {
+                    let next = !recording_pad;
+                    self.gamepad.recording_combo.store(next, Ordering::Relaxed);
+                    self.gamepad.preview_combo.store(0, Ordering::Relaxed);
+                    act.clicked_inside = true;
+                }
+                if side_chip(ui, &tr(lang, "Default", "افتراضي"), false, w) {
+                    self.config.gamepad_summon_mask = DEFAULT_GAMEPAD_SUMMON_MASK;
+                    self.gamepad
+                        .summon_mask
+                        .store(DEFAULT_GAMEPAD_SUMMON_MASK, Ordering::Relaxed);
+                    self.gamepad.recording_combo.store(false, Ordering::Relaxed);
+                    self.gamepad.preview_combo.store(0, Ordering::Relaxed);
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                }
+            });
+            ui.add_space(4.0);
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(fam_disp.nav_hint(lang))
+                    .size(9.5)
+                    .color(style.muted),
+            );
+        });
+
+        ui.add_space(6.0);
+        glass_card(
+            ui,
+            style,
+            &tr(lang, "Icon Drag & Reorder", "سحب وترتيب الأيقونات"),
+            is_rtl,
+            |ui| {
+                let mut hold_s = self.config.hold_reorder_secs.clamp(0.3, 5.0);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut hold_s, 0.3..=5.0)
+                            .step_by(0.1)
+                            .suffix(" s")
+                            .text(tr(lang, "Hold time", "مدة الضغط")),
+                    )
+                    .changed()
+                {
+                    self.config.hold_reorder_secs = (hold_s * 10.0).round() / 10.0;
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                }
+                ui.add_space(2.0);
                 align_label(
                     ui,
                     is_rtl,
                     egui::RichText::new(tr(
                         lang,
-                        "Hold 2+ buttons on controller & release (Esc cancel)",
-                        "اضغط زرين+ في يد التحكم ثم اتركها",
+                        "Hold left-click on any icon to lift & reorder it.",
+                        "اضغط مطولاً على أي أيقونة لتحريكها وإعادة ترتيبها.",
                     ))
-                    .size(10.0)
-                    .color(Color32::from_rgb(250, 204, 21)),
+                    .size(9.5)
+                    .color(style.muted),
                 );
-            } else {
-                let lbl = tr(
-                    lang,
-                    &format!("Gamepad Combo: {combo_txt}"),
-                    &format!("اختصار اليد: {combo_txt}"),
-                );
-                if menu_row(ui, lang, &lbl, &tr(lang, "Rebind", "تغيير"), style.text) {
-                    self.gamepad.preview_combo.store(0, Ordering::Relaxed);
-                    self.gamepad.recording_combo.store(true, Ordering::Relaxed);
-                    act.clicked_inside = true;
-                    ctx.request_repaint();
-                }
-                if self.config.gamepad_summon_mask != DEFAULT_GAMEPAD_SUMMON_MASK
-                    && side_chip(ui, &tr(lang, "Reset Combo", "افتراضي"), false, 96.0)
-                {
-                    self.config.gamepad_summon_mask = DEFAULT_GAMEPAD_SUMMON_MASK;
-                    self.gamepad
-                        .summon_mask
-                        .store(DEFAULT_GAMEPAD_SUMMON_MASK, Ordering::Relaxed);
-                    let _ = save_config(&self.config);
-                    act.clicked_inside = true;
-                }
-            }
-            if let Some(f) = fam {
-                align_label(
-                    ui,
-                    is_rtl,
-                    egui::RichText::new(f.nav_hint(lang))
-                        .size(9.5)
-                        .color(style.muted),
-                );
-            }
-        });
-
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Sort Order & Collections", "الترتيب والمجموعات"), is_rtl, |ui| {
-            ui.horizontal(|ui| {
-                let w = ((ui.available_width() - 12.0) / 4.0).max(56.0);
-                for (ord, en, ar) in [
-                    (SortOrder::Custom, "Custom", "مخصص"),
-                    (SortOrder::RecentlyPlayed, "Recent", "الأحدث"),
-                    (SortOrder::MostPlayed, "Played", "الأكثر"),
-                    (SortOrder::Alphabetical, "A-Z", "أ-ي"),
-                ] {
-                    if side_chip(ui, &tr(lang, en, ar), self.config.sort_order == ord, w) {
-                        self.config.sort_order = ord;
-                        let _ = save_config(&self.config);
-                        act.clicked_inside = true;
-                    }
-                }
-            });
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 56.0).max(100.0);
-                let (te, _) = glass_text_input(
-                    ui,
-                    &mut self.new_collection_buf,
-                    &tr(lang, "Add collection...", "إضافة مجموعة..."),
-                    w,
-                    style.text,
-                    style.muted,
-                    false,
-                    false,
-                );
-                if te.clicked() {
-                    act.clicked_inside = true;
-                }
-                if side_chip(ui, &tr(lang, "Add", "إضافة"), false, 48.0) {
-                    let name = self.new_collection_buf.trim().to_string();
-                    if !name.is_empty()
-                        && !self
-                            .config
-                            .collections
-                            .iter()
-                            .any(|c| c.eq_ignore_ascii_case(&name))
-                    {
-                        self.config.collections.push(name);
-                        let _ = save_config(&self.config);
-                    }
-                    self.new_collection_buf.clear();
-                    act.clicked_inside = true;
-                }
-            });
-            ui.add_space(3.0);
-            let mut rm_col: Option<String> = None;
-            ui.horizontal_wrapped(|ui| {
-                for col in &self.config.collections {
-                    if ui
-                        .small_button(format!("{col} ×"))
-                        .on_hover_text(tr(lang, "Remove collection", "حذف المجموعة"))
-                        .clicked()
-                    {
-                        rm_col = Some(col.clone());
-                        act.clicked_inside = true;
-                    }
-                }
-            });
-            if let Some(rm) = rm_col {
-                self.config
-                    .collections
-                    .retain(|c| !c.eq_ignore_ascii_case(&rm));
-                if self
-                    .active_tag
-                    .as_deref()
-                    .map(|a| a.eq_ignore_ascii_case(&rm))
-                    .unwrap_or(false)
-                {
-                    self.set_active_collection(None);
-                } else {
-                    let _ = save_config(&self.config);
-                }
-            }
-            ui.add_space(4.0);
-            if menu_row(
-                ui,
-                lang,
-                &tr(lang, "Auto-Categorize Library", "تصنيف المكتبة تلقائياً"),
-                &tr(lang, "Offline", "محلي"),
-                style.scan_accent,
-            ) {
-                self.auto_categorize_library();
-                act.clicked_inside = true;
-            }
-        });
+            },
+        );
     }
 
-    // ========================================================================
-    // TAB 4: DATA & INTEGRATIONS
-    // ========================================================================
-    fn draw_tab_data(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tab_library(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &Context,
@@ -1153,7 +932,7 @@ impl PrismDeckApp {
         accent_col: Color32,
         act: &mut PanelActions,
     ) {
-        glass_card(ui, style, &tr(lang, "Library & Backups", "المكتبة والنسخ الاحتياطي"), is_rtl, |ui| {
+        glass_card(ui, style, &tr(lang, "Games & Scanner", "الألعاب والفحص"), is_rtl, |ui| {
             let mut auto_det = self.config.auto_detect_games;
             if pill_toggle(
                 ui,
@@ -1167,154 +946,145 @@ impl PrismDeckApp {
                 let _ = save_config(&self.config);
                 act.clicked_inside = true;
             }
-            ui.add_space(3.0);
+            ui.add_space(5.0);
+            let gap = 6.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(70.0);
             ui.horizontal(|ui| {
-                let w = ((ui.available_width() - 6.0) / 2.0).max(95.0);
-                if side_chip(ui, &tr(lang, "Export Backup (.zip)", "تصدير نسخة (.zip)"), false, w) {
-                    self.pending_export_backup = true;
+                ui.spacing_mut().item_spacing.x = gap;
+                if side_chip(ui, &tr(lang, "+ Add Game...", "+ إضافة لعبة..."), false, w) {
+                    self.pending_browse = true;
                     act.clicked_inside = true;
                     act.instant_close = true;
                     act.keep_open = false;
                 }
-                if side_chip(ui, &tr(lang, "Import Backup (.zip)", "استيراد نسخة (.zip)"), false, w) {
-                    self.pending_import_backup = true;
+                if side_chip(ui, &tr(lang, "Scan PC", "فحص الجهاز"), false, w) {
+                    self.run_library_scan(ctx);
                     act.clicked_inside = true;
                     act.instant_close = true;
                     act.keep_open = false;
                 }
             });
-            ui.add_space(2.0);
-            align_label(
-                ui,
-                is_rtl,
-                egui::RichText::new(tr(
-                    lang,
-                    "Per-game Auto Save-Game Backup (last 3 zips) is available in each game's Options.",
-                    "النسخ التلقائي لملفات الحفظ (آخر 3 نسخ) متاح في خيارات كل لعبة.",
-                ))
-                .size(9.5)
-                .color(style.muted),
-            );
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if side_chip(ui, &tr(lang, "Auto-Tag", "تصنيف تلقائي"), false, w) {
+                    let n = categorize_library(&mut self.config.entries);
+                    if n > 0 {
+                        let _ = save_config(&self.config);
+                    }
+                    self.toast = Some((
+                        tr(
+                            lang,
+                            &format!("Auto-tagged {n} game(s)"),
+                            &format!("تم تصنيف {n} لعبة"),
+                        ),
+                        Instant::now(),
+                    ));
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+                if side_chip(ui, &tr(lang, "Check Paths", "فحص المسارات"), false, w) {
+                    self.broken_entry_ids = detect_broken_entry_ids(&self.config.entries);
+                    let n = self.broken_entry_ids.len();
+                    self.toast = Some((
+                        if n == 0 {
+                            tr(lang, "All game paths look valid", "جميع المسارات سليمة")
+                        } else {
+                            tr(
+                                lang,
+                                &format!("Found {n} missing game path(s)"),
+                                &format!("تم العثور على {n} مسار مفقود"),
+                            )
+                        },
+                        Instant::now(),
+                    ));
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+            });
         });
 
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Local Integrations", "التكامل المحلي"), is_rtl, |ui| {
-            let mut rpc_val = self.config.discord_rpc_enabled;
-            if pill_toggle(
-                ui,
-                &mut rpc_val,
-                &tr(lang, "Discord Rich Presence (Local IPC)", "حالة Discord (محلي IPC)"),
-                accent_col,
-                style.text,
-                is_rtl,
-            ) {
-                self.config.discord_rpc_enabled = rpc_val;
-                if let Ok(mut s) = self.shared.lock() {
-                    s.discord_rpc_enabled = rpc_val;
-                }
-                if !rpc_val {
-                    crate::discord_ipc::clear_activity_async();
-                }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        });
-
-        ui.add_space(5.0);
-        glass_card(ui, style, &tr(lang, "Advanced (URI & SteamGridDB)", "متقدم (URI و SteamGridDB)"), is_rtl, |ui| {
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "SteamGridDB (Opt-In)", "SteamGridDB (اختياري)"), is_rtl, |ui| {
+            let has_key = !self.config.steamgriddb_api_key.trim().is_empty();
             if collapsible_row(
                 ui,
-                &tr(lang, "URI Protocol & SteamGridDB Key", "بروتوكول URI ومفتاح SteamGridDB"),
-                self.settings_adv_data,
+                &if has_key {
+                    tr(lang, "API Key (Saved • DPAPI)", "المفتاح (محفوظ • DPAPI)")
+                } else {
+                    tr(lang, "API Key (Not Set)", "المفتاح (غير مضاف)")
+                },
+                self.settings_sgdb_open,
                 style.text,
                 is_rtl,
             ) {
-                self.settings_adv_data = !self.settings_adv_data;
+                self.settings_sgdb_open = !self.settings_sgdb_open;
+                if self.settings_sgdb_open && self.sgdb_key_buf.is_empty() {
+                    self.sgdb_key_buf = self.config.steamgriddb_api_key.clone();
+                }
                 act.clicked_inside = true;
             }
-            if self.settings_adv_data {
-                ui.add_space(3.0);
-                let mut uri_val = self.uri_protocol_cached;
-                if pill_toggle(
+            if self.settings_sgdb_open {
+                ui.add_space(4.0);
+                let (te, _) = glass_text_input(
                     ui,
-                    &mut uri_val,
-                    &tr(lang, "Register prismdeck:// URI", "تسجيل بروتوكول prismdeck://"),
-                    accent_col,
+                    &mut self.sgdb_key_buf,
+                    &tr(lang, "Paste SteamGridDB key...", "الصق مفتاح SteamGridDB..."),
+                    ui.available_width(),
                     style.text,
-                    is_rtl,
-                ) {
-                    let res = if uri_val {
-                        register_uri_protocol()
-                    } else {
-                        unregister_uri_protocol()
-                    };
-                    if res.is_ok() {
-                        self.uri_protocol_cached = uri_val;
-                        self.toast = Some((
-                            if uri_val {
-                                tr(lang, "Registered prismdeck:// URI", "تم تسجيل بروتوكول prismdeck://")
-                            } else {
-                                tr(lang, "Unregistered prismdeck:// URI", "تم إلغاء تسجيل prismdeck://")
-                            },
-                            Instant::now(),
-                        ));
-                    }
+                    style.muted,
+                    true,
+                    false,
+                );
+                if te.clicked() || te.changed() {
                     act.clicked_inside = true;
                 }
                 ui.add_space(4.0);
-                let key_status = if self.config.steamgriddb_api_key.trim().is_empty() {
-                    tr(lang, "SteamGridDB Key (Offline / Not Set)", "مفتاح SteamGridDB (معطّل)")
-                } else {
-                    tr(lang, "SteamGridDB Key (DPAPI Encrypted)", "مفتاح SteamGridDB (محفوظ ومشفّر)")
-                };
-                align_label(ui, is_rtl, egui::RichText::new(key_status).size(10.0).color(style.muted));
+                let gap = 6.0;
+                let w = ((ui.available_width() - gap) * 0.5).max(66.0);
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 104.0).max(90.0);
-                    let (te, _) = glass_text_input(
-                        ui,
-                        &mut self.sgdb_key_buf,
-                        "API Key...",
-                        w,
-                        style.text,
-                        style.muted,
-                        true,
-                        false,
-                    );
-                    if te.clicked() {
-                        act.clicked_inside = true;
-                    }
-                    if side_chip(ui, &tr(lang, "Save", "حفظ"), false, 46.0) {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if side_chip(ui, &tr(lang, "Save", "حفظ"), true, w) {
                         let k = self.sgdb_key_buf.trim().to_string();
-                        if !k.is_empty() {
-                            self.config.steamgriddb_api_key = k.clone();
-                            let _ = save_sgdb_key(&k);
-                            self.sgdb_key_buf.clear();
+                        if save_sgdb_key(&k).is_ok() {
+                            self.config.steamgriddb_api_key = k;
                             self.toast = Some((
                                 tr(lang, "SteamGridDB key saved (DPAPI)", "تم حفظ المفتاح (DPAPI)"),
                                 Instant::now(),
                             ));
                         }
+                        self.settings_sgdb_open = false;
                         act.clicked_inside = true;
-                        ctx.request_repaint();
                     }
-                    if side_chip(ui, &tr(lang, "Clear", "مسح"), false, 46.0) {
-                        self.config.steamgriddb_api_key.clear();
-                        let _ = save_sgdb_key("");
+                    if side_chip(ui, &tr(lang, "Clear", "مسح"), false, w) {
                         self.sgdb_key_buf.clear();
+                        let _ = save_sgdb_key("");
+                        self.config.steamgriddb_api_key.clear();
                         self.toast = Some((
                             tr(lang, "SteamGridDB key cleared", "تم مسح المفتاح"),
                             Instant::now(),
                         ));
+                        self.settings_sgdb_open = false;
                         act.clicked_inside = true;
                     }
                 });
             }
+            ui.add_space(3.0);
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(tr(
+                    lang,
+                    "Offline by default. Network is only used when clicking Fetch Art.",
+                    "يعمل بدون إنترنت افتراضياً. لا اتصال إلا عند جلب الغلاف.",
+                ))
+                .size(9.5)
+                .color(style.muted),
+            );
         });
     }
 
-    // ========================================================================
-    // TAB 5: ABOUT & STATS
-    // ========================================================================
+    #[allow(clippy::too_many_arguments)]
     fn draw_tab_about(
         &mut self,
         ui: &mut egui::Ui,
@@ -1324,219 +1094,221 @@ impl PrismDeckApp {
         style: &GlassMenuStyle,
         act: &mut PanelActions,
     ) {
-        let games_count = self
+        let games = self
             .config
             .entries
             .iter()
             .filter(|e| e.category == EntryCategory::Game)
             .count();
-        let launchers_count = self
+        let launchers = self
             .config
             .entries
             .iter()
             .filter(|e| e.category == EntryCategory::Launcher)
             .count();
         let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+        let most_played = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game && e.total_play_secs >= 60)
+            .max_by_key(|e| e.total_play_secs)
+            .map(|e| e.title.clone())
+            .unwrap_or_else(|| "-".to_string());
 
-        glass_card(ui, style, &tr(lang, "PrismDeck Overview", "نظرة عامة على PrismDeck"), is_rtl, |ui| {
+        glass_card(ui, style, &tr(lang, "Library Stats", "إحصائيات المكتبة"), is_rtl, |ui| {
             align_label(
                 ui,
                 is_rtl,
-                egui::RichText::new("PrismDeck v1.3.0-beta.8")
-                    .strong()
-                    .size(12.5)
-                    .color(style.title_accent),
+                egui::RichText::new(format!(
+                    "{}: {games}   •   {}: {launchers}",
+                    tr(lang, "Games", "الألعاب"),
+                    tr(lang, "Launchers", "المشغّلات")
+                ))
+                .size(11.0)
+                .color(style.text),
             );
             align_label(
                 ui,
                 is_rtl,
-                egui::RichText::new(tr(
-                    lang,
-                    &format!(
-                        "{games_count} games  |  {launchers_count} launchers  |  {} total",
-                        format_playtime(total_secs)
-                    ),
-                    &format!(
-                        "{games_count} لعبة  |  {launchers_count} مشغّل  |  {} إجمالي",
-                        format_playtime(total_secs)
-                    ),
+                egui::RichText::new(format!(
+                    "{}: {}",
+                    tr(lang, "Total Playtime", "إجمالي اللعب"),
+                    format_playtime(total_secs)
                 ))
-                .size(10.8)
+                .size(11.0)
+                .color(style.text),
+            );
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(format!(
+                    "{}: {most_played}",
+                    tr(lang, "Most Played", "الأكثر لعباً")
+                ))
+                .size(10.5)
                 .color(style.muted),
             );
-            ui.add_space(4.0);
-            if menu_row(
+            ui.add_space(5.0);
+            let dash_w = ui.available_width();
+            if side_chip(
                 ui,
-                lang,
-                &tr(lang, "Open Playtime Dashboard (Heatmap)", "فتح لوحة وقت اللعب (30 يوماً)"),
-                "30d",
-                style.title_accent,
+                &tr(lang, "Open Playtime Dashboard", "فتح لوحة وقت اللعب"),
+                true,
+                dash_w,
             ) {
                 self.playtime_dashboard_open = true;
                 act.clicked_inside = true;
                 act.instant_close = true;
                 act.keep_open = false;
             }
-            if menu_row(
-                ui,
-                lang,
-                &tr(lang, "Open Data Folder", "فتح مجلد البيانات"),
-                "",
-                style.text,
-            ) {
-                open_data_folder();
+        });
+
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Actions", "إجراءات"), is_rtl, |ui| {
+            let gap = 6.0;
+            let w = ((ui.available_width() - gap) * 0.5).max(70.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                if side_chip(ui, &tr(lang, "Data Folder", "مجلد البيانات"), false, w) {
+                    open_data_folder();
+                    act.clicked_inside = true;
+                }
+                if side_chip(ui, &tr(lang, "Check Updates", "التحقق من التحديث"), false, w) {
+                    open_releases_page();
+                    act.clicked_inside = true;
+                }
+            });
+            ui.add_space(5.0);
+            let full_w = ui.available_width();
+            if side_chip(ui, &tr(lang, "Quit PrismDeck", "إغلاق PrismDeck"), false, full_w) {
+                self.pending_quit = true;
                 act.clicked_inside = true;
-                act.keep_open = false;
-            }
-            if menu_row(
-                ui,
-                lang,
-                &tr(lang, "Check for Updates (GitHub)", "التحقق من التحديثات"),
-                "",
-                style.text,
-            ) {
-                open_releases_page();
-                act.clicked_inside = true;
+                act.instant_close = true;
                 act.keep_open = false;
             }
         });
     }
 
-    // ========================================================================
-    // INSTANT CROSS-CATEGORY SEARCH
-    // ========================================================================
     #[allow(clippy::too_many_arguments)]
     fn draw_settings_search_results(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &Context,
+        q: &str,
         lang: Language,
         is_rtl: bool,
         style: &GlassMenuStyle,
         accent_col: Color32,
-        q: &str,
+        recording_pad: bool,
         act: &mut PanelActions,
     ) {
-        let mut hits = 0usize;
-        let matches = |en: &str, ar: &str, kw: &str| {
+        let matches = |en: &str, ar: &str, extra: &str| {
             en.to_ascii_lowercase().contains(q)
                 || ar.to_ascii_lowercase().contains(q)
-                || kw.contains(q)
+                || extra.to_ascii_lowercase().contains(q)
         };
+        let mut hits = 0usize;
 
+        if matches("Appear in Live Streams", "البث المباشر", "obs stream capture") {
+            hits += 1;
+            let mut v = self.config.show_in_streams;
+            if pill_toggle(
+                ui,
+                &mut v,
+                &tr(lang, "Appear in Live Streams", "الظهور في البث المباشر"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.show_in_streams = v;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.show_in_streams = v;
+                }
+                apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), v);
+                self.capture_backdrop_now();
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+            }
+        }
         if matches("Start with Windows", "التشغيل مع Windows", "autostart boot startup") {
             hits += 1;
             let mut v = self.autostart_cached;
-            if pill_toggle(ui, &mut v, &tr(lang, "Start with Windows", "التشغيل مع Windows"), accent_col, style.text, is_rtl) {
-                if set_autostart_enabled(v).is_ok() { self.autostart_cached = v; }
+            if pill_toggle(
+                ui,
+                &mut v,
+                &tr(lang, "Start with Windows", "التشغيل مع Windows"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                if set_autostart_enabled(v).is_ok() {
+                    self.autostart_cached = v;
+                }
                 act.clicked_inside = true;
             }
         }
-        if matches("Appear in Live Streams", "الظهور في البث المباشر", "obs stream capture") {
+        if matches("Liquid Glass Theme Tint Frost Hue", "سمة الزجاج اللون الصبغة", "color aurora cyan rose") {
             hits += 1;
-            let mut v = self.config.show_in_streams;
-            if pill_toggle(ui, &mut v, &tr(lang, "Appear in Live Streams", "الظهور في البث المباشر"), accent_col, style.text, is_rtl) {
-                self.config.show_in_streams = v;
-                apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), v);
-                if let Ok(mut s) = self.shared.lock() { s.show_in_streams = v; }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Fullscreen Guard", "حماية ملء الشاشة", "dnd stutter fullscreen") {
-            hits += 1;
-            let mut v = self.config.fullscreen_guard;
-            if pill_toggle(ui, &mut v, &tr(lang, "Fullscreen Guard (DND)", "حماية ملء الشاشة (DND)"), accent_col, style.text, is_rtl) {
-                self.config.fullscreen_guard = v;
-                if let Ok(mut s) = self.shared.lock() { s.fullscreen_guard = v; }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Smart Multi-Monitor Summon", "استدعاء ذكي", "monitor cursor display") {
-            hits += 1;
-            let mut v = self.config.smart_monitor_summon;
-            if pill_toggle(ui, &mut v, &tr(lang, "Smart Multi-Monitor Summon", "استدعاء ذكي على شاشة المؤشر"), accent_col, style.text, is_rtl) {
-                self.config.smart_monitor_summon = v;
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Win-Key Lock", "قفل زر Windows", "winkey keyboard lock") {
-            hits += 1;
-            let mut v = self.config.win_key_lock;
-            if pill_toggle(ui, &mut v, &tr(lang, "Win-Key Lock (In-Game)", "قفل زر Windows (أثناء اللعب)"), accent_col, style.text, is_rtl) {
-                self.config.win_key_lock = v;
-                if let Ok(mut s) = self.shared.lock() { s.win_key_lock = v; }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Prevent Sleep", "منع السكون", "sleep display idle controller") {
-            hits += 1;
-            let mut v = self.config.prevent_sleep;
-            if pill_toggle(ui, &mut v, &tr(lang, "Prevent Sleep (In-Game)", "منع السكون (أثناء اللعب)"), accent_col, style.text, is_rtl) {
-                self.config.prevent_sleep = v;
-                if let Ok(mut s) = self.shared.lock() { s.prevent_sleep = v; }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Audio-Reactive Glass Rim", "حافة زجاجية متفاعلة", "audio rim pulse glow") {
-            hits += 1;
-            let mut v = self.config.audio_reactive_rim;
-            if pill_toggle(ui, &mut v, &tr(lang, "Audio-Reactive Glass Rim", "حافة زجاجية متفاعلة مع الصوت"), accent_col, style.text, is_rtl) {
-                self.config.audio_reactive_rim = v;
-                if let Ok(mut s) = self.shared.lock() { s.audio_reactive_rim = v; }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Auto-Detect New Games", "اكتشاف الألعاب الجديدة", "detect scan manifest steam epic") {
-            hits += 1;
-            let mut v = self.config.auto_detect_games;
-            if pill_toggle(ui, &mut v, &tr(lang, "Auto-Detect New Games", "اكتشاف الألعاب الجديدة تلقائياً"), accent_col, style.text, is_rtl) {
-                self.config.auto_detect_games = v;
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Discord Rich Presence", "حالة Discord", "discord rpc ipc") {
-            hits += 1;
-            let mut v = self.config.discord_rpc_enabled;
-            if pill_toggle(ui, &mut v, &tr(lang, "Discord Rich Presence (Local IPC)", "حالة Discord (محلي IPC)"), accent_col, style.text, is_rtl) {
-                self.config.discord_rpc_enabled = v;
-                if let Ok(mut s) = self.shared.lock() { s.discord_rpc_enabled = v; }
-                if !v { crate::discord_ipc::clear_activity_async(); }
-                let _ = save_config(&self.config);
-                act.clicked_inside = true;
-            }
-        }
-        if matches("Playtime Dashboard", "لوحة وقت اللعب", "heatmap stats top") {
-            hits += 1;
-            if menu_row(ui, lang, &tr(lang, "Open Playtime Dashboard", "فتح لوحة وقت اللعب"), "30d", style.title_accent) {
-                self.playtime_dashboard_open = true;
-                act.clicked_inside = true;
-                act.instant_close = true;
-                act.keep_open = false;
-            }
-        }
-        if matches("Export Backup", "تصدير نسخة", "backup zip import") {
-            hits += 1;
-            if menu_row(ui, lang, &tr(lang, "Export Backup (.zip)", "تصدير نسخة (.zip)"), "", style.text) {
-                self.pending_export_backup = true;
-                act.clicked_inside = true;
-                act.instant_close = true;
-                act.keep_open = false;
-            }
-        }
-        if matches("Glass Theme Hue Tint Frost", "لون الزجاج", "theme color preset blur") {
-            hits += 1;
-            if menu_row(ui, lang, &tr(lang, "Go to Appearance -> Glass Theme", "الانتقال إلى المظهر"), ">", style.title_accent) {
+            if side_chip(ui, &tr(lang, "Open Appearance", "فتح المظهر"), false, ui.available_width()) {
                 self.settings_tab = SettingsTab::Appearance;
                 self.settings_search.clear();
                 act.clicked_inside = true;
+            }
+        }
+        if matches("Global Hotkey Toggle Hold Time Reorder Drag", "الاختصار العام مدة الضغط سحب ترتيب", "alt g keyboard move icon") {
+            hits += 1;
+            if side_chip(ui, &tr(lang, "Open Controls", "فتح التحكم"), false, ui.available_width()) {
+                self.settings_tab = SettingsTab::Controls;
+                self.settings_search.clear();
+                act.clicked_inside = true;
+            }
+        }
+        if matches("Gamepad Controller Summon Combo", "يد التحكم", "xbox ps5 dualsense switch") {
+            hits += 1;
+            let lbl = if recording_pad {
+                tr(lang, "Cancel Rebind", "إلغاء التغيير")
+            } else {
+                tr(lang, "Open Controls", "فتح التحكم")
+            };
+            if side_chip(ui, &lbl, recording_pad, ui.available_width()) {
+                self.settings_tab = SettingsTab::Controls;
+                self.settings_search.clear();
+                act.clicked_inside = true;
+            }
+        }
+        if matches("Language Arabic English", "اللغة العربية", "rtl") {
+            hits += 1;
+            if side_chip(
+                ui,
+                if lang == Language::En { "Switch to العربية" } else { "Switch to English" },
+                false,
+                ui.available_width(),
+            ) {
+                self.config.language = if lang == Language::En {
+                    Language::Ar
+                } else {
+                    Language::En
+                };
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
                 ctx.request_repaint();
+            }
+        }
+        if matches("Scan PC Auto-Tag Check Paths SteamGridDB", "فحص الجهاز تصنيف", "library key api") {
+            hits += 1;
+            if side_chip(ui, &tr(lang, "Open Library", "فتح المكتبة"), false, ui.available_width()) {
+                self.settings_tab = SettingsTab::Library;
+                self.settings_search.clear();
+                act.clicked_inside = true;
+            }
+        }
+        if matches("Data Folder Updates Quit", "مجلد البيانات التحديث إغلاق", "about stats version") {
+            hits += 1;
+            if side_chip(ui, &tr(lang, "Open About & Stats", "فتح حول"), false, ui.available_width()) {
+                self.settings_tab = SettingsTab::About;
+                self.settings_search.clear();
+                act.clicked_inside = true;
             }
         }
 
@@ -1552,16 +1324,11 @@ impl PrismDeckApp {
     }
 }
 
-// ============================================================================
-// Reusable Modern Liquid Glass UI Primitives
-// ============================================================================
-
 fn draw_vertical_glass_divider(ui: &mut egui::Ui, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height.max(160.0)), Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height.max(80.0)), Sense::hover());
+    ui.painter().line_segment(
+        [rect.center_top(), rect.center_bottom()],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 32)),
     );
 }
 
@@ -1573,10 +1340,10 @@ fn glass_card(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 15))
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 16))
         .stroke(Stroke::new(
             1.0_f32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
         ))
         .corner_radius(CornerRadius::same(14))
         .inner_margin(Margin::symmetric(10, 8))
@@ -1595,7 +1362,6 @@ fn glass_card(
         });
 }
 
-/// Translucent glass pill text input (replaces dark opaque egui TextEdit rectangles).
 #[allow(clippy::too_many_arguments)]
 fn glass_text_input(
     ui: &mut egui::Ui,
@@ -1609,7 +1375,7 @@ fn glass_text_input(
 ) -> (egui::Response, bool) {
     let mut cleared = false;
     let mut te_resp: Option<egui::Response> = None;
-    Frame::new()
+    let frame_resp = Frame::new()
         .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 20))
         .stroke(Stroke::new(
             1.0_f32,
@@ -1635,10 +1401,20 @@ fn glass_text_input(
                 if has_clear {
                     let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
                     let c = cr.center();
-                    let col = if cresp.hovered() { Color32::WHITE } else { muted_col };
+                    let col = if cresp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        muted_col
+                    };
                     let s = Stroke::new(1.4_f32, col);
-                    ui.painter().line_segment([Pos2::new(c.x - 3.2, c.y - 3.2), Pos2::new(c.x + 3.2, c.y + 3.2)], s);
-                    ui.painter().line_segment([Pos2::new(c.x + 3.2, c.y - 3.2), Pos2::new(c.x - 3.2, c.y + 3.2)], s);
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x - 3.2, c.y - 3.2), Pos2::new(c.x + 3.2, c.y + 3.2)],
+                        s,
+                    );
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x + 3.2, c.y - 3.2), Pos2::new(c.x - 3.2, c.y + 3.2)],
+                        s,
+                    );
                     if cresp.clicked() {
                         buf.clear();
                         cleared = true;
@@ -1646,10 +1422,9 @@ fn glass_text_input(
                 }
             });
         });
-    (te_resp.expect("glass_text_input always creates TextEdit"), cleared)
+    (te_resp.unwrap_or(frame_resp.response), cleared)
 }
 
-/// Crisp vector-drawn circular close (`x`) button (never relies on font glyphs).
 fn draw_close_icon_btn(ui: &mut egui::Ui, text_col: Color32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     let fill = if resp.hovered() {
@@ -1665,13 +1440,25 @@ fn draw_close_icon_btn(ui: &mut egui::Ui, text_col: Color32) -> bool {
     );
     let c = rect.center();
     let d = 3.6;
-    let stroke = Stroke::new(1.5_f32, if resp.hovered() { Color32::WHITE } else { text_col });
-    ui.painter().line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], stroke);
-    ui.painter().line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)], stroke);
+    let stroke = Stroke::new(
+        1.5_f32,
+        if resp.hovered() {
+            Color32::WHITE
+        } else {
+            text_col
+        },
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+        stroke,
+    );
     resp.clicked()
 }
 
-/// Collapsible section row with crisp vector chevron (`>` / `v`).
 fn collapsible_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -1688,32 +1475,57 @@ fn collapsible_row(
         );
     }
     let (lbl_pos, lbl_align, chev_x) = if is_rtl {
-        (Pos2::new(rect.max.x - 6.0, rect.center().y), Align2::RIGHT_CENTER, rect.min.x + 12.0)
+        (
+            Pos2::new(rect.max.x - 6.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            rect.min.x + 12.0,
+        )
     } else {
-        (Pos2::new(rect.min.x + 6.0, rect.center().y), Align2::LEFT_CENTER, rect.max.x - 12.0)
+        (
+            Pos2::new(rect.min.x + 6.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            rect.max.x - 12.0,
+        )
     };
-    ui.painter().text(lbl_pos, lbl_align, label, FontId::proportional(11.0), text_col);
+    ui.painter()
+        .text(lbl_pos, lbl_align, label, FontId::proportional(11.0), text_col);
     let cy = rect.center().y;
     let st = Stroke::new(1.5_f32, text_col);
     if open {
-        ui.painter().line_segment([Pos2::new(chev_x - 3.5, cy - 1.5), Pos2::new(chev_x, cy + 2.2)], st);
-        ui.painter().line_segment([Pos2::new(chev_x, cy + 2.2), Pos2::new(chev_x + 3.5, cy - 1.5)], st);
+        ui.painter().line_segment(
+            [Pos2::new(chev_x - 3.5, cy - 1.5), Pos2::new(chev_x, cy + 2.2)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(chev_x, cy + 2.2), Pos2::new(chev_x + 3.5, cy - 1.5)],
+            st,
+        );
     } else if is_rtl {
-        ui.painter().line_segment([Pos2::new(chev_x + 2.0, cy - 3.5), Pos2::new(chev_x - 2.0, cy)], st);
-        ui.painter().line_segment([Pos2::new(chev_x - 2.0, cy), Pos2::new(chev_x + 2.0, cy + 3.5)], st);
+        ui.painter().line_segment(
+            [Pos2::new(chev_x + 2.0, cy - 3.5), Pos2::new(chev_x - 2.0, cy)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(chev_x - 2.0, cy), Pos2::new(chev_x + 2.0, cy + 3.5)],
+            st,
+        );
     } else {
-        ui.painter().line_segment([Pos2::new(chev_x - 2.0, cy - 3.5), Pos2::new(chev_x + 2.0, cy)], st);
-        ui.painter().line_segment([Pos2::new(chev_x + 2.0, cy), Pos2::new(chev_x - 2.0, cy + 3.5)], st);
+        ui.painter().line_segment(
+            [Pos2::new(chev_x - 2.0, cy - 3.5), Pos2::new(chev_x + 2.0, cy)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(chev_x + 2.0, cy), Pos2::new(chev_x - 2.0, cy + 3.5)],
+            st,
+        );
     }
     resp.clicked()
 }
 
-/// Custom vector-drawn sidebar icons using `egui::Painter` stroke paths (zero missing-glyph boxes).
 fn draw_sidebar_vector_icon(painter: &egui::Painter, c: Pos2, tab: SettingsTab, col: Color32) {
     let st = Stroke::new(1.45_f32, col);
     match tab {
         SettingsTab::Appearance => {
-            // Faceted prism diamond
             let pts = [
                 Pos2::new(c.x, c.y - 5.5),
                 Pos2::new(c.x + 5.2, c.y),
@@ -1726,36 +1538,46 @@ fn draw_sidebar_vector_icon(painter: &egui::Painter, c: Pos2, tab: SettingsTab, 
             painter.line_segment([pts[3], pts[0]], st);
             painter.circle_filled(c, 1.3, col);
         }
-        SettingsTab::Performance => {
-            // Crisp lightning bolt
-            let p0 = Pos2::new(c.x + 1.2, c.y - 5.8);
-            let p1 = Pos2::new(c.x - 3.2, c.y + 0.4);
-            let p2 = Pos2::new(c.x + 0.6, c.y + 0.4);
-            let p3 = Pos2::new(c.x - 1.2, c.y + 5.8);
-            painter.line_segment([p0, p1], st);
-            painter.line_segment([p1, p2], st);
-            painter.line_segment([p2, p3], st);
+        SettingsTab::Display => {
+            let screen = Rect::from_center_size(Pos2::new(c.x, c.y - 1.2), Vec2::new(11.0, 7.6));
+            painter.rect_stroke(screen, CornerRadius::same(2), st, StrokeKind::Middle);
+            painter.line_segment(
+                [Pos2::new(c.x - 3.2, c.y + 4.8), Pos2::new(c.x + 3.2, c.y + 4.8)],
+                st,
+            );
         }
         SettingsTab::Controls => {
-            // Mini gamepad outline + D-pad + buttons
             let body = Rect::from_center_size(c, Vec2::new(11.6, 7.6));
             painter.rect_stroke(body, CornerRadius::same(3), st, StrokeKind::Middle);
             painter.line_segment([Pos2::new(c.x - 3.8, c.y), Pos2::new(c.x - 1.2, c.y)], st);
-            painter.line_segment([Pos2::new(c.x - 2.5, c.y - 1.3), Pos2::new(c.x - 2.5, c.y + 1.3)], st);
+            painter.line_segment(
+                [Pos2::new(c.x - 2.5, c.y - 1.3), Pos2::new(c.x - 2.5, c.y + 1.3)],
+                st,
+            );
             painter.circle_filled(Pos2::new(c.x + 2.3, c.y - 1.0), 1.0, col);
             painter.circle_filled(Pos2::new(c.x + 3.7, c.y + 1.0), 1.0, col);
         }
-        SettingsTab::Data => {
-            // Stacked database / layers
+        SettingsTab::Library => {
             let top = Rect::from_center_size(Pos2::new(c.x, c.y - 3.2), Vec2::new(10.0, 3.6));
             painter.rect_stroke(top, CornerRadius::same(2), st, StrokeKind::Middle);
-            painter.line_segment([Pos2::new(c.x - 5.0, c.y + 0.6), Pos2::new(c.x + 5.0, c.y + 0.6)], st);
-            painter.line_segment([Pos2::new(c.x - 4.4, c.y + 4.2), Pos2::new(c.x + 4.4, c.y + 4.2)], st);
-            painter.line_segment([Pos2::new(c.x - 5.0, c.y - 1.4), Pos2::new(c.x - 5.0, c.y + 3.6)], st);
-            painter.line_segment([Pos2::new(c.x + 5.0, c.y - 1.4), Pos2::new(c.x + 5.0, c.y + 3.6)], st);
+            painter.line_segment(
+                [Pos2::new(c.x - 5.0, c.y + 0.6), Pos2::new(c.x + 5.0, c.y + 0.6)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 4.4, c.y + 4.2), Pos2::new(c.x + 4.4, c.y + 4.2)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 5.0, c.y - 1.4), Pos2::new(c.x - 5.0, c.y + 3.6)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 5.0, c.y - 1.4), Pos2::new(c.x + 5.0, c.y + 3.6)],
+                st,
+            );
         }
         SettingsTab::About => {
-            // Clean circle with 'i'
             painter.circle_stroke(c, 5.4, st);
             painter.circle_filled(Pos2::new(c.x, c.y - 2.2), 1.0, col);
             painter.line_segment([Pos2::new(c.x, c.y - 0.2), Pos2::new(c.x, c.y + 3.0)], st);
@@ -1820,7 +1642,6 @@ fn sidebar_tab_btn(
     resp.clicked()
 }
 
-/// Smooth theme-tinted Pill Toggle Switch (replaces plain checkboxes).
 fn pill_toggle(
     ui: &mut egui::Ui,
     value: &mut bool,
@@ -1843,12 +1664,10 @@ fn pill_toggle(
         changed = true;
     }
 
-    let sw_w = 30.0_f32;
-    let sw_h = 16.0_f32;
     let sw_rect = if is_rtl {
-        Rect::from_center_size(Pos2::new(rect.min.x + 18.0, rect.center().y), Vec2::new(sw_w, sw_h))
+        Rect::from_center_size(Pos2::new(rect.min.x + 18.0, rect.center().y), Vec2::new(30.0, 16.0))
     } else {
-        Rect::from_center_size(Pos2::new(rect.max.x - 18.0, rect.center().y), Vec2::new(sw_w, sw_h))
+        Rect::from_center_size(Pos2::new(rect.max.x - 18.0, rect.center().y), Vec2::new(30.0, 16.0))
     };
 
     let track_fill = if *value {
@@ -1856,20 +1675,26 @@ fn pill_toggle(
     } else {
         Color32::from_rgba_unmultiplied(255, 255, 255, 34)
     };
-    ui.painter().rect_filled(sw_rect, CornerRadius::same(8), track_fill);
-    let knob_x = if *value { sw_rect.max.x - 8.0 } else { sw_rect.min.x + 8.0 };
-    ui.painter().circle_filled(Pos2::new(knob_x, sw_rect.center().y), 5.8, Color32::WHITE);
+    ui.painter()
+        .rect_filled(sw_rect, CornerRadius::same(8), track_fill);
+    let knob_x = if *value {
+        sw_rect.max.x - 8.0
+    } else {
+        sw_rect.min.x + 8.0
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, sw_rect.center().y), 5.8, Color32::WHITE);
 
     let (lbl_pos, lbl_align) = if is_rtl {
         (Pos2::new(rect.max.x - 6.0, rect.center().y), Align2::RIGHT_CENTER)
     } else {
         (Pos2::new(rect.min.x + 6.0, rect.center().y), Align2::LEFT_CENTER)
     };
-    ui.painter().text(lbl_pos, lbl_align, label, FontId::proportional(11.0), text_col);
+    ui.painter()
+        .text(lbl_pos, lbl_align, label, FontId::proportional(11.0), text_col);
     changed
 }
 
-/// Visual mini monitor-frame card showing the Dock anchored on Left / Bottom / Right.
 fn dock_edge_card(
     ui: &mut egui::Ui,
     label: &str,
@@ -1892,21 +1717,44 @@ fn dock_edge_card(
         Color32::from_rgba_unmultiplied(255, 255, 255, 36)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
-    ui.painter().rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
 
-    // Mini monitor frame inside the card
-    let mon = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 17.0), Vec2::new(34.0, 20.0));
+    let mon = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.min.y + 17.0),
+        Vec2::new(34.0, 20.0),
+    );
     ui.painter().rect_stroke(
         mon,
         CornerRadius::same(3),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(220, 232, 255, 110)),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(220, 232, 255, 110),
+        ),
         StrokeKind::Inside,
     );
-    let bar_col = if active { accent } else { Color32::from_rgba_unmultiplied(210, 224, 248, 160) };
+    let bar_col = if active {
+        accent
+    } else {
+        Color32::from_rgba_unmultiplied(210, 224, 248, 160)
+    };
     let bar = match edge {
-        DockEdge::Bottom => Rect::from_center_size(Pos2::new(mon.center().x, mon.max.y - 3.5), Vec2::new(18.0, 3.0)),
-        DockEdge::Left => Rect::from_center_size(Pos2::new(mon.min.x + 3.5, mon.center().y), Vec2::new(3.0, 12.0)),
-        DockEdge::Right => Rect::from_center_size(Pos2::new(mon.max.x - 3.5, mon.center().y), Vec2::new(3.0, 12.0)),
+        DockEdge::Bottom => Rect::from_center_size(
+            Pos2::new(mon.center().x, mon.max.y - 3.5),
+            Vec2::new(18.0, 3.0),
+        ),
+        DockEdge::Left => Rect::from_center_size(
+            Pos2::new(mon.min.x + 3.5, mon.center().y),
+            Vec2::new(3.0, 12.0),
+        ),
+        DockEdge::Right => Rect::from_center_size(
+            Pos2::new(mon.max.x - 3.5, mon.center().y),
+            Vec2::new(3.0, 12.0),
+        ),
     };
     ui.painter().rect_filled(bar, CornerRadius::same(2), bar_col);
 
@@ -1915,12 +1763,15 @@ fn dock_edge_card(
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(10.0),
-        if active { Color32::WHITE } else { Color32::from_rgb(190, 206, 234) },
+        if active {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(190, 206, 234)
+        },
     );
     resp.clicked()
 }
 
-/// Compact mini Liquid Glass live preview strip at the top of Appearance.
 fn draw_mini_glass_preview(
     ui: &mut egui::Ui,
     cfg: &crate::storage::AppConfig,
@@ -1949,7 +1800,15 @@ fn draw_mini_glass_preview(
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(14),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (70.0 + cfg.glass_frost * 100.0) as u8)),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(
+                255,
+                255,
+                255,
+                (70.0 + cfg.glass_frost * 100.0) as u8,
+            ),
+        ),
         StrokeKind::Inside,
     );
     ui.painter().text(

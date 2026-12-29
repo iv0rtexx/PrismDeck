@@ -209,7 +209,9 @@ impl PrismDeckApp {
                                 import_now = true;
                                 keep_open = false;
                             }
-                            if ui.button(tr(lang, "Dismiss", "تجاهل")).clicked() {
+                            if self.scan_picker_from_autodetect
+                                && ui.button(tr(lang, "Dismiss", "تجاهل")).clicked()
+                            {
                                 dismiss_now = true;
                                 keep_open = false;
                             }

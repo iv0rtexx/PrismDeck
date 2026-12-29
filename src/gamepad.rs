@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{s, w};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::GetProcAddress;
 
 // Canonical XInput-compatible button bitmask shared across Xbox, PlayStation, Switch Pro, and generic HID.
 pub(crate) const BTN_DPAD_UP: u16 = 0x0001;
@@ -210,10 +210,9 @@ type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
 
 fn load_xinput() -> Option<XInputGetStateFn> {
     unsafe {
-        let lib = LoadLibraryW(w!("xinput1_4.dll"))
-            .or_else(|_| LoadLibraryW(w!("xinput9_1_0.dll")))
-            .or_else(|_| LoadLibraryW(w!("xinput1_3.dll")))
-            .ok()?;
+        let lib = crate::win_utils::load_system_library(w!("xinput1_4.dll"))
+            .or_else(|| crate::win_utils::load_system_library(w!("xinput9_1_0.dll")))
+            .or_else(|| crate::win_utils::load_system_library(w!("xinput1_3.dll")))?;
         let proc = GetProcAddress(lib, s!("XInputGetState"))?;
         Some(std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
@@ -379,7 +378,12 @@ fn decode_hid_snapshot(dev: &HidDevice, api: &HidApi, report: &[u8]) -> Option<P
     }
 }
 
-fn set_connected_family(bridge: &GamepadBridge, family: Option<ControllerFamily>, ctx: &egui::Context) {
+fn set_connected_family(
+    bridge: &GamepadBridge,
+    family: Option<ControllerFamily>,
+    should_repaint: bool,
+    ctx: &egui::Context,
+) {
     let changed = match bridge.connected_family.lock() {
         Ok(mut g) => {
             if *g != family {
@@ -391,7 +395,7 @@ fn set_connected_family(bridge: &GamepadBridge, family: Option<ControllerFamily>
         }
         Err(_) => false,
     };
-    if changed {
+    if changed && should_repaint {
         ctx.request_repaint();
     }
 }
@@ -500,8 +504,9 @@ pub(crate) fn start_gamepad_thread(
                     }
                 }
 
+                let visible = open && crate::win_utils::is_window_visible(hwnd_raw.load(Ordering::Relaxed));
                 let Some((family, snap)) = snap_opt else {
-                    set_connected_family(&bridge, None, &ctx);
+                    set_connected_family(&bridge, None, visible, &ctx);
                     prev_buttons = 0;
                     prev_chord = false;
                     peak_record_mask = 0;
@@ -509,7 +514,7 @@ pub(crate) fn start_gamepad_thread(
                     continue;
                 };
 
-                set_connected_family(&bridge, Some(family), &ctx);
+                set_connected_family(&bridge, Some(family), visible, &ctx);
 
                 let btn = snap.buttons;
                 let pressed = btn & !prev_buttons;
@@ -524,7 +529,9 @@ pub(crate) fn start_gamepad_thread(
                         if next_peak != peak_record_mask {
                             peak_record_mask = next_peak;
                             bridge.preview_combo.store(peak_record_mask, Ordering::Relaxed);
-                            ctx.request_repaint();
+                            if crate::win_utils::is_window_visible(hwnd_raw.load(Ordering::Relaxed)) {
+                                ctx.request_repaint();
+                            }
                         }
                     } else if peak_record_mask.count_ones() >= 2 {
                         let final_mask = sanitize_combo_mask(peak_record_mask);
@@ -535,7 +542,9 @@ pub(crate) fn start_gamepad_thread(
                             *g = Some(final_mask);
                         }
                         peak_record_mask = 0;
-                        ctx.request_repaint();
+                        if crate::win_utils::is_window_visible(hwnd_raw.load(Ordering::Relaxed)) {
+                            ctx.request_repaint();
+                        }
                     }
                     prev_chord = false;
                     std::thread::sleep(Duration::from_millis(20));
@@ -586,13 +595,15 @@ pub(crate) fn start_gamepad_thread(
                     if let Ok(mut q) = bridge.queue.lock() {
                         q.extend(emit);
                     }
+                    let hw = hwnd_raw.load(Ordering::Relaxed);
                     if has_toggle {
-                        let hw = hwnd_raw.load(Ordering::Relaxed);
                         if hw != 0 {
                             crate::win_utils::show_window_after_capture(hw);
                         }
+                        ctx.request_repaint();
+                    } else if open && crate::win_utils::is_window_visible(hw) {
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
 
                 if active_xinput_slot.is_some() {

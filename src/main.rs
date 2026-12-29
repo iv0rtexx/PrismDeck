@@ -2,10 +2,8 @@
 
 mod app;
 mod auto_categorize;
-mod backup;
 mod capture;
 mod cover_art;
-mod discord_ipc;
 mod gamepad;
 mod i18n;
 mod icons;
@@ -13,9 +11,7 @@ mod liquid_glass;
 mod scanner;
 mod sessions;
 mod storage;
-mod sys_auto;
 mod ui;
-mod wgc_capture;
 mod win_utils;
 
 use app::PrismDeckApp;
@@ -24,13 +20,12 @@ use storage::{load_config, DockEdge};
 use ui::helpers::{viewport_logical_for_work_area, window_top_left_for, SCREEN_GAP_LOGICAL};
 use win_utils::{
     acquire_single_instance_or_wake, load_brand_icon_rgba, monitor_dpi_scale_for_point,
-    parse_cli_launch_arg, primary_work_area, work_area_for_point,
+    primary_work_area, work_area_for_point,
 };
 
 fn main() -> eframe::Result<()> {
-    let cli_launch = parse_cli_launch_arg();
-    // Prevent duplicate instances; forwards CLI/URI launch or toggles the active dock!
-    if !acquire_single_instance_or_wake(cli_launch.as_deref()) {
+    // Prevent duplicate instances; launching again simply toggles the active dock!
+    if !acquire_single_instance_or_wake() {
         return Ok(());
     }
 
@@ -104,6 +99,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "PrismDeck",
         options,
-        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config, cli_launch)))),
+        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config)))),
     )
 }

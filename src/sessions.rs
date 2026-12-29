@@ -2,10 +2,7 @@
 //! and unified companion-launcher sweeper with generation-token cancellation.
 
 use crate::app::SharedState;
-use crate::win_utils::{
-    force_kill_by_exe_name, release_game_audio_device, release_high_perf_power_plan,
-    run_hook_command_async, snapshot_running_exes, JobTracker,
-};
+use crate::win_utils::{force_kill_by_exe_name, snapshot_running_exes, JobTracker};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,15 +11,6 @@ pub(crate) struct TrackedSession {
     pub(crate) entry_id: String,
     pub(crate) job: Option<JobTracker>,
     pub(crate) tracked_exe: Option<String>,
-    pub(crate) post_exit_cmd: Option<String>,
-    pub(crate) working_dir: Option<String>,
-    pub(crate) high_perf_power: bool,
-    pub(crate) custom_audio_device: bool,
-    pub(crate) hdr_activated: bool,
-    pub(crate) display_mode_activated: bool,
-    pub(crate) focus_audio_activated: bool,
-    pub(crate) companion_close_exe: Option<String>,
-    pub(crate) auto_backup_save_dir: Option<String>,
     pub(crate) seen_process_alive: bool,
     pub(crate) started_at: Instant,
     pub(crate) started_unix: u64,
@@ -40,6 +28,39 @@ pub(crate) struct TrackedSession {
 #[derive(Clone, Default)]
 pub(crate) struct SweepCoordinator {
     generations: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+/// Rejects generic or system executable names so the companion-launcher sweeper
+/// never force-closes an unrelated process (such as another app's `launcher.exe`).
+pub(crate) fn is_safe_sweeper_target(exe: &str) -> bool {
+    let name = exe.trim().to_ascii_lowercase();
+    if !name.ends_with(".exe") || name.contains('/') || name.contains('\\') || name.contains(':') {
+        return false;
+    }
+    !matches!(
+        name.as_str(),
+        "launcher.exe"
+            | "game.exe"
+            | "app.exe"
+            | "client.exe"
+            | "setup.exe"
+            | "updater.exe"
+            | "update.exe"
+            | "start.exe"
+            | "explorer.exe"
+            | "svchost.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "conhost.exe"
+            | "rundll32.exe"
+            | "winlogon.exe"
+            | "csrss.exe"
+            | "services.exe"
+            | "lsass.exe"
+            | "system"
+            | "steam.exe"
+    )
 }
 
 impl SweepCoordinator {
@@ -62,7 +83,7 @@ impl SweepCoordinator {
         delay: Duration,
     ) {
         let clean = launcher_exe.trim().to_ascii_lowercase();
-        if clean.is_empty() {
+        if !is_safe_sweeper_target(&clean) {
             return;
         }
         let my_gen = match self.generations.lock() {
@@ -174,38 +195,6 @@ pub(crate) fn poll_tracked_sessions(
             if total > 0 {
                 *deltas.entry(sess.entry_id.clone()).or_insert(0) += total;
             }
-            if sess.high_perf_power {
-                release_high_perf_power_plan(&sess.entry_id);
-            }
-            if sess.custom_audio_device {
-                release_game_audio_device(&sess.entry_id);
-            }
-            if sess.hdr_activated {
-                crate::sys_auto::release_hdr_for_game(&sess.entry_id);
-            }
-            if sess.display_mode_activated {
-                crate::sys_auto::release_display_mode_for_game(&sess.entry_id);
-            }
-            if sess.focus_audio_activated {
-                crate::sys_auto::release_focus_audio_for_game(&sess.entry_id);
-            }
-            if let Some(ref comp_exe) = sess.companion_close_exe {
-                let _ = force_kill_by_exe_name(comp_exe);
-            }
-            if let Some(save_dir) = sess.auto_backup_save_dir {
-                let eid = sess.entry_id.clone();
-                std::thread::Builder::new()
-                    .name("prismdeck-save-backup".to_string())
-                    .spawn(move || {
-                        let _ = crate::backup::backup_game_saves(&eid, &save_dir);
-                    })
-                    .ok();
-            }
-            if let Some(ref post_cmd) = sess.post_exit_cmd {
-                if !post_cmd.trim().is_empty() {
-                    run_hook_command_async(post_cmd.clone(), sess.working_dir.clone());
-                }
-            }
             ended_ids.push(sess.entry_id);
             changed = true;
         }
@@ -217,12 +206,6 @@ pub(crate) fn poll_tracked_sessions(
         if shared.running_entry_ids != running_ids {
             changed = true;
         }
-        let has_running = !running_ids.is_empty();
-        if !has_running && !shared.running_entry_ids.is_empty() && shared.discord_rpc_enabled {
-            crate::discord_ipc::clear_activity_async();
-        }
-        crate::sys_auto::sync_win_key_lock(shared.win_key_lock && has_running);
-        crate::sys_auto::sync_prevent_sleep(shared.prevent_sleep && has_running);
         shared.running_entry_ids = running_ids;
         shared.session_started_unix = session_started;
         shared.active_game_exes = active_exes;
@@ -238,6 +221,18 @@ pub(crate) fn poll_tracked_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweeper_rejects_generic_and_system_executables() {
+        assert!(is_safe_sweeper_target("epicgameslauncher.exe"));
+        assert!(is_safe_sweeper_target("eadesktop.exe"));
+        assert!(is_safe_sweeper_target("upc.exe"));
+        assert!(!is_safe_sweeper_target("launcher.exe"));
+        assert!(!is_safe_sweeper_target("explorer.exe"));
+        assert!(!is_safe_sweeper_target("C:\\evil\\upc.exe"));
+        assert!(!is_safe_sweeper_target("steam.exe"));
+        assert!(!is_safe_sweeper_target("notanexe"));
+    }
 
     #[test]
     fn sweeper_cancel_invalidates_previous_generation() {

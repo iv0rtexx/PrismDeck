@@ -35,7 +35,7 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     scan_drives_for_games(&mut found);
 
     let mut out = Vec::new();
-    for (source, entry) in found {
+    for (source, mut entry) in found {
         let t_key = entry.target.to_ascii_lowercase();
         let n_key = normalize_title(&entry.title);
         if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
@@ -43,6 +43,7 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         }
         seen_targets.insert(t_key);
         seen_titles.insert(n_key);
+        crate::auto_categorize::categorize_new_entry(&mut entry);
         out.push(ScannedCandidate {
             entry,
             source,
@@ -112,12 +113,10 @@ pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> 
 }
 
 /// Checks existing library entries for missing/uninstalled executables.
-/// Skips generic URI targets except Steam `steam://rungameid/<id>` when Steam is present
-/// and its `appmanifest_<id>.acf` no longer exists in any Steam library.
+/// Also checks Steam `steam://rungameid/<id>` entries against installed `appmanifest_*.acf`.
 pub fn detect_broken_entry_ids(entries: &[GameEntry]) -> HashSet<String> {
     let mut broken = HashSet::new();
 
-    // Collect installed Steam AppIDs once if Steam exists
     let mut installed_steam_ids: Option<HashSet<String>> = None;
     let steam_roots = [
         PathBuf::from(r"C:\Program Files (x86)\Steam"),
@@ -285,25 +284,11 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
                             tags: Vec::new(),
                             manual_tags: false,
                             pinned: false,
-                            config_dir: None,
                             notes: String::new(),
                             run_as_admin: false,
                             high_priority: false,
                             save_dir: None,
                             auto_close_launcher: None,
-                            pre_launch_cmd: None,
-                            post_exit_cmd: None,
-                            auto_high_perf_power: false,
-                            audio_output_device_id: None,
-                            audio_output_device_name: None,
-                            enable_hdr: false,
-                            disable_fso: false,
-                            display_mode: None,
-                            cpu_affinity_mask: None,
-                            companion_app: None,
-                            companion_close_on_exit: false,
-                            focus_audio: false,
-                            auto_backup_saves: false,
                             total_play_secs: 0,
                             last_played_unix: None,
                             launch_count: 0,
@@ -334,25 +319,11 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
                 tags: Vec::new(),
                 manual_tags: false,
                 pinned: false,
-                config_dir: None,
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
                 save_dir: None,
                 auto_close_launcher: None,
-                pre_launch_cmd: None,
-                post_exit_cmd: None,
-                auto_high_perf_power: false,
-                audio_output_device_id: None,
-                audio_output_device_name: None,
-                enable_hdr: false,
-                disable_fso: false,
-                display_mode: None,
-                cpu_affinity_mask: None,
-                companion_app: None,
-                companion_close_on_exit: false,
-                focus_audio: false,
-                auto_backup_saves: false,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
@@ -443,25 +414,11 @@ fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>) {
             tags: Vec::new(),
             manual_tags: false,
             pinned: false,
-            config_dir: None,
             notes: String::new(),
             run_as_admin: false,
             high_priority: false,
             save_dir: None,
             auto_close_launcher: None,
-            pre_launch_cmd: None,
-            post_exit_cmd: None,
-            auto_high_perf_power: false,
-            audio_output_device_id: None,
-            audio_output_device_name: None,
-            enable_hdr: false,
-            disable_fso: false,
-            display_mode: None,
-            cpu_affinity_mask: None,
-            companion_app: None,
-            companion_close_on_exit: false,
-            focus_audio: false,
-            auto_backup_saves: false,
             total_play_secs: 0,
             last_played_unix: None,
             launch_count: 0,

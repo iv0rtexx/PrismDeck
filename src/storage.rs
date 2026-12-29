@@ -10,16 +10,6 @@ pub enum EntryCategory {
     Launcher,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct DisplayModeOverride {
-    #[serde(default)]
-    pub width: u32,
-    #[serde(default)]
-    pub height: u32,
-    #[serde(default)]
-    pub refresh_hz: u32,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameEntry {
     pub id: String,
@@ -52,8 +42,6 @@ pub struct GameEntry {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
-    pub config_dir: Option<String>,
-    #[serde(default)]
     pub notes: String,
     #[serde(default)]
     pub run_as_admin: bool,
@@ -63,32 +51,6 @@ pub struct GameEntry {
     pub save_dir: Option<String>,
     #[serde(default)]
     pub auto_close_launcher: Option<String>,
-    #[serde(default)]
-    pub pre_launch_cmd: Option<String>,
-    #[serde(default)]
-    pub post_exit_cmd: Option<String>,
-    #[serde(default)]
-    pub auto_high_perf_power: bool,
-    #[serde(default)]
-    pub audio_output_device_id: Option<String>,
-    #[serde(default)]
-    pub audio_output_device_name: Option<String>,
-    #[serde(default)]
-    pub enable_hdr: bool,
-    #[serde(default)]
-    pub disable_fso: bool,
-    #[serde(default)]
-    pub display_mode: Option<DisplayModeOverride>,
-    #[serde(default)]
-    pub cpu_affinity_mask: Option<usize>,
-    #[serde(default)]
-    pub companion_app: Option<String>,
-    #[serde(default)]
-    pub companion_close_on_exit: bool,
-    #[serde(default)]
-    pub focus_audio: bool,
-    #[serde(default)]
-    pub auto_backup_saves: bool,
     #[serde(default)]
     pub total_play_secs: u64,
     #[serde(default)]
@@ -132,25 +94,6 @@ impl GameEntry {
     }
 }
 
-fn default_accent() -> [u8; 3] {
-    [56, 189, 248]
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum DockEdge {
-    #[default]
-    Bottom,
-    Left,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum CaptureBackend {
-    #[default]
-    BitBlt,
-    Wgc,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlassPreset {
     pub name: String,
@@ -169,6 +112,18 @@ pub enum SortOrder {
     Alphabetical,
 }
 
+fn default_accent() -> [u8; 3] {
+    [56, 189, 248]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum GlassTheme {
     #[default]
@@ -184,18 +139,6 @@ pub enum GlassTheme {
 }
 
 impl GlassTheme {
-    pub const ALL: &'static [GlassTheme] = &[
-        GlassTheme::Adaptive,
-        GlassTheme::Aurora,
-        GlassTheme::Prism,
-        GlassTheme::Violet,
-        GlassTheme::Rose,
-        GlassTheme::Emerald,
-        GlassTheme::Amber,
-        GlassTheme::Frost,
-        GlassTheme::Custom,
-    ];
-
     pub fn label_for(self, lang: crate::i18n::Language) -> String {
         let (en, ar) = match self {
             GlassTheme::Adaptive => ("Auto", "تلقائي"),
@@ -334,7 +277,8 @@ pub fn guess_companion_launcher(entry: &GameEntry) -> Option<&'static str> {
     } else if hay.contains("origin://") || hay.contains("ea games") || hay.contains("ea desktop") {
         Some("eadesktop.exe")
     } else if hay.contains("rockstar") {
-        Some("launcher.exe")
+        // Skip generic "launcher.exe" so unrelated programs are never force-closed.
+        None
     } else if hay.contains("battlenet://") || hay.contains("battle.net") {
         Some("battle.net.exe")
     } else if hay.contains("goggalaxy://") || hay.contains("gog") {
@@ -360,19 +304,7 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
-    pub fullscreen_guard: bool,
-    #[serde(default)]
-    pub suppress_hotkey_in_fullscreen: bool,
-    #[serde(default)]
-    pub win_key_lock: bool,
-    #[serde(default)]
-    pub prevent_sleep: bool,
-    #[serde(default)]
     pub smart_monitor_summon: bool,
-    #[serde(default)]
-    pub audio_reactive_rim: bool,
-    #[serde(default)]
-    pub discord_rpc_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_detect_games: bool,
     #[serde(default)]
@@ -382,17 +314,13 @@ pub struct AppConfig {
     #[serde(default)]
     pub daily_play_secs: std::collections::HashMap<String, u64>,
     #[serde(default)]
-    pub capture_backend: CaptureBackend,
-    #[serde(default)]
     pub hotkey: HotkeyConfig,
-    #[serde(default)]
-    pub quick_resume_enabled: bool,
-    #[serde(default = "default_quick_resume_hotkey")]
-    pub quick_resume_hotkey: HotkeyConfig,
     #[serde(default)]
     pub sort_order: SortOrder,
     #[serde(default = "default_gamepad_summon_mask")]
     pub gamepad_summon_mask: u16,
+    #[serde(default = "default_hold_reorder_secs")]
+    pub hold_reorder_secs: f32,
     #[serde(default)]
     pub glass_theme: GlassTheme,
     #[serde(default = "default_custom_hue")]
@@ -413,15 +341,6 @@ pub struct AppConfig {
     pub entries: Vec<GameEntry>,
 }
 
-fn default_quick_resume_hotkey() -> HotkeyConfig {
-    HotkeyConfig {
-        ctrl: false,
-        alt: true,
-        shift: true,
-        vk: 0x47, // Alt+Shift+G
-    }
-}
-
 fn default_collections() -> Vec<String> {
     vec![
         "Shooter".to_string(),
@@ -438,23 +357,15 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
-            fullscreen_guard: false,
-            suppress_hotkey_in_fullscreen: false,
-            win_key_lock: false,
-            prevent_sleep: false,
             smart_monitor_summon: false,
-            audio_reactive_rim: false,
-            discord_rpc_enabled: false,
             auto_detect_games: true,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
             daily_play_secs: std::collections::HashMap::new(),
-            capture_backend: CaptureBackend::BitBlt,
             hotkey: HotkeyConfig::default(),
-            quick_resume_enabled: false,
-            quick_resume_hotkey: default_quick_resume_hotkey(),
             sort_order: SortOrder::Custom,
             gamepad_summon_mask: DEFAULT_GAMEPAD_SUMMON_MASK,
+            hold_reorder_secs: default_hold_reorder_secs(),
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
@@ -470,6 +381,10 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_hold_reorder_secs() -> f32 {
+    2.0
 }
 
 fn default_custom_hue() -> f32 {
@@ -550,8 +465,28 @@ pub fn icon_cache_dir() -> PathBuf {
     dir
 }
 
+/// Restricts an entry ID to a safe icon-cache filename stem (ASCII alnum, `-`, `_`, max 64 chars).
+/// Prevents path traversal (e.g. `../../evil`) if `games.json` is edited externally.
+pub fn sanitize_icon_cache_id(id: &str) -> String {
+    let cleaned: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in id.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("entry_{h:016x}")
+    } else {
+        cleaned
+    }
+}
+
 pub fn icon_cache_path(id: &str) -> PathBuf {
-    icon_cache_dir().join(format!("{id}.png"))
+    icon_cache_dir().join(format!("{}.png", sanitize_icon_cache_id(id)))
 }
 
 pub fn app_local_data_dir() -> PathBuf {
@@ -945,6 +880,10 @@ mod tests {
                 exe_name: Some("test.exe".to_string()),
                 tracked_process: None,
                 tag: Some("FPS".to_string()),
+                tags: vec!["FPS".to_string()],
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
                 run_as_admin: false,
                 high_priority: true,
                 save_dir: None,
@@ -1085,6 +1024,18 @@ mod tests {
         assert_eq!(repair_mojibake("Cyberpunk 2077"), "Cyberpunk 2077");
         assert_eq!(repair_mojibake("لعبة عربية"), "لعبة عربية");
         assert_eq!(repair_mojibake("إضافة GoWR ®"), "إضافة GoWR ®");
+    }
+
+    #[test]
+    fn sanitizes_icon_cache_ids_against_path_traversal() {
+        assert_eq!(sanitize_icon_cache_id("a5827c1a17173aaf"), "a5827c1a17173aaf");
+        assert_eq!(sanitize_icon_cache_id("game-1_ok"), "game-1_ok");
+        let trav = sanitize_icon_cache_id("../../Windows/evil");
+        assert!(!trav.contains('.') && !trav.contains('/') && !trav.contains('\\'));
+        let empty = sanitize_icon_cache_id("...///");
+        assert!(empty.starts_with("entry_"));
+        let p = icon_cache_path("../../outside");
+        assert_eq!(p.parent(), Some(icon_cache_dir().as_path()));
     }
 
     #[test]

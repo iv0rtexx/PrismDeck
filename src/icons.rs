@@ -45,8 +45,8 @@ pub fn extract_icon_fresh(entry: &GameEntry) -> ExtractedIcon {
 }
 
 /// Clears stale launcher/helper `icon_path` (e.g. `upc.exe` or `.url` fallback),
-/// re-runs the improved game executable / `.ico` resolver, persists the resolved
-/// `icon_path` onto `entry`, and extracts a fresh icon.
+/// re-runs the game executable / `.ico` resolver, persists the resolved `icon_path`
+/// onto `entry`, and extracts a fresh icon.
 pub fn refresh_entry_icon(entry: &mut GameEntry) -> ExtractedIcon {
     if let Some(best) = resolve_game_icon_source(entry) {
         entry.icon_path = Some(best.to_string_lossy().to_string());
@@ -142,7 +142,6 @@ pub fn resolve_game_icon_source(entry: &GameEntry) -> Option<PathBuf> {
     let push_dir = |dirs: &mut Vec<PathBuf>, p: PathBuf| {
         if p.is_dir() {
             let low = p.to_string_lossy().to_ascii_lowercase();
-            // Avoid scanning generic store launcher root folders as if they were a game install dir
             if !low.ends_with("\\ubisoft game launcher")
                 && !low.ends_with("\\steam")
                 && !low.ends_with("\\epic games\\launcher")
@@ -351,7 +350,13 @@ fn find_best_icon_source_in_dir(dir: &Path, title_tokens: &[String]) -> Option<P
                     .unwrap_or_default();
                 if matches!(
                     dname.as_str(),
-                    "support" | "redist" | "_commonredist" | "battleye" | "easyanticheat" | "directx" | "vcredist"
+                    "support"
+                        | "redist"
+                        | "_commonredist"
+                        | "battleye"
+                        | "easyanticheat"
+                        | "directx"
+                        | "vcredist"
                 ) {
                     continue;
                 }
@@ -367,14 +372,12 @@ fn find_best_icon_source_in_dir(dir: &Path, title_tokens: &[String]) -> Option<P
         }
     }
 
-    // Prefer a real game-specific `.ico` if present and decodable
     if let Some((_, ico_path)) = best_ico {
         if try_decode_image_file(&ico_path.to_string_lossy()).is_some() {
             return Some(ico_path);
         }
     }
 
-    // Score candidate game `.exe` files (title match + Win64-Shipping + size)
     exe_candidates.sort_by_key(|p| {
         let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let path_l = p.to_string_lossy().to_ascii_lowercase();
@@ -382,7 +385,11 @@ fn find_best_icon_source_in_dir(dir: &Path, title_tokens: &[String]) -> Option<P
             .file_name()
             .map(|n| n.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let shipping = if path_l.contains("win64-shipping") { 200_000_000 } else { 0 };
+        let shipping = if path_l.contains("win64-shipping") {
+            200_000_000
+        } else {
+            0
+        };
         let token_hits = title_tokens
             .iter()
             .filter(|tok| fname.contains(tok.as_str()))
