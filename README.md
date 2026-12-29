@@ -6,7 +6,7 @@
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050"><img src="https://img.shields.io/badge/VirusTotal-2%2F70%20(v1.2.2%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
+  <a href="https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31"><img src="https://img.shields.io/badge/VirusTotal-2%2F70%20(v1.3.0--beta.2%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust" />
   <img src="https://img.shields.io/badge/GPU%20shader-GLSL%20330-A855F7?style=flat-square" alt="GLSL 330" />
@@ -114,8 +114,8 @@ PrismDeck is **100% local, offline, and open source** — zero network requests,
 
 | Version | Compiler | VirusTotal Result | Details |
 | --- | --- | --- | --- |
-| **`v1.2.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050)** | **Microsoft Defender: Clean** · **CrowdStrike: Clean** · Tags: `peexe`, `64bits` only *(2 low-confidence heuristics: Bkav Pro, SecureAge)* |
-| **`v1.3.0-beta.2`** | GitHub Actions MSVC | [Lookup SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31) | Native `rc.exe` 9-size icon + `VERSIONINFO` · SHA-256: `e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31` |
+| **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | **Microsoft Defender: Clean** · **CrowdStrike: Clean** · **Bkav Pro: Clean** · Tags: `peexe`, `64bits` only · Native `rc.exe` 9-size icon + `VERSIONINFO` *(2 heuristics: Elastic moderate, SecureAge)* |
+| **`v1.2.2`** | GitHub Actions MSVC | [`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050) | Microsoft Defender: Clean · CrowdStrike: Clean · Tags: `peexe`, `64bits` |
 
 Verify any download locally in PowerShell:
 ```powershell
