@@ -236,36 +236,14 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
             let Ok(acf) = fs::read_to_string(ent.path()) else {
                 continue;
             };
-            let mut appid: Option<String> = None;
-            let mut name: Option<String> = None;
-            let mut installdir: Option<String> = None;
-            for line in acf.lines() {
-                let t = line.trim();
-                if appid.is_none() {
-                    appid = extract_vdf_value(t, "appid");
-                }
-                if name.is_none() {
-                    name = extract_vdf_value(t, "name");
-                }
-                if installdir.is_none() {
-                    installdir = extract_vdf_value(t, "installdir");
-                }
-            }
-            let (Some(id), Some(title)) = (appid, name) else {
+            let Some(manifest) = parse_installed_steam_manifest(&acf, &steamapps) else {
                 continue;
             };
-            let lower = title.to_ascii_lowercase();
-            if id == "228980"
-                || lower.contains("redistributable")
-                || lower.contains("proton")
-                || lower.contains("steam linux runtime")
-                || lower.contains("steamworks common")
-            {
-                continue;
-            }
+            let id = manifest.appid;
+            let title = manifest.name;
+            let game_dir = Some(manifest.game_dir);
 
             let target = format!("steam://rungameid/{id}");
-            let game_dir = installdir.map(|d| steamapps.join("common").join(d));
             let guessed_exe = game_dir.as_deref().and_then(find_primary_game_exe);
             let exe_name = guessed_exe
                 .as_ref()
@@ -1014,5 +992,157 @@ fn extract_vdf_value(line: &str, key: &str) -> Option<String> {
         Some(parts.remove(1))
     } else {
         None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SteamManifestInfo {
+    appid: String,
+    name: String,
+    game_dir: PathBuf,
+}
+
+/// Parses a Steam `appmanifest_<id>.acf` and strictly verifies:
+/// 1. `StateFlags` has `StateFullyInstalled` bit (`4`) set (`(flags & 4) != 0`).
+/// 2. `<steamapps>/common/<installdir>` actually exists on disk and is non-empty.
+/// 3. Not a Steam runtime/tool/redistributable (`228980`, `431960`, Proton, Runtime, SDK, etc.).
+fn parse_installed_steam_manifest(acf: &str, steamapps_dir: &Path) -> Option<SteamManifestInfo> {
+    let mut appid: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut installdir: Option<String> = None;
+    let mut state_flags: Option<u32> = None;
+
+    for line in acf.lines() {
+        let t = line.trim();
+        if appid.is_none() {
+            appid = extract_vdf_value(t, "appid");
+        }
+        if name.is_none() {
+            name = extract_vdf_value(t, "name");
+        }
+        if installdir.is_none() {
+            installdir = extract_vdf_value(t, "installdir");
+        }
+        if state_flags.is_none() {
+            if let Some(raw) = extract_vdf_value(t, "StateFlags") {
+                state_flags = raw.trim().parse::<u32>().ok();
+            }
+        }
+    }
+
+    let id = appid?.trim().to_string();
+    let title = name?.trim().to_string();
+    let dir_name = installdir?.trim().to_string();
+    let flags = state_flags?;
+
+    // Steam StateFullyInstalled bit == 4; reject uninstalled, queued, or partial manifests.
+    if (flags & 4) == 0 || id.is_empty() || title.is_empty() || dir_name.is_empty() {
+        return None;
+    }
+
+    let lower = title.to_ascii_lowercase();
+    if matches!(id.as_str(), "228980" | "431960" | "250820")
+        || lower.contains("redistributable")
+        || lower.contains("proton")
+        || lower.contains("steam linux runtime")
+        || lower.contains("steamworks common")
+        || lower.contains("steamvr")
+        || lower.contains("dedicated server")
+        || lower.ends_with(" soundtrack")
+        || lower.ends_with(" sdk")
+    {
+        return None;
+    }
+
+    let game_dir = steamapps_dir.join("common").join(&dir_name);
+    if !game_dir.is_dir() {
+        return None;
+    }
+    let has_content = fs::read_dir(&game_dir)
+        .ok()
+        .and_then(|mut rd| rd.next())
+        .is_some();
+    if !has_content {
+        return None;
+    }
+
+    Some(SteamManifestInfo {
+        appid: id,
+        name: title,
+        game_dir,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_manifest_parser_accepts_only_fully_installed_existing_games() {
+        let base = std::env::temp_dir().join(format!(
+            "prismdeck_steam_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let common = base.join("common");
+        let installed_dir = common.join("Counter-Strike Global Offensive");
+        fs::create_dir_all(&installed_dir).expect("create game dir");
+        fs::write(installed_dir.join("cs2.exe"), b"MZ").expect("create dummy exe");
+
+        // 1. Fully installed (StateFlags = 4) + existing non-empty dir -> accepted
+        let ok_acf = r#""AppState"
+{
+    "appid" "730"
+    "name" "Counter-Strike 2"
+    "StateFlags" "4"
+    "installdir" "Counter-Strike Global Offensive"
+}"#;
+        let parsed = parse_installed_steam_manifest(ok_acf, &base).expect("installed game");
+        assert_eq!(parsed.appid, "730");
+        assert_eq!(parsed.name, "Counter-Strike 2");
+        assert_eq!(parsed.game_dir, installed_dir);
+
+        // 2. Uninstalled / updating (StateFlags = 2 or 1024) -> rejected
+        let uninstalled_acf = ok_acf.replace("\"4\"", "\"2\"");
+        assert!(parse_installed_steam_manifest(&uninstalled_acf, &base).is_none());
+        let queued_acf = ok_acf.replace("\"4\"", "\"1024\"");
+        assert!(parse_installed_steam_manifest(&queued_acf, &base).is_none());
+
+        // 3. Missing installdir on disk -> rejected
+        let missing_dir_acf = r#""AppState"
+{
+    "appid" "570"
+    "name" "Dota 2"
+    "StateFlags" "4"
+    "installdir" "dota 2 beta"
+}"#;
+        assert!(parse_installed_steam_manifest(missing_dir_acf, &base).is_none());
+
+        // 4. Empty installdir on disk -> rejected
+        let empty_dir = common.join("EmptyGame");
+        fs::create_dir_all(&empty_dir).expect("create empty dir");
+        let empty_acf = r#""AppState"
+{
+    "appid" "999"
+    "name" "Empty Game"
+    "StateFlags" "4"
+    "installdir" "EmptyGame"
+}"#;
+        assert!(parse_installed_steam_manifest(empty_acf, &base).is_none());
+
+        // 5. Steamworks Common Redistributables (228980) -> rejected even if StateFlags = 4
+        let redist_dir = common.join("Steamworks Shared");
+        fs::create_dir_all(&redist_dir).expect("create redist dir");
+        fs::write(redist_dir.join("dummy.txt"), b"x").expect("dummy");
+        let redist_acf = r#""AppState"
+{
+    "appid" "228980"
+    "name" "Steamworks Common Redistributables"
+    "StateFlags" "4"
+    "installdir" "Steamworks Shared"
+}"#;
+        assert!(parse_installed_steam_manifest(redist_acf, &base).is_none());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

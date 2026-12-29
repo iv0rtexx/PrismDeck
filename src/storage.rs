@@ -339,6 +339,117 @@ fn default_gamepad_summon_mask() -> u16 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_icon_size")]
+    pub icon_size: f32,
+    #[serde(default = "default_icon_gap")]
+    pub icon_gap: f32,
+    #[serde(default = "default_dock_padding")]
+    pub dock_padding: f32,
+    #[serde(default = "default_dock_corner_radius")]
+    pub dock_corner_radius: f32,
+    #[serde(default = "default_dock_edge_offset")]
+    pub dock_edge_offset: f32,
+    #[serde(default = "default_hover_scale")]
+    pub hover_scale: f32,
+    #[serde(default = "default_hover_smoothness")]
+    pub hover_smoothness: f32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+    #[serde(default)]
+    pub glass_tint_hex: String,
+    #[serde(default = "default_rim_glow_intensity")]
+    pub rim_glow_intensity: f32,
+    #[serde(default = "default_rim_border_thickness")]
+    pub rim_border_thickness: f32,
+    #[serde(default)]
+    pub rim_glow_hex: String,
+    #[serde(default = "default_shadow_strength")]
+    pub shadow_strength: f32,
+    #[serde(default)]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub label_color_hex: String,
+    #[serde(default = "default_label_scale")]
+    pub label_scale: f32,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
+    #[serde(default = "default_separator_opacity")]
+    pub separator_opacity: f32,
+}
+
+fn default_icon_size() -> f32 { 46.0 }
+fn default_icon_gap() -> f32 { 12.0 }
+fn default_dock_padding() -> f32 { 18.0 }
+fn default_dock_corner_radius() -> f32 { 28.0 }
+fn default_dock_edge_offset() -> f32 { 14.0 }
+fn default_hover_scale() -> f32 { 1.36 }
+fn default_hover_smoothness() -> f32 { 1.0 }
+fn default_glass_opacity() -> f32 { 1.0 }
+fn default_rim_glow_intensity() -> f32 { 1.0 }
+fn default_rim_border_thickness() -> f32 { 1.0 }
+fn default_shadow_strength() -> f32 { 1.0 }
+fn default_label_scale() -> f32 { 1.0 }
+fn default_separator_opacity() -> f32 { 0.45 }
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            icon_size: default_icon_size(),
+            icon_gap: default_icon_gap(),
+            dock_padding: default_dock_padding(),
+            dock_corner_radius: default_dock_corner_radius(),
+            dock_edge_offset: default_dock_edge_offset(),
+            hover_scale: default_hover_scale(),
+            hover_smoothness: default_hover_smoothness(),
+            glass_opacity: default_glass_opacity(),
+            glass_tint_hex: String::new(),
+            rim_glow_intensity: default_rim_glow_intensity(),
+            rim_border_thickness: default_rim_border_thickness(),
+            rim_glow_hex: String::new(),
+            shadow_strength: default_shadow_strength(),
+            accent_hex: String::new(),
+            label_color_hex: String::new(),
+            label_scale: default_label_scale(),
+            show_tooltips: true,
+            separator_opacity: default_separator_opacity(),
+        }
+    }
+}
+
+impl AppearanceConfig {
+    /// Clamps every numeric parameter to safe ranges so the dock can never become
+    /// invisible or unclickable at 100/125/150% DPI.
+    pub fn clamp_safe(&mut self) {
+        self.icon_size = self.icon_size.clamp(32.0, 62.0);
+        self.icon_gap = self.icon_gap.clamp(4.0, 26.0);
+        self.dock_padding = self.dock_padding.clamp(8.0, 32.0);
+        self.dock_corner_radius = self.dock_corner_radius.clamp(10.0, 38.0);
+        self.dock_edge_offset = self.dock_edge_offset.clamp(4.0, 48.0);
+        self.hover_scale = self.hover_scale.clamp(1.0, 1.55);
+        self.hover_smoothness = self.hover_smoothness.clamp(0.4, 2.0);
+        self.glass_opacity = self.glass_opacity.clamp(0.35, 1.0);
+        self.rim_glow_intensity = self.rim_glow_intensity.clamp(0.0, 2.0);
+        self.rim_border_thickness = self.rim_border_thickness.clamp(0.0, 3.0);
+        self.shadow_strength = self.shadow_strength.clamp(0.0, 2.0);
+        self.label_scale = self.label_scale.clamp(0.75, 1.4);
+        self.separator_opacity = self.separator_opacity.clamp(0.1, 1.0);
+    }
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` hex color strings into `[r, g, b]`.
+pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub dock_edge: DockEdge,
@@ -352,6 +463,10 @@ pub struct AppConfig {
     pub auto_hide_edge: bool,
     #[serde(default)]
     pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
     #[serde(default = "default_true")]
     pub auto_detect_games: bool,
     #[serde(default)]
@@ -388,6 +503,16 @@ pub struct AppConfig {
     pub entries: Vec<GameEntry>,
 }
 
+impl AppConfig {
+    pub fn reset_appearance_defaults(&mut self) {
+        self.glass_theme = GlassTheme::Adaptive;
+        self.glass_custom_hue = default_custom_hue();
+        self.glass_tint = default_glass_tint();
+        self.glass_frost = default_glass_frost();
+        self.appearance = AppearanceConfig::default();
+    }
+}
+
 fn default_collections() -> Vec<String> {
     vec![
         "Shooter".to_string(),
@@ -407,6 +532,8 @@ impl Default for AppConfig {
             smart_monitor_summon: false,
             auto_hide_edge: false,
             discord_rpc_enabled: false,
+            discord_client_id: String::new(),
+            appearance: AppearanceConfig::default(),
             auto_detect_games: true,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
@@ -1135,5 +1262,35 @@ mod tests {
         assert_eq!(reloaded.entries[4].category, EntryCategory::Folder);
         assert_eq!(reloaded.entries[6].category, EntryCategory::Url);
         assert_eq!(reloaded.entries[7].category, EntryCategory::Separator);
+    }
+
+    #[test]
+    fn appearance_clamp_and_hex_parsing_stay_safe() {
+        let mut ap = AppearanceConfig {
+            icon_size: 2.0,
+            glass_opacity: 0.0,
+            hover_scale: 9.0,
+            label_scale: 0.1,
+            ..Default::default()
+        };
+        ap.clamp_safe();
+        assert_eq!(ap.icon_size, 32.0);
+        assert_eq!(ap.glass_opacity, 0.35);
+        assert_eq!(ap.hover_scale, 1.55);
+        assert_eq!(ap.label_scale, 0.75);
+
+        assert_eq!(parse_hex_rgb("#38BDF8"), Some([0x38, 0xBD, 0xF8]));
+        assert_eq!(parse_hex_rgb("ff00aa"), Some([0xFF, 0x00, 0xAA]));
+        assert_eq!(parse_hex_rgb("#12345"), None);
+        assert_eq!(parse_hex_rgb("zzzzzz"), None);
+
+        let mut cfg = AppConfig {
+            glass_tint: 0.99,
+            ..Default::default()
+        };
+        cfg.appearance.icon_size = 60.0;
+        cfg.reset_appearance_defaults();
+        assert_eq!(cfg.appearance.icon_size, 46.0);
+        assert_eq!(cfg.glass_theme, GlassTheme::Adaptive);
     }
 }

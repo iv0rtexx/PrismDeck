@@ -517,7 +517,17 @@ impl PrismDeckApp {
                                         });
                                         if ui.add(btn).clicked() {
                                             if confirming {
-                                                self.force_kill_entry(id, Some(exe));
+                                                let outcome = self.force_kill_entry(id, Some(exe));
+                                                if outcome == crate::win_utils::KillOutcome::AccessDenied {
+                                                    self.toast = Some((
+                                                        tr(
+                                                            lang,
+                                                            "Cannot terminate (game requires Administrator)",
+                                                            "تعذّر الإنهاء (اللعبة تعمل كمسؤول)",
+                                                        ),
+                                                        std::time::Instant::now(),
+                                                    ));
+                                                }
                                                 self.confirm_kill_id = None;
                                             } else {
                                                 self.confirm_kill_id = Some(id.clone());

@@ -477,6 +477,233 @@ impl PrismDeckApp {
                 act.clicked_inside = true;
                 ctx.request_repaint();
             }
+
+            let mut op = self.config.appearance.glass_opacity;
+            if ui
+                .add(egui::Slider::new(&mut op, 0.35..=1.0).text(tr(lang, "Opacity", "الشفافية")))
+                .changed()
+            {
+                self.config.appearance.glass_opacity = op;
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+
+            let mut rim_glow = self.config.appearance.rim_glow_intensity;
+            if ui
+                .add(egui::Slider::new(&mut rim_glow, 0.0..=2.0).text(tr(lang, "Rim Glow", "توهّج الحافة")))
+                .changed()
+            {
+                self.config.appearance.rim_glow_intensity = rim_glow;
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+
+            let mut rim_bw = self.config.appearance.rim_border_thickness;
+            if ui
+                .add(egui::Slider::new(&mut rim_bw, 0.0..=3.0).text(tr(lang, "Border Width", "سُمك الإطار")))
+                .changed()
+            {
+                self.config.appearance.rim_border_thickness = rim_bw;
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+
+            let mut shadow = self.config.appearance.shadow_strength;
+            if ui
+                .add(egui::Slider::new(&mut shadow, 0.0..=2.0).text(tr(lang, "Shadow", "الظل")))
+                .changed()
+            {
+                self.config.appearance.shadow_strength = shadow;
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+
+            ui.add_space(4.0);
+            let half_w = ((ui.available_width() - 6.0) * 0.5).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (te1, c1) = glass_text_input(
+                    ui,
+                    &mut self.config.appearance.glass_tint_hex,
+                    &tr(lang, "Tint #RRGGBB", "لون #RRGGBB"),
+                    half_w,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te1.changed() || c1 {
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                } else if te1.clicked() {
+                    act.clicked_inside = true;
+                }
+                let (te2, c2) = glass_text_input(
+                    ui,
+                    &mut self.config.appearance.rim_glow_hex,
+                    &tr(lang, "Rim #RRGGBB", "حافة #RRGGBB"),
+                    half_w,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te2.changed() || c2 {
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                } else if te2.clicked() {
+                    act.clicked_inside = true;
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Dock Geometry & Hover", "أبعاد الشريط والتكبير"), is_rtl, |ui| {
+            let mut changed = false;
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.icon_size, 32.0..=62.0).text(tr(lang, "Icon Size", "حجم الأيقونة")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.icon_gap, 4.0..=26.0).text(tr(lang, "Icon Gap", "المسافة بين الأيقونات")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.dock_padding, 8.0..=32.0).text(tr(lang, "Dock Padding", "الحشو الداخلي")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.dock_corner_radius, 10.0..=38.0).text(tr(lang, "Corner Radius", "استدارة الزوايا")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.dock_edge_offset, 4.0..=48.0).text(tr(lang, "Edge Offset", "البُعد عن الحافة")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.hover_scale, 1.0..=1.55).text(tr(lang, "Hover Scale", "تكبير التمرير")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.hover_smoothness, 0.4..=2.0).text(tr(lang, "Smoothness", "السلاسة")))
+                .changed()
+            {
+                changed = true;
+            }
+            if changed {
+                self.config.appearance.clamp_safe();
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+        });
+
+        ui.add_space(6.0);
+        glass_card(ui, style, &tr(lang, "Accent & Typography", "اللون المميّز والنصوص"), is_rtl, |ui| {
+            let half_w = ((ui.available_width() - 6.0) * 0.5).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (te1, c1) = glass_text_input(
+                    ui,
+                    &mut self.config.appearance.accent_hex,
+                    &tr(lang, "Accent #RRGGBB", "تمييز #RRGGBB"),
+                    half_w,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te1.changed() || c1 {
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                } else if te1.clicked() {
+                    act.clicked_inside = true;
+                }
+                let (te2, c2) = glass_text_input(
+                    ui,
+                    &mut self.config.appearance.label_color_hex,
+                    &tr(lang, "Label #RRGGBB", "نص #RRGGBB"),
+                    half_w,
+                    style.text,
+                    style.muted,
+                    false,
+                    true,
+                );
+                if te2.changed() || c2 {
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                } else if te2.clicked() {
+                    act.clicked_inside = true;
+                }
+            });
+            ui.add_space(4.0);
+            let mut changed = false;
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.label_scale, 0.75..=1.4).text(tr(lang, "Label Scale", "حجم النص")))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut self.config.appearance.separator_opacity, 0.1..=1.0).text(tr(lang, "Separator Opacity", "وضوح الفاصل")))
+                .changed()
+            {
+                changed = true;
+            }
+            let mut show_tips = self.config.appearance.show_tooltips;
+            if pill_toggle(
+                ui,
+                &mut show_tips,
+                &tr(lang, "Show Hover Labels & Tooltips", "إظهار أسماء الأيقونات عند التمرير"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.appearance.show_tooltips = show_tips;
+                changed = true;
+            }
+            if changed {
+                self.config.appearance.clamp_safe();
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+            ui.add_space(4.0);
+            if side_chip(
+                ui,
+                &tr(lang, "Reset Appearance to Defaults", "استعادة المظهر الافتراضي"),
+                false,
+                ui.available_width(),
+            ) {
+                self.config.reset_appearance_defaults();
+                let _ = save_config(&self.config);
+                self.toast = Some((
+                    tr(lang, "Appearance reset to defaults", "تمت استعادة المظهر الافتراضي"),
+                    Instant::now(),
+                ));
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
         });
 
         ui.add_space(6.0);
@@ -1225,6 +1452,76 @@ impl PrismDeckApp {
                 .size(9.5)
                 .color(style.muted),
             );
+            ui.add_space(5.0);
+            align_label(
+                ui,
+                is_rtl,
+                egui::RichText::new(tr(
+                    lang,
+                    "Discord Application ID",
+                    "معرّف تطبيق Discord",
+                ))
+                .size(10.2)
+                .color(style.title_accent),
+            );
+            let id_valid = crate::discord_ipc::validate_discord_app_id(&self.discord_app_id_buf).is_ok();
+            let (te_id, _) = glass_text_input(
+                ui,
+                &mut self.discord_app_id_buf,
+                crate::discord_ipc::DEFAULT_DISCORD_CLIENT_ID,
+                ui.available_width(),
+                style.text,
+                style.muted,
+                false,
+                false,
+            );
+            if te_id.clicked() || te_id.changed() {
+                act.clicked_inside = true;
+            }
+            if !id_valid {
+                align_label(
+                    ui,
+                    is_rtl,
+                    egui::RichText::new(tr(
+                        lang,
+                        "Enter a 17-20 digit numeric Discord Snowflake ID.",
+                        "أدخل معرّف Discord رقمياً مكوّناً من 17 إلى 20 رقماً.",
+                    ))
+                    .size(9.2)
+                    .color(Color32::from_rgb(248, 113, 113)),
+                );
+            }
+            ui.add_space(4.0);
+            let id_gap = 6.0;
+            let id_w = ((ui.available_width() - id_gap) * 0.5).max(66.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = id_gap;
+                if side_chip(ui, &tr(lang, "Save ID", "حفظ المعرّف"), id_valid, id_w) && id_valid {
+                    if let Ok(clean) = crate::discord_ipc::validate_discord_app_id(&self.discord_app_id_buf) {
+                        self.discord_app_id_buf = clean.clone();
+                        self.config.discord_client_id = clean.clone();
+                        let _ = save_config(&self.config);
+                        crate::discord_ipc::set_client_id_async(clean);
+                        self.toast = Some((
+                            tr(lang, "Discord App ID updated", "تم تحديث معرّف تطبيق Discord"),
+                            Instant::now(),
+                        ));
+                    }
+                    act.clicked_inside = true;
+                }
+                if side_chip(ui, &tr(lang, "Reset to Default", "استعادة الافتراضي"), false, id_w) {
+                    let def = crate::discord_ipc::DEFAULT_DISCORD_CLIENT_ID.to_string();
+                    self.discord_app_id_buf = def.clone();
+                    self.config.discord_client_id = def.clone();
+                    let _ = save_config(&self.config);
+                    crate::discord_ipc::set_client_id_async(def);
+                    self.toast = Some((
+                        tr(lang, "Discord App ID reset to default", "تمت استعادة معرّف Discord الافتراضي"),
+                        Instant::now(),
+                    ));
+                    act.clicked_inside = true;
+                }
+            });
         });
     }
 

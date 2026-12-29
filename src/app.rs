@@ -31,7 +31,7 @@ pub(crate) fn force_kill_entry_in_sessions(
     sessions: &Arc<Mutex<Vec<TrackedSession>>>,
     entry_id: &str,
     fallback_exe: Option<&str>,
-) {
+) -> crate::win_utils::KillOutcome {
     let mut killed_by_job = false;
     if let Ok(sess) = sessions.lock() {
         for s in sess.iter() {
@@ -44,13 +44,15 @@ pub(crate) fn force_kill_entry_in_sessions(
             }
         }
     }
-    if !killed_by_job {
-        if let Some(exe) = fallback_exe {
-            if !exe.is_empty() {
-                let _ = crate::win_utils::force_kill_by_exe_name(exe);
-            }
+    if killed_by_job {
+        return crate::win_utils::KillOutcome::Killed(1);
+    }
+    if let Some(exe) = fallback_exe {
+        if !exe.is_empty() {
+            return crate::win_utils::force_kill_by_exe_name_checked(exe);
         }
     }
+    crate::win_utils::KillOutcome::NotFound
 }
 
 pub(crate) type CoverArtResult = Arc<Mutex<Option<(String, Result<Vec<u8>, String>)>>>;
@@ -242,6 +244,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) pending_browse_folder: bool,
     pub(crate) paste_path_buf: String,
     pub(crate) separator_label_buf: String,
+    pub(crate) discord_app_id_buf: String,
     pub(crate) auto_hide_leave_since: Option<Instant>,
 }
 
@@ -455,6 +458,8 @@ impl PrismDeckApp {
             (PILL_COLLAPSED_LEN, PILL_COLLAPSED_THICK)
         };
 
+        let discord_app_id_buf =
+            crate::discord_ipc::effective_client_id(&config.discord_client_id);
         Self {
             config,
             textures,
@@ -551,6 +556,7 @@ impl PrismDeckApp {
             pending_browse_folder: false,
             paste_path_buf: String::new(),
             separator_label_buf: String::new(),
+            discord_app_id_buf,
             auto_hide_leave_since: None,
         }
     }
@@ -1265,8 +1271,12 @@ impl PrismDeckApp {
     /// Terminates a running entry by its tracked Win32 Job Object (exact process-tree
     /// identity) first, falling back to executable name only for URI-launched sessions
     /// where a store launcher owns the child process.
-    pub(crate) fn force_kill_entry(&self, entry_id: &str, fallback_exe: Option<&str>) {
-        force_kill_entry_in_sessions(&self.sessions, entry_id, fallback_exe);
+    pub(crate) fn force_kill_entry(
+        &self,
+        entry_id: &str,
+        fallback_exe: Option<&str>,
+    ) -> crate::win_utils::KillOutcome {
+        force_kill_entry_in_sessions(&self.sessions, entry_id, fallback_exe)
     }
 
     pub(crate) fn launch_game(&mut self, entry_id: &str, click_origin: Pos2) {
@@ -1330,6 +1340,9 @@ impl PrismDeckApp {
                     self.running_ids_cache.insert(entry.id.clone());
                     self.session_unix_cache.insert(entry.id.clone(), start_unix);
                     if self.config.discord_rpc_enabled && entry.category == EntryCategory::Game {
+                        crate::discord_ipc::set_client_id_async(
+                            crate::discord_ipc::effective_client_id(&self.config.discord_client_id),
+                        );
                         crate::discord_ipc::set_activity_async(entry.title.clone(), start_unix);
                     }
                 }
@@ -1933,7 +1946,16 @@ impl eframe::App for PrismDeckApp {
 
         if self.pending_quit {
             self.flush_live_sessions_now();
+            crate::discord_ipc::shutdown_async();
+            crate::win_utils::request_app_shutdown();
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            // Guaranteed exit fallback if eframe/winit stalls closing a hidden SW_HIDE window.
+            let _ = std::thread::Builder::new()
+                .name("prismdeck-exit-guard".to_string())
+                .spawn(|| {
+                    std::thread::sleep(Duration::from_millis(550));
+                    std::process::exit(0);
+                });
             return;
         }
 

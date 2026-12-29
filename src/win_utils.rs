@@ -74,6 +74,7 @@ const HOTKEY_ID: i32 = 0x5044;
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_WAKE_EXISTING: u32 = WM_APP + 43;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 44;
+const WM_SHUTDOWN_TRAY: u32 = WM_APP + 45;
 const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE: usize = 1001;
@@ -104,6 +105,39 @@ static HOTKEY_CB: OnceLock<Arc<dyn Fn(bool) + Send + Sync + 'static>> = OnceLock
 static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
 static TRAY_HWND: OnceLock<isize> = OnceLock::new();
 static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
+static APP_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Signals all PrismDeck background worker threads to exit, posts `WM_SHUTDOWN_TRAY`
+/// so the tray message loop deletes the tray icon and unregisters the global hotkey,
+/// and releases the single-instance mutex cleanly.
+pub fn request_app_shutdown() {
+    APP_SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(&hwnd_raw) = TRAY_HWND.get() {
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd_from_isize(hwnd_raw), WM_SHUTDOWN_TRAY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    if let Some(&mutex_raw) = INSTANCE_MUTEX.get() {
+        if mutex_raw != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(mutex_raw as *mut core::ffi::c_void));
+            }
+        }
+    }
+}
+
+pub fn is_app_shutting_down() -> bool {
+    APP_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillOutcome {
+    Killed(u32),
+    AccessDenied,
+    NotFound,
+}
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
 
@@ -1449,7 +1483,7 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_SHUTDOWN_TRAY | WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -2063,15 +2097,34 @@ pub fn launch_entry(entry: &GameEntry) -> Result<LaunchResult, String> {
 
 /// Terminates all processes matching a tracked executable name (used by the
 /// Now Playing HUD Force Kill button for frozen games).
-pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
+/// Verifies that `image_path` has a file name matching `expected_exe` (case-insensitive).
+pub fn image_path_matches_exe(image_path: &str, expected_exe: &str) -> bool {
+    let expected = expected_exe.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    Path::new(image_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case(expected))
+        .unwrap_or(false)
+}
+
+/// Terminates matching processes using least-privilege Win32 flags
+/// (`PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`), verifying the full image
+/// name via `QueryFullProcessImageNameW` and reporting `AccessDenied` on elevated targets.
+pub fn force_kill_by_exe_name_checked(exe_name: &str) -> KillOutcome {
     let needle = exe_name.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return 0;
+        return KillOutcome::NotFound;
     }
+    let self_pid = std::process::id();
     let mut killed = 0u32;
+    let mut found_any = false;
+    let mut saw_denied = false;
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return 0;
+            return KillOutcome::NotFound;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -2080,12 +2133,41 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
         if Process32FirstW(snap, &mut entry).is_ok() {
             loop {
                 let name = utf16_z_to_string(&entry.szExeFile).to_ascii_lowercase();
-                if name == needle && entry.th32ProcessID != 0 {
-                    if let Ok(proc_h) = OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID) {
-                        if TerminateProcess(proc_h, 1).is_ok() {
-                            killed += 1;
+                if name == needle && entry.th32ProcessID != 0 && entry.th32ProcessID != self_pid {
+                    found_any = true;
+                    match OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        entry.th32ProcessID,
+                    ) {
+                        Ok(proc_h) => {
+                            let mut path_buf = [0u16; 1024];
+                            let mut path_len = path_buf.len() as u32;
+                            let verified = if QueryFullProcessImageNameW(
+                                proc_h,
+                                PROCESS_NAME_WIN32,
+                                PWSTR(path_buf.as_mut_ptr()),
+                                &mut path_len,
+                            )
+                            .is_ok()
+                            {
+                                let full = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                                image_path_matches_exe(&full, &needle)
+                            } else {
+                                true
+                            };
+                            if verified {
+                                if TerminateProcess(proc_h, 1).is_ok() {
+                                    killed += 1;
+                                } else {
+                                    saw_denied = true;
+                                }
+                            }
+                            let _ = CloseHandle(proc_h);
                         }
-                        let _ = CloseHandle(proc_h);
+                        Err(_) => {
+                            saw_denied = true;
+                        }
                     }
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -2095,7 +2177,20 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
         }
         let _ = CloseHandle(snap);
     }
-    killed
+    if killed > 0 {
+        KillOutcome::Killed(killed)
+    } else if found_any && saw_denied {
+        KillOutcome::AccessDenied
+    } else {
+        KillOutcome::NotFound
+    }
+}
+
+pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
+    match force_kill_by_exe_name_checked(exe_name) {
+        KillOutcome::Killed(n) => n,
+        _ => 0,
+    }
 }
 
 pub fn open_folder_path(folder: &str) -> bool {
@@ -3005,5 +3100,20 @@ mod tests {
         let steam = resolve_pasted_input("steam://rungameid/730").expect("steam uri");
         assert_eq!(steam.category, EntryCategory::Game);
         assert!(steam.is_uri);
+    }
+
+    #[test]
+    fn image_path_verification_and_shutdown_signal_work() {
+        assert!(image_path_matches_exe(
+            r"C:\Games\Valorant\VALORANT-Win64-Shipping.exe",
+            "valorant-win64-shipping.exe"
+        ));
+        assert!(!image_path_matches_exe(
+            r"C:\Windows\System32\svchost.exe",
+            "game.exe"
+        ));
+        assert!(!image_path_matches_exe(r"C:\Games\game.exe", ""));
+        assert_eq!(force_kill_by_exe_name_checked(""), KillOutcome::NotFound);
+        assert!(!is_app_shutting_down());
     }
 }

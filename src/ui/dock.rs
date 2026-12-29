@@ -6,7 +6,7 @@ use crate::storage::{
     DockEdge, EntryCategory, GameEntry, GlassTheme, SortOrder,
 };
 use crate::ui::helpers::{
-    ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN, ICON_BASE,
+    ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN,
     ICON_STEP, LAUNCH_PULSE_SECS, MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_THICKNESS,
     RIPPLE_SECS,
 };
@@ -80,21 +80,32 @@ impl PrismDeckApp {
         };
 
         let theme = self.config.glass_theme;
-        let tint_rgb = theme.rgb(self.config.glass_custom_hue);
+        let ap = &self.config.appearance;
+        let tint_rgb = crate::storage::parse_hex_rgb(&ap.glass_tint_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or_else(|| theme.rgb(self.config.glass_custom_hue));
+        let eff_accent = crate::storage::parse_hex_rgb(&ap.accent_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or(accent_rgb);
         let tint_amount = match theme {
-            GlassTheme::Adaptive => self.config.glass_tint * 0.25,
+            GlassTheme::Adaptive if ap.glass_tint_hex.trim().is_empty() => self.config.glass_tint * 0.25,
             GlassTheme::Aurora => self.config.glass_tint.max(0.45),
             _ => self.config.glass_tint,
         };
+        let eff_radius = ap
+            .dock_corner_radius
+            .clamp(10.0, 38.0)
+            .min(pill.width().min(pill.height()) * 0.48);
+        let eff_opacity = (self.opacity * ap.glass_opacity.clamp(0.35, 1.0)).clamp(0.0, 1.0);
         let uniforms = GlassUniforms {
             rect: pill,
-            radius: 30.0_f32.min(pill.width().min(pill.height()) * 0.48),
-            opacity: self.opacity,
+            radius: eff_radius,
+            opacity: eff_opacity,
             time: self.app_start.elapsed().as_secs_f32(),
             cursor_local,
             cursor_active,
-            accent_rgb,
-            accent_strength,
+            accent_rgb: eff_accent,
+            accent_strength: (accent_strength * ap.rim_glow_intensity.clamp(0.0, 2.0)).clamp(0.0, 1.5),
             ripple_origin,
             ripple_progress,
             snapped_center: if self.drag_snapped_center { 1.0 } else { 0.0 },
@@ -105,6 +116,17 @@ impl PrismDeckApp {
             is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
             aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
         };
+
+        // Optional custom drop shadow strength & Fresnel rim border overlay
+        if ap.shadow_strength > 0.05 && eff_opacity > 0.05 {
+            let sh_a = (44.0 * ap.shadow_strength.clamp(0.0, 2.0) * eff_opacity).min(130.0) as u8;
+            ui.painter().rect_filled(
+                pill.expand(3.0 * ap.shadow_strength.clamp(0.0, 2.0))
+                    .translate(Vec2::new(0.0, 4.0)),
+                CornerRadius::same(eff_radius.round() as u8),
+                Color32::from_rgba_unmultiplied(0, 0, 0, sh_a),
+            );
+        }
 
         let renderer = Arc::clone(&self.glass_renderer);
         let backdrop = Arc::clone(&self.backdrop_slot);
@@ -119,6 +141,21 @@ impl PrismDeckApp {
             })),
         };
         ui.painter().add(cb);
+
+        if ap.rim_border_thickness > 0.05 && eff_opacity > 0.05 {
+            let [rr, rg, rb] = crate::storage::parse_hex_rgb(&ap.rim_glow_hex)
+                .unwrap_or([255, 255, 255]);
+            let rim_a = (52.0 * ap.rim_glow_intensity.clamp(0.0, 2.0) * eff_opacity).min(210.0) as u8;
+            ui.painter().rect_stroke(
+                pill,
+                CornerRadius::same(eff_radius.round() as u8),
+                Stroke::new(
+                    ap.rim_border_thickness.clamp(0.0, 3.0),
+                    Color32::from_rgba_unmultiplied(rr, rg, rb, rim_a),
+                ),
+                StrokeKind::Inside,
+            );
+        }
     }
 
     /// Builds a GLSL 330 Liquid Glass SDF callback for floating glass panels (e.g. Settings).
@@ -1005,12 +1042,19 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn draw_inward_label(&self, painter: &egui::Painter, slot: Pos2, pill: Rect, text: &str) {
-        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE);
+        if !self.config.appearance.show_tooltips {
+            return;
+        }
+        let font_sz = 12.0 * self.config.appearance.label_scale.clamp(0.75, 1.4);
+        let [lr, lg, lb] = crate::storage::parse_hex_rgb(&self.config.appearance.label_color_hex)
+            .unwrap_or([245, 247, 250]);
+        let txt_col = Color32::from_rgb(lr, lg, lb);
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(font_sz), txt_col);
         let box_size = galley.size() + Vec2::new(22.0, 12.0);
         let bg = self.inward_tooltip_rect(slot, pill, box_size);
         painter.rect_filled(bg, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
         painter.rect_stroke(bg, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)), StrokeKind::Inside);
-        painter.galley(bg.center() - galley.size() * 0.5, galley, Color32::WHITE);
+        painter.galley(bg.center() - galley.size() * 0.5, galley, txt_col);
     }
 
     pub(crate) fn inward_tooltip_rect(&self, slot: Pos2, pill: Rect, box_size: Vec2) -> Rect {
@@ -1098,7 +1142,8 @@ impl PrismDeckApp {
 
         // Separator / Group Divider entry: crisp hairline glass divider + optional group label
         if entry.category.is_separator() {
-            let line_alpha = ((if resp.hovered() { 155.0 } else { 88.0 }) * self.opacity) as u8;
+            let sep_op = self.config.appearance.separator_opacity.clamp(0.1, 1.0);
+            let line_alpha = ((if resp.hovered() { 200.0 } else { 220.0 * sep_op }) * self.opacity) as u8;
             let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
             if is_vertical_edge(self.dock_edge) {
                 ui.painter().line_segment(
@@ -1188,8 +1233,9 @@ impl PrismDeckApp {
                 }
             })
             .unwrap_or(999.0);
+        let mag_delta = (self.config.appearance.hover_scale.clamp(1.0, 1.55) - 1.0).max(0.0);
         let mut hover_mag = if dist < 96.0 {
-            1.0 + 0.36 * (1.0 - dist / 96.0).powi(2)
+            1.0 + mag_delta * (1.0 - dist / 96.0).powi(2)
         } else {
             1.0
         };
@@ -1202,11 +1248,13 @@ impl PrismDeckApp {
             hover_mag
         };
 
+        let smooth = self.config.appearance.hover_smoothness.clamp(0.4, 2.0);
         let (scale, vel) = self.icon_scales.entry(entry.id.clone()).or_insert((1.0, 0.0));
-        let moving = spring_step(scale, vel, target_scale, 340.0, 21.0, dt);
+        let moving = spring_step(scale, vel, target_scale, 340.0 * smooth, 21.0 * smooth.sqrt(), dt);
         let s = *scale * entrance.max(0.6);
 
-        let size = ICON_BASE * if is_dragged_self { 1.22 } else { s };
+        let base_sz = self.config.appearance.icon_size.clamp(32.0, 62.0);
+        let size = base_sz * if is_dragged_self { 1.22 } else { s };
         let lift = (s - 1.0).max(0.0) * 18.0;
         let jiggle = if is_sibling_jiggle {
             let t = self.app_start.elapsed().as_secs_f32();

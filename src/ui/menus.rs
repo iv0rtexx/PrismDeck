@@ -6,7 +6,7 @@ use crate::storage::{
     format_playtime, guess_companion_launcher, remove_cached_icon, save_config, AppConfig,
     DockEdge, EntryCategory, GlassTheme,
 };
-use crate::ui::helpers::{ease_out_cubic, is_vertical_edge};
+use crate::ui::helpers::{ease_out_cubic, is_vertical_edge, truncate_str};
 use crate::win_utils::{
     browse_folder, browse_icon_file, focus_window, open_folder_path,
     open_install_folder,
@@ -101,6 +101,31 @@ impl PrismDeckApp {
         let mut launch_now_id: Option<String> = None;
         let is_running = self.running_ids_cache.contains(&menu.entry_id);
         let hwnd_owner = self.hwnd_raw.load(Ordering::Relaxed);
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos());
+        let is_frost = self.config.glass_theme == GlassTheme::Frost;
+        let surface_fill = if is_frost {
+            Color32::from_rgba_unmultiplied(244, 248, 255, 224)
+        } else {
+            Color32::from_rgba_unmultiplied(12, 16, 26, 222)
+        };
+        let surface_border = if is_frost {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 34)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 31) // rgba(255,255,255,0.12)
+        };
+        let primary_txt = if is_frost {
+            Color32::from_rgb(18, 24, 38)
+        } else {
+            Color32::from_rgb(245, 247, 250) // #F5F7FA
+        };
+        let muted_txt = if is_frost {
+            Color32::from_rgba_unmultiplied(18, 24, 38, 150)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 148)
+        };
+        let _ = style;
+
+        let mut bg_shape_idx: Option<egui::layers::ShapeIdx> = None;
 
         let area_resp = egui::Area::new(egui::Id::new("prismdeck_entry_menu"))
             .pivot(pivot)
@@ -109,51 +134,61 @@ impl PrismDeckApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.multiply_opacity(eased);
-                ui.spacing_mut().item_spacing.y = 1.5;
-                Frame::new()
-                    .fill(style.fill)
-                    .stroke(Stroke::new(1.0_f32, style.border))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::same(10))
+                ui.spacing_mut().item_spacing.y = 2.0;
+                bg_shape_idx = Some(ui.painter().add(egui::Shape::Noop));
+                let frame_resp = Frame::new()
+                    .fill(surface_fill)
+                    .stroke(Stroke::new(1.0_f32, surface_border))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::symmetric(10, 9))
                     .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 1,
-                        color: style.halo,
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
                     })
                     .show(ui, |ui| {
-                        ui.set_width(232.0);
-                        paint_glass_menu_sheen(ui, style.sheen);
+                        ui.set_width(236.0);
                         let entry = &mut self.config.entries[idx];
 
                         match menu.mode {
                             MenuMode::Main => {
+                                let title_display = if entry.title.trim().is_empty() {
+                                    entry.category.label(lang)
+                                } else {
+                                    truncate_str(&entry.title, 26)
+                                };
                                 align_label(
                                     ui,
                                     is_rtl,
-                                    egui::RichText::new(&entry.title)
+                                    egui::RichText::new(title_display)
                                         .strong()
                                         .size(13.0)
-                                        .color(Color32::from_rgb(242, 246, 255)),
+                                        .color(primary_txt),
                                 );
+                                let subtitle = if entry.category.is_game() {
+                                    tr(
+                                        lang,
+                                        &format!(
+                                            "{} · {} launches",
+                                            format_playtime(entry.total_play_secs),
+                                            entry.launch_count
+                                        ),
+                                        &format!(
+                                            "{} · {} تشغيل",
+                                            format_playtime(entry.total_play_secs),
+                                            entry.launch_count
+                                        ),
+                                    )
+                                } else {
+                                    entry.category.label(lang)
+                                };
                                 align_label(
                                     ui,
                                     is_rtl,
-                                    egui::RichText::new(tr(
-                                        lang,
-                                        &format!(
-                                            "{}  |  {} launches",
-                                            format_playtime(entry.total_play_secs),
-                                            entry.launch_count
-                                        ),
-                                        &format!(
-                                            "{}  |  {} تشغيل",
-                                            format_playtime(entry.total_play_secs),
-                                            entry.launch_count
-                                        ),
-                                    ))
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(142, 158, 190)),
+                                    egui::RichText::new(subtitle)
+                                        .size(10.2)
+                                        .color(muted_txt),
                                 );
                                 glass_divider(ui);
 
@@ -175,19 +210,33 @@ impl PrismDeckApp {
                                         } else {
                                             tr(lang, "Running", "يعمل")
                                         };
-                                        if menu_row(
+                                        if menu_row_icon(
                                             ui,
                                             lang,
+                                            MenuIcon::Kill,
                                             &kill_lbl,
                                             &kill_hint,
                                             Color32::from_rgb(248, 113, 113),
+                                            true,
+                                            false,
                                         ) {
                                             if confirming {
-                                                crate::app::force_kill_entry_in_sessions(
-                                                    &self.sessions,
-                                                    &entry.id,
-                                                    Some(&exe),
-                                                );
+                                                let outcome =
+                                                    crate::app::force_kill_entry_in_sessions(
+                                                        &self.sessions,
+                                                        &entry.id,
+                                                        Some(&exe),
+                                                    );
+                                                if outcome == crate::win_utils::KillOutcome::AccessDenied {
+                                                    self.toast = Some((
+                                                        tr(
+                                                            lang,
+                                                            "Cannot terminate (game requires Administrator)",
+                                                            "تعذّر الإنهاء (اللعبة تعمل كمسؤول)",
+                                                        ),
+                                                        Instant::now(),
+                                                    ));
+                                                }
                                                 self.confirm_kill_id = None;
                                                 keep_open = false;
                                             } else {
@@ -196,24 +245,38 @@ impl PrismDeckApp {
                                             menu_btn_clicked = true;
                                         }
                                     }
-                                } else if menu_row(
-                                    ui,
-                                    lang,
-                                    &tr(lang, "Launch", "تشغيل"),
-                                    &tr(lang, "Click", "نقر"),
-                                    Color32::from_rgb(125, 211, 252),
-                                ) {
-                                    launch_now_id = Some(entry.id.clone());
-                                    menu_btn_clicked = true;
-                                    keep_open = false;
+                                } else if !entry.category.is_separator() {
+                                    let open_lbl = match entry.category {
+                                        EntryCategory::Folder => tr(lang, "Open Folder", "فتح المجلد"),
+                                        EntryCategory::File => tr(lang, "Open File", "فتح الملف"),
+                                        EntryCategory::Url => tr(lang, "Open URL", "فتح الرابط"),
+                                        _ => tr(lang, "Launch", "تشغيل"),
+                                    };
+                                    if menu_row_icon(
+                                        ui,
+                                        lang,
+                                        MenuIcon::Play,
+                                        &open_lbl,
+                                        &tr(lang, "Click", "نقر"),
+                                        Color32::from_rgb(125, 211, 252),
+                                        false,
+                                        false,
+                                    ) {
+                                        launch_now_id = Some(entry.id.clone());
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
                                 }
 
-                                if menu_row(
+                                if menu_row_icon(
                                     ui,
                                     lang,
+                                    MenuIcon::Rename,
                                     &tr(lang, "Rename Icon...", "إعادة التسمية..."),
                                     "F2",
-                                    Color32::from_rgb(230, 238, 252),
+                                    primary_txt,
+                                    false,
+                                    false,
                                 ) {
                                     menu.mode = MenuMode::Rename;
                                     menu.input_buf = entry.title.clone();
@@ -227,25 +290,41 @@ impl PrismDeckApp {
                                 } else {
                                     tr(lang, "Pin to Front", "تثبيت في المقدمة")
                                 };
-                                if menu_row(
-                                    ui,
-                                    lang,
-                                    &pin_lbl,
-                                    if entry.pinned { "★" } else { "" },
-                                    Color32::from_rgb(125, 211, 252),
-                                ) {
+                                let pin_hint = if entry.pinned {
+                                    tr(lang, "Pinned", "مثبّت")
+                                } else {
+                                    String::new()
+                                };
+                                if !entry.category.is_separator()
+                                    && menu_row_icon(
+                                        ui,
+                                        lang,
+                                        MenuIcon::Pin,
+                                        &pin_lbl,
+                                        &pin_hint,
+                                        primary_txt,
+                                        false,
+                                        false,
+                                    )
+                                {
                                     entry.pinned = !entry.pinned;
                                     dirty = true;
                                     menu_btn_clicked = true;
                                     keep_open = false;
                                 }
-                                if menu_row(
-                                    ui,
-                                    lang,
-                                    &tr(lang, "Open Install Folder", "فتح مجلد التثبيت"),
-                                    "",
-                                    Color32::from_rgb(210, 222, 242),
-                                ) {
+                                if !entry.category.is_separator()
+                                    && entry.category != EntryCategory::Url
+                                    && menu_row_icon(
+                                        ui,
+                                        lang,
+                                        MenuIcon::Folder,
+                                        &tr(lang, "Open Install Folder", "فتح مجلد التثبيت"),
+                                        "",
+                                        primary_txt,
+                                        false,
+                                        false,
+                                    )
+                                {
                                     if !open_install_folder(entry) {
                                         self.toast = Some((
                                             tr(
@@ -261,12 +340,15 @@ impl PrismDeckApp {
                                 }
                                 if let Some(ref save_d) = entry.save_dir {
                                     if !save_d.trim().is_empty()
-                                        && menu_row(
+                                        && menu_row_icon(
                                             ui,
                                             lang,
+                                            MenuIcon::Folder,
                                             &tr(lang, "Open Save Folder", "فتح مجلد الحفظ"),
                                             "",
-                                            Color32::from_rgb(210, 222, 242),
+                                            primary_txt,
+                                            false,
+                                            false,
                                         )
                                     {
                                         if !open_folder_path(save_d) {
@@ -283,25 +365,32 @@ impl PrismDeckApp {
                                         keep_open = false;
                                     }
                                 }
-                                let opt_chev = if is_rtl { "<" } else { ">" };
-                                if menu_row(
-                                    ui,
-                                    lang,
-                                    &tr(lang, "Options", "خيارات"),
-                                    opt_chev,
-                                    Color32::from_rgb(210, 222, 242),
-                                ) {
+                                if !entry.category.is_separator()
+                                    && menu_row_icon(
+                                        ui,
+                                        lang,
+                                        MenuIcon::Options,
+                                        &tr(lang, "Options", "خيارات"),
+                                        "",
+                                        primary_txt,
+                                        false,
+                                        true,
+                                    )
+                                {
                                     menu.mode = MenuMode::Options;
                                     menu_btn_clicked = true;
                                     ctx.request_repaint();
                                 }
                                 glass_divider(ui);
-                                if menu_row(
+                                if menu_row_icon(
                                     ui,
                                     lang,
+                                    MenuIcon::Trash,
                                     &tr(lang, "Remove", "إزالة"),
                                     "",
                                     Color32::from_rgb(248, 113, 113),
+                                    true,
+                                    false,
                                 ) {
                                     remove_id = Some(entry.id.clone());
                                     menu_btn_clicked = true;
@@ -309,12 +398,15 @@ impl PrismDeckApp {
                                 }
                             }
                             MenuMode::Options => {
-                                if menu_row(
+                                if menu_row_icon(
                                     ui,
                                     lang,
-                                    &tr(lang, "< Back", "رجوع >"),
+                                    MenuIcon::Back,
+                                    &tr(lang, "Back", "رجوع"),
                                     "",
-                                    Color32::from_rgb(160, 178, 210),
+                                    muted_txt,
+                                    false,
+                                    false,
                                 ) {
                                     menu.mode = MenuMode::Main;
                                     menu_btn_clicked = true;
@@ -948,6 +1040,15 @@ impl PrismDeckApp {
                             }
                         }
                     });
+                if let Some(bg_idx) = bg_shape_idx {
+                    let cb = self.build_glass_pill_callback(
+                        frame_resp.response.rect,
+                        14.0,
+                        eased * self.opacity,
+                        local_ptr,
+                    );
+                    ui.painter().set(bg_idx, egui::Shape::Callback(cb));
+                }
             });
 
         if !self.entry_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1130,9 +1231,152 @@ pub(crate) fn glass_divider(ui: &mut egui::Ui) {
     ui.painter().rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 20), // rgba(255,255,255,0.08)
     );
     ui.add_space(3.0);
+}
+
+#[derive(Clone, Copy)]
+enum MenuIcon {
+    Play,
+    Kill,
+    Rename,
+    Pin,
+    Folder,
+    Options,
+    Trash,
+    Back,
+}
+
+fn draw_menu_vector_icon(painter: &egui::Painter, c: Pos2, icon: MenuIcon, col: Color32, is_rtl: bool) {
+    let st = Stroke::new(1.35_f32, col);
+    match icon {
+        MenuIcon::Play => {
+            let dir = if is_rtl { -1.0 } else { 1.0 };
+            let pts = [
+                Pos2::new(c.x - 3.0 * dir, c.y - 4.0),
+                Pos2::new(c.x + 3.8 * dir, c.y),
+                Pos2::new(c.x - 3.0 * dir, c.y + 4.0),
+            ];
+            painter.line_segment([pts[0], pts[1]], st);
+            painter.line_segment([pts[1], pts[2]], st);
+            painter.line_segment([pts[2], pts[0]], st);
+        }
+        MenuIcon::Kill => {
+            painter.circle_stroke(c, 4.6, st);
+            painter.line_segment([Pos2::new(c.x - 2.0, c.y - 2.0), Pos2::new(c.x + 2.0, c.y + 2.0)], st);
+            painter.line_segment([Pos2::new(c.x + 2.0, c.y - 2.0), Pos2::new(c.x - 2.0, c.y + 2.0)], st);
+        }
+        MenuIcon::Rename => {
+            painter.line_segment([Pos2::new(c.x - 3.8, c.y + 3.8), Pos2::new(c.x + 3.4, c.y - 3.4)], st);
+            painter.line_segment([Pos2::new(c.x - 4.2, c.y + 4.2), Pos2::new(c.x - 1.6, c.y + 4.0)], st);
+            painter.line_segment([Pos2::new(c.x + 1.4, c.y - 4.0), Pos2::new(c.x + 4.0, c.y - 1.4)], st);
+        }
+        MenuIcon::Pin => {
+            painter.line_segment([Pos2::new(c.x - 3.2, c.y - 3.2), Pos2::new(c.x + 3.2, c.y - 3.2)], st);
+            painter.line_segment([Pos2::new(c.x, c.y - 3.2), Pos2::new(c.x, c.y + 4.2)], st);
+            painter.circle_filled(Pos2::new(c.x, c.y - 3.2), 1.4, col);
+        }
+        MenuIcon::Folder => {
+            let r = Rect::from_center_size(Pos2::new(c.x, c.y + 0.6), Vec2::new(9.2, 6.4));
+            painter.rect_stroke(r, CornerRadius::same(1), st, StrokeKind::Middle);
+            painter.line_segment([Pos2::new(r.min.x, r.min.y), Pos2::new(r.min.x + 3.5, r.min.y - 1.8)], st);
+        }
+        MenuIcon::Options => {
+            painter.line_segment([Pos2::new(c.x - 4.5, c.y - 2.4), Pos2::new(c.x + 4.5, c.y - 2.4)], st);
+            painter.line_segment([Pos2::new(c.x - 4.5, c.y + 2.4), Pos2::new(c.x + 4.5, c.y + 2.4)], st);
+            painter.circle_filled(Pos2::new(c.x - 1.5, c.y - 2.4), 1.5, col);
+            painter.circle_filled(Pos2::new(c.x + 1.8, c.y + 2.4), 1.5, col);
+        }
+        MenuIcon::Trash => {
+            painter.line_segment([Pos2::new(c.x - 4.0, c.y - 2.6), Pos2::new(c.x + 4.0, c.y - 2.6)], st);
+            let r = Rect::from_center_size(Pos2::new(c.x, c.y + 1.2), Vec2::new(6.6, 6.4));
+            painter.rect_stroke(r, CornerRadius::same(1), st, StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x - 1.5, c.y - 4.2), Pos2::new(c.x + 1.5, c.y - 4.2)], st);
+        }
+        MenuIcon::Back => {
+            let dir = if is_rtl { 1.0 } else { -1.0 };
+            painter.line_segment([Pos2::new(c.x + 2.0 * dir, c.y - 3.2), Pos2::new(c.x - 1.8 * dir, c.y)], st);
+            painter.line_segment([Pos2::new(c.x - 1.8 * dir, c.y), Pos2::new(c.x + 2.0 * dir, c.y + 3.2)], st);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menu_row_icon(
+    ui: &mut egui::Ui,
+    lang: Language,
+    icon: MenuIcon,
+    label: &str,
+    hint: &str,
+    color: Color32,
+    danger: bool,
+    has_chevron: bool,
+) -> bool {
+    let desired = Vec2::new(ui.available_width(), 24.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        let hover_fill = if danger {
+            Color32::from_rgba_unmultiplied(239, 68, 68, 38)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20) // rgba(255,255,255,0.08)
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(8), hover_fill);
+    }
+    let is_rtl = lang.is_rtl();
+    let (icon_c, label_pos, label_align, tail_x) = if is_rtl {
+        (
+            Pos2::new(rect.max.x - 14.0, rect.center().y),
+            Pos2::new(rect.max.x - 27.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            rect.min.x + 12.0,
+        )
+    } else {
+        (
+            Pos2::new(rect.min.x + 14.0, rect.center().y),
+            Pos2::new(rect.min.x + 27.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            rect.max.x - 12.0,
+        )
+    };
+    draw_menu_vector_icon(ui.painter(), icon_c, icon, color, is_rtl);
+    ui.painter()
+        .text(label_pos, label_align, label, FontId::proportional(11.8), color);
+
+    if has_chevron {
+        let cy = rect.center().y;
+        let dir = if is_rtl { -1.0 } else { 1.0 };
+        let st = Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 130));
+        ui.painter().line_segment([Pos2::new(tail_x - 2.0 * dir, cy - 3.2), Pos2::new(tail_x + 1.8 * dir, cy)], st);
+        ui.painter().line_segment([Pos2::new(tail_x + 1.8 * dir, cy), Pos2::new(tail_x - 2.0 * dir, cy + 3.2)], st);
+    } else if !hint.is_empty() {
+        let badge_w = (hint.chars().count() as f32 * 5.6 + 10.0).clamp(24.0, 68.0);
+        let bx = if is_rtl {
+            rect.min.x + 6.0 + badge_w * 0.5
+        } else {
+            rect.max.x - 6.0 - badge_w * 0.5
+        };
+        let badge_r = Rect::from_center_size(Pos2::new(bx, rect.center().y), Vec2::new(badge_w, 15.0));
+        ui.painter().rect_filled(
+            badge_r,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
+        ui.painter().rect_stroke(
+            badge_r,
+            CornerRadius::same(5),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge_r.center(),
+            Align2::CENTER_CENTER,
+            hint,
+            FontId::proportional(9.4),
+            Color32::from_rgba_unmultiplied(226, 236, 252, 168),
+        );
+    }
+    resp.clicked()
 }
 
 pub(crate) fn menu_row(
@@ -1142,40 +1386,48 @@ pub(crate) fn menu_row(
     hint: &str,
     color: Color32,
 ) -> bool {
-    let desired = Vec2::new(ui.available_width(), 20.0);
+    let desired = Vec2::new(ui.available_width(), 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(7),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            CornerRadius::same(8),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20),
         );
     }
     let is_rtl = lang.is_rtl();
-    let (label_pos, label_align, hint_pos, hint_align) = if is_rtl {
+    let (label_pos, label_align) = if is_rtl {
         (
             Pos2::new(rect.max.x - 8.0, rect.center().y),
             Align2::RIGHT_CENTER,
-            Pos2::new(rect.min.x + 8.0, rect.center().y),
-            Align2::LEFT_CENTER,
         )
     } else {
         (
             Pos2::new(rect.min.x + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            Pos2::new(rect.max.x - 8.0, rect.center().y),
-            Align2::RIGHT_CENTER,
         )
     };
     ui.painter()
-        .text(label_pos, label_align, label, FontId::proportional(11.8), color);
+        .text(label_pos, label_align, label, FontId::proportional(11.6), color);
     if !hint.is_empty() {
+        let badge_w = (hint.chars().count() as f32 * 5.6 + 10.0).clamp(22.0, 68.0);
+        let bx = if is_rtl {
+            rect.min.x + 6.0 + badge_w * 0.5
+        } else {
+            rect.max.x - 6.0 - badge_w * 0.5
+        };
+        let badge_r = Rect::from_center_size(Pos2::new(bx, rect.center().y), Vec2::new(badge_w, 15.0));
+        ui.painter().rect_filled(
+            badge_r,
+            CornerRadius::same(5),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
         ui.painter().text(
-            hint_pos,
-            hint_align,
+            badge_r.center(),
+            Align2::CENTER_CENTER,
             hint,
-            FontId::proportional(10.0),
-            Color32::from_rgb(138, 154, 184),
+            FontId::proportional(9.4),
+            Color32::from_rgba_unmultiplied(226, 236, 252, 168),
         );
     }
     resp.clicked()

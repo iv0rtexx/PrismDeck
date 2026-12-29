@@ -12,7 +12,6 @@ pub(crate) const MAX_PILL_HORIZ_LEN: f32 = 580.0;
 pub(crate) const MAX_PILL_VERT_LEN: f32 = 520.0;
 pub(crate) const PILL_COLLAPSED_LEN: f32 = 170.0;
 pub(crate) const PILL_COLLAPSED_THICK: f32 = 30.0;
-pub(crate) const ICON_BASE: f32 = 46.0;
 pub(crate) const ICON_STEP: f32 = 60.0;
 pub(crate) const DIVIDER_SPAN: f32 = 22.0;
 pub(crate) const ACTION_BTN_SPAN: f32 = 42.0;

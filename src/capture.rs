@@ -56,6 +56,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
             let mut ticks: u32 = 0;
 
             loop {
+                if crate::win_utils::is_app_shutting_down() {
+                    break;
+                }
                 let (
                     is_open,
                     show_in_streams,
