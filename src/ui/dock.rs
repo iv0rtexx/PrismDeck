@@ -602,6 +602,56 @@ impl PrismDeckApp {
             ui.set_clip_rect(prev_clip);
         }
 
+        // Soft glass alpha fade mask on vertical dock overflow when menu hides chevrons
+        if vertical && max_scroll > 1.0 && menu_open {
+            let fade_h = 34.0;
+            let bands = 10;
+            let theme_rgb = self.config.glass_theme.rgb(self.config.glass_custom_hue);
+            let fr = (18.0 + theme_rgb[0] * 38.0).round() as u8;
+            let fg = (22.0 + theme_rgb[1] * 38.0).round() as u8;
+            let fb = (36.0 + theme_rgb[2] * 42.0).round() as u8;
+            let inner_x0 = pill.min.x + 2.0;
+            let inner_x1 = pill.max.x - 2.0;
+            let show_top = self.scroll_offset > 2.0;
+            let show_bot = self.scroll_offset < max_scroll - 2.0;
+            if show_bot {
+                let y_end = pill.max.y - 2.0;
+                for i in 0..bands {
+                    let t0 = i as f32 / bands as f32;
+                    let t1 = (i + 1) as f32 / bands as f32;
+                    let a = (t1 * t1 * 232.0 * self.opacity).round() as u8;
+                    let r = Rect::from_min_max(
+                        Pos2::new(inner_x0, y_end - fade_h * (1.0 - t0)),
+                        Pos2::new(inner_x1, y_end - fade_h * (1.0 - t1)),
+                    );
+                    let cr = if i == bands - 1 {
+                        CornerRadius { nw: 0, ne: 0, sw: 28, se: 28 }
+                    } else {
+                        CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, cr, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                }
+            }
+            if show_top {
+                let y_start = pill.min.y + 2.0;
+                for i in 0..bands {
+                    let t0 = i as f32 / bands as f32;
+                    let t1 = (i + 1) as f32 / bands as f32;
+                    let a = ((1.0 - t0) * (1.0 - t0) * 232.0 * self.opacity).round() as u8;
+                    let r = Rect::from_min_max(
+                        Pos2::new(inner_x0, y_start + fade_h * t0),
+                        Pos2::new(inner_x1, y_start + fade_h * t1),
+                    );
+                    let cr = if i == 0 {
+                        CornerRadius { nw: 28, ne: 28, sw: 0, se: 0 }
+                    } else {
+                        CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, cr, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                }
+            }
+        }
+
         // Tactile clickable scroll chevrons + hairline scroll thumb when library overflows!
         if max_scroll > 1.0 && !menu_open {
             let can_prev = self.scroll_offset > 2.0;

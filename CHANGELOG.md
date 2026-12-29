@@ -2,6 +2,16 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.8] - 2026-12-29
+
+### Added
+- **Build-Provenance Attestation (`.github/workflows/release.yml`):** Added `actions/attest-build-provenance@v2` (with `id-token: write` & `attestations: write`) on version tags for `dist/PrismDeck.exe` and `dist/SHA256SUMS.txt`.
+- **Security Policy (`SECURITY.md`):** Documented supported versions, vulnerability/false-positive reporting instructions, offline-by-default model, and DPAPI key storage.
+
+### Fixed
+- **Mojibake Title Repair (`src/storage.rs`):** Added `repair_mojibake()` on `games.json` / `.bak` load to automatically fix double-encoded UTF-8 titles (e.g. `Rocket LeagueÂ®` -> `Rocket League®`, `PokÃ©mon` -> `Pokémon`) while leaving Arabic and clean UTF-8 titles untouched. Covered by unit test `repairs_mojibake_without_corrupting_arabic_or_clean_utf8`.
+- **Vertical Dock Overflow Fade Mask (`src/ui/dock.rs`):** Added a 10-band soft alpha fade mask at overflowing top/bottom edges of vertical docks when a menu hides scroll chevrons, replacing the hard bottom clip.
+
 ## [1.3.0-beta.7] - 2026-12-29
 
 ### Added
