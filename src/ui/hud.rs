@@ -557,7 +557,7 @@ impl PrismDeckApp {
             .filter(|e| e.category == EntryCategory::Game && e.total_play_secs > 0)
             .map(|e| (e.title.clone(), e.total_play_secs, e.accent_rgb))
             .collect();
-        top_games.sort_by(|a, b| b.1.cmp(&a.1));
+        top_games.sort_by_key(|a| std::cmp::Reverse(a.1));
         top_games.truncate(5);
         let max_secs = top_games.first().map(|g| g.1).unwrap_or(1).max(1);
         let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
