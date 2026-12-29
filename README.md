@@ -28,7 +28,7 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.3.0-beta.3`):** Core launching, GLSL glass rendering, multi-store scanning, XInput navigation, Arabic/RTL UI, and playtime tracking work daily. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report DPI, multi-monitor, or driver edge cases.
+> **Beta (`v1.3.0-beta.5`):** Core launching, GLSL glass rendering, multi-store scanning, XInput navigation, Arabic/RTL UI, DPAPI-encrypted SteamGridDB keys, and playtime tracking work daily. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report DPI, multi-monitor, or driver edge cases.
 
 ---
 

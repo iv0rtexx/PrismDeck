@@ -257,7 +257,7 @@ pub struct AppConfig {
     pub glass_frost: f32,
     #[serde(default)]
     pub language: crate::i18n::Language,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub steamgriddb_api_key: String,
     #[serde(default)]
     pub entries: Vec<GameEntry>,
@@ -354,14 +354,69 @@ pub fn icon_cache_path(id: &str) -> PathBuf {
     icon_cache_dir().join(format!("{id}.png"))
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_path();
-    if let Ok(text) = fs::read_to_string(&path) {
+pub fn app_local_data_dir() -> PathBuf {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| base.join("PrismDeck"))
+        .unwrap_or_else(exe_dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn sgdb_key_path() -> PathBuf {
+    app_local_data_dir().join("sgdb_key.dpapi")
+}
+
+pub fn save_sgdb_key(key: &str) -> Result<(), String> {
+    save_sgdb_key_to(&sgdb_key_path(), key, |raw| {
+        crate::win_utils::dpapi_protect(raw)
+            .ok_or_else(|| "Windows DPAPI encryption unavailable".to_string())
+    })
+}
+
+fn save_sgdb_key_to<F>(path: &Path, key: &str, protect: F) -> Result<(), String>
+where
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+{
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let sealed = protect(trimmed.as_bytes())?;
+    let tmp = path.with_extension("dpapi.tmp");
+    fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn load_sgdb_key_from<F>(path: &Path, unprotect: F) -> String
+where
+    F: FnOnce(&[u8]) -> Option<Vec<u8>>,
+{
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let Some(plain) = unprotect(&bytes) else {
+        return String::new();
+    };
+    String::from_utf8(plain).unwrap_or_default().trim().to_string()
+}
+
+pub fn load_config_from(path: &Path) -> AppConfig {
+    if let Ok(text) = fs::read_to_string(path) {
         if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
             return cfg;
         }
     }
-    // Auto-recover from the last good backup if games.json was corrupted.
+    // Auto-recover from the last good backup if games.json was corrupted or missing.
     let bak = path.with_extension("json.bak");
     if let Ok(text) = fs::read_to_string(&bak) {
         if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
@@ -371,17 +426,63 @@ pub fn load_config() -> AppConfig {
     AppConfig::default()
 }
 
-pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_path();
+pub fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let tmp = path.with_extension("json.tmp");
     let bak = path.with_extension("json.bak");
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
     if path.exists() {
-        let _ = fs::copy(&path, &bak);
-        let _ = fs::remove_file(&path);
+        let _ = fs::copy(path, &bak);
+        let _ = fs::remove_file(path);
     }
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn load_and_migrate_sgdb_key<P, U>(
+    cfg_path: &Path,
+    key_path: &Path,
+    cfg: &mut AppConfig,
+    protect: P,
+    unprotect: U,
+) where
+    P: FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    U: FnOnce(&[u8]) -> Option<Vec<u8>>,
+{
+    let legacy = cfg.steamgriddb_api_key.trim().to_string();
+    if !legacy.is_empty() {
+        // Move legacy plaintext key out of games.json into the DPAPI secret store
+        // and immediately rewrite games.json (which skips serializing the key).
+        if save_sgdb_key_to(key_path, &legacy, protect).is_ok() {
+            let _ = save_config_to(cfg_path, cfg);
+        }
+        cfg.steamgriddb_api_key = legacy;
+    } else {
+        cfg.steamgriddb_api_key = load_sgdb_key_from(key_path, unprotect);
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    let cfg_path = config_path();
+    let key_path = sgdb_key_path();
+    let mut cfg = load_config_from(&cfg_path);
+    load_and_migrate_sgdb_key(
+        &cfg_path,
+        &key_path,
+        &mut cfg,
+        |raw| {
+            crate::win_utils::dpapi_protect(raw)
+                .ok_or_else(|| "Windows DPAPI encryption unavailable".to_string())
+        },
+        |ct| crate::win_utils::dpapi_unprotect(ct),
+    );
+    cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_to(&config_path(), cfg)
 }
 
 pub fn remove_cached_icon(id: &str) {
@@ -507,5 +608,178 @@ pub fn format_last_played(last_unix: Option<u64>, is_running: bool) -> String {
         format!("{}d ago", diff / 86_400)
     } else {
         format!("{}mo ago", diff / 2_592_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "prismdeck_test_{label}_{}_{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = fs::create_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_config() -> AppConfig {
+        AppConfig {
+            dock_edge: DockEdge::Right,
+            glass_theme: GlassTheme::Rose,
+            language: crate::i18n::Language::Ar,
+            entries: vec![GameEntry {
+                id: "abc123".to_string(),
+                title: "Test Game".to_string(),
+                target: "C:\\Games\\Test.exe".to_string(),
+                args: "-novid".to_string(),
+                working_dir: Some("C:\\Games".to_string()),
+                icon_path: None,
+                icon_index: 0,
+                category: EntryCategory::Game,
+                accent_rgb: [10, 20, 30],
+                is_uri: false,
+                exe_name: Some("test.exe".to_string()),
+                tracked_process: None,
+                tag: Some("FPS".to_string()),
+                run_as_admin: false,
+                high_priority: true,
+                save_dir: None,
+                auto_close_launcher: None,
+                total_play_secs: 3600,
+                last_played_unix: Some(1_700_000_000),
+                launch_count: 3,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let tmp = TempDir::new("roundtrip");
+        let cfg_path = tmp.0.join("games.json");
+        let orig = sample_config();
+        save_config_to(&cfg_path, &orig).expect("save should succeed");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.dock_edge, DockEdge::Right);
+        assert_eq!(loaded.glass_theme, GlassTheme::Rose);
+        assert_eq!(loaded.language, crate::i18n::Language::Ar);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Test Game");
+        assert_eq!(loaded.entries[0].total_play_secs, 3600);
+        assert!(loaded.entries[0].high_priority);
+    }
+
+    #[test]
+    fn recovers_from_bak_when_main_is_corrupt() {
+        let tmp = TempDir::new("bak_corrupt");
+        let cfg_path = tmp.0.join("games.json");
+        let bak_path = tmp.0.join("games.json.bak");
+        let orig = sample_config();
+        let json = serde_json::to_string_pretty(&orig).expect("serialize");
+        fs::write(&bak_path, json).expect("write bak");
+        fs::write(&cfg_path, "{ not valid json !!!").expect("write corrupt");
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, "abc123");
+    }
+
+    #[test]
+    fn recovers_from_bak_when_main_is_missing() {
+        let tmp = TempDir::new("bak_missing");
+        let cfg_path = tmp.0.join("games.json");
+        let bak_path = tmp.0.join("games.json.bak");
+        let orig = sample_config();
+        let json = serde_json::to_string_pretty(&orig).expect("serialize");
+        fs::write(&bak_path, json).expect("write bak");
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Test Game");
+    }
+
+    #[test]
+    fn legacy_key_migrates_and_is_scrubbed_from_games_json() {
+        let tmp = TempDir::new("migrate_key");
+        let cfg_path = tmp.0.join("games.json");
+        let key_path = tmp.0.join("sgdb_key.dpapi");
+        let legacy_json = r#"{
+  "dock_edge": "Bottom",
+  "steamgriddb_api_key": "legacy-secret-123",
+  "entries": []
+}"#;
+        fs::write(&cfg_path, legacy_json).expect("write legacy");
+
+        // Simple deterministic reversible seal for offline unit test
+        let seal = |b: &[u8]| -> Result<Vec<u8>, String> { Ok(b.iter().map(|x| x ^ 0x5A).collect()) };
+        let unseal = |b: &[u8]| -> Option<Vec<u8>> { Some(b.iter().map(|x| x ^ 0x5A).collect()) };
+
+        let mut cfg = load_config_from(&cfg_path);
+        assert_eq!(cfg.steamgriddb_api_key, "legacy-secret-123");
+        load_and_migrate_sgdb_key(&cfg_path, &key_path, &mut cfg, seal, unseal);
+
+        assert!(key_path.exists(), "secret file must be created");
+        let scrubbed = fs::read_to_string(&cfg_path).expect("read scrubbed games.json");
+        assert!(
+            !scrubbed.contains("legacy-secret-123"),
+            "plaintext API key must be scrubbed from games.json"
+        );
+        assert!(
+            !scrubbed.contains("steamgriddb_api_key"),
+            "steamgriddb_api_key field must not be serialized to games.json"
+        );
+
+        let mut reloaded = load_config_from(&cfg_path);
+        load_and_migrate_sgdb_key(&cfg_path, &key_path, &mut reloaded, seal, unseal);
+        assert_eq!(reloaded.steamgriddb_api_key, "legacy-secret-123");
+    }
+
+    #[test]
+    fn tolerates_unknown_fields_in_games_json() {
+        let tmp = TempDir::new("unknown_fields");
+        let cfg_path = tmp.0.join("games.json");
+        let fixture = r#"{
+  "future_flag": true,
+  "unknown_object": { "nested": 42 },
+  "dock_edge": "Left",
+  "entries": [
+    {
+      "id": "e1",
+      "title": "Unknown Proof",
+      "target": "C:\\g.exe",
+      "some_new_v2_field": "hello"
+    }
+  ]
+}"#;
+        fs::write(&cfg_path, fixture).expect("write fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.dock_edge, DockEdge::Left);
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].title, "Unknown Proof");
+    }
+
+    #[test]
+    fn dpapi_round_trip_on_windows() {
+        let secret = b"sgdb_dpapi_test_key_9876";
+        let sealed = crate::win_utils::dpapi_protect(secret).expect("dpapi_protect should work");
+        assert_ne!(sealed.as_slice(), secret, "ciphertext must differ from plaintext");
+        let opened = crate::win_utils::dpapi_unprotect(&sealed).expect("dpapi_unprotect should work");
+        assert_eq!(opened.as_slice(), secret);
     }
 }

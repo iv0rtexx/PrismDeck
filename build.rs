@@ -42,9 +42,26 @@ fn find_rc_exe() -> Option<PathBuf> {
     candidates.pop()
 }
 
+fn parse_win_version(ver: &str) -> (u16, u16, u16, u16) {
+    let (core, pre) = match ver.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (ver, None),
+    };
+    let mut nums = core.split('.').map(|s| s.parse::<u16>().unwrap_or(0));
+    let major = nums.next().unwrap_or(0);
+    let minor = nums.next().unwrap_or(0);
+    let patch = nums.next().unwrap_or(0);
+    let build = pre
+        .and_then(|p| p.rsplit('.').next())
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    (major, minor, patch, build)
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/prismdeck.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -58,12 +75,14 @@ fn main() {
         return;
     }
 
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let (v_maj, v_min, v_pat, v_bld) = parse_win_version(&pkg_ver);
     let ico_escaped = ico.to_string_lossy().replace('\\', "\\\\");
     let rc_content = format!(
         r#"1 ICON "{ico_escaped}"
 1 VERSIONINFO
-FILEVERSION 1,3,0,3
-PRODUCTVERSION 1,3,0,3
+FILEVERSION {v_maj},{v_min},{v_pat},{v_bld}
+PRODUCTVERSION {v_maj},{v_min},{v_pat},{v_bld}
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -73,12 +92,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "iv0rtexx / PrismDeck (MIT Open Source)"
       VALUE "FileDescription", "PrismDeck - Native Windows 10/11 Liquid-Glass Game Dock Launcher"
-      VALUE "FileVersion", "1.3.0-beta.3"
+      VALUE "FileVersion", "{pkg_ver}"
       VALUE "InternalName", "PrismDeck"
       VALUE "LegalCopyright", "Copyright (c) 2026 iv0rtexx - MIT License"
       VALUE "OriginalFilename", "PrismDeck.exe"
       VALUE "ProductName", "PrismDeck"
-      VALUE "ProductVersion", "1.3.0-beta.3"
+      VALUE "ProductVersion", "{pkg_ver}"
       VALUE "Comments", "https://github.com/iv0rtexx/PrismDeck"
     END
   END

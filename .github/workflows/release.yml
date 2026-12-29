@@ -27,6 +27,13 @@ jobs:
       - name: Check formatting / compile
         run: cargo check --locked
 
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Clippy lint check (non-blocking until baseline triaged)
+        continue-on-error: true
+        run: cargo clippy --all-targets --locked
+
       - name: Build release binary
         run: cargo build --release --locked
 

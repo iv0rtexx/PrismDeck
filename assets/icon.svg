@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Subtle matte grain (no glossy gradient) -->
+    <filter id="grain" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch" result="n" />
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.045 0" in="n" result="g" />
+      <feComposite operator="in" in="g" in2="SourceGraphic" result="clipped" />
+      <feBlend mode="screen" in="SourceGraphic" in2="clipped" />
+    </filter>
+    <clipPath id="squircle">
+      <rect x="8" y="8" width="240" height="240" rx="54" ry="54" />
+    </clipPath>
+  </defs>
+
+  <!-- Dark indigo matte rounded-square background -->
+  <g clip-path="url(#squircle)">
+    <rect x="8" y="8" width="240" height="240" rx="54" ry="54" fill="#111528" />
+    <!-- Subtle matte grain overlay -->
+    <rect x="8" y="8" width="240" height="240" fill="#111528" filter="url(#grain)" opacity="0.95" />
+    <!-- Crisp matte indigo frame -->
+    <rect x="10" y="10" width="236" height="236" rx="52" ry="52" fill="none" stroke="#2d355a" stroke-width="4" />
+
+    <!-- Single crisp white incident beam striking upper-left facet -->
+    <line x1="20" y1="68" x2="94" y2="104" stroke="#f8fafc" stroke-width="10" stroke-linecap="round" />
+
+    <!-- Three bold refracted spectrum rays landing cleanly on the dock pill -->
+    <line x1="158" y1="126" x2="98" y2="196" stroke="#22d3ee" stroke-width="8" stroke-linecap="round" />
+    <line x1="164" y1="128" x2="128" y2="196" stroke="#f43f5e" stroke-width="8" stroke-linecap="round" />
+    <line x1="170" y1="129" x2="158" y2="196" stroke="#f59e0b" stroke-width="8" stroke-linecap="round" />
+
+    <!-- Asymmetric hand-cut diamond/prism (flat cyan & violet facets, zero gloss) -->
+    <!-- Upper-left lit cyan facet -->
+    <polygon points="124,38 58,116 108,112" fill="#38bdf8" />
+    <!-- Upper-center bright ice facet -->
+    <polygon points="124,38 108,112 150,118" fill="#67e8f9" />
+    <!-- Upper-right violet facet -->
+    <polygon points="124,38 150,118 198,108" fill="#a855f7" />
+    <!-- Lower-left deep cyan-teal facet -->
+    <polygon points="58,116 108,112 128,178" fill="#0284c7" />
+    <!-- Lower-center flat royal-indigo facet -->
+    <polygon points="108,112 150,118 128,178" fill="#4f46e5" />
+    <!-- Lower-right deep violet facet -->
+    <polygon points="150,118 198,108 128,178" fill="#6d28d9" />
+
+    <!-- Crisp facet edge lines (hand-cut geometric clarity) -->
+    <g stroke="#e2e8f0" stroke-width="2.6" stroke-linejoin="round" fill="none" opacity="0.72">
+      <polygon points="124,38 58,116 128,178 198,108" />
+      <polyline points="58,116 108,112 150,118 198,108" />
+      <line x1="124" y1="38" x2="108" y2="112" />
+      <line x1="124" y1="38" x2="150" y2="118" />
+      <line x1="108" y1="112" x2="128" y2="178" />
+      <line x1="150" y1="118" x2="128" y2="178" />
+    </g>
+
+    <!-- Frosted matte dock pill below -->
+    <rect x="44" y="186" width="168" height="40" rx="20" ry="20" fill="#1e293b" stroke="#94a3b8" stroke-width="4" />
+    <!-- Three spectrum landing dots inside dock pill -->
+    <circle cx="94" cy="206" r="8" fill="#22d3ee" />
+    <circle cx="128" cy="206" r="8" fill="#f43f5e" />
+    <circle cx="162" cy="206" r="8" fill="#f59e0b" />
+  </g>
+</svg>

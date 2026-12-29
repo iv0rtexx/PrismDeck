@@ -2,6 +2,26 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.5] - 2026-12-29
+
+> *Supersedes the unpublished `1.3.0-beta.4` build.*
+
+### Security
+- **DPAPI-Encrypted SteamGridDB API Key:** Moved `steamgriddb_api_key` out of portable `games.json` into `%LOCALAPPDATA%\PrismDeck\sgdb_key.dpapi` encrypted via Windows DPAPI (`crypt32.dll` `CryptProtectData` / `CryptUnprotectData`, zero new crates). Legacy plaintext keys in `games.json` migrate automatically on first launch and are scrubbed immediately (`skip_serializing`).
+
+### Fixed
+- **Dock Menu Clipping (`Quit PrismDeck`) & Submenu `< Back` Shrink:** Set explicit `.default_size(...)` and distinct per-mode `egui::Area` IDs (`main`, `Glass Style & Blur...`, `SteamGridDB Key...`) so `egui`'s default `400.0` area height never locks `ScrollArea` and returning via `< Back` never re-clips. Widened dock menu inner width (`244.0 -> 268.0`), bumped `VP_HORIZ_H` (`520.0 -> 604.0`), added `.id_salt(area_id)` + `ScrollBarVisibility::AlwaysHidden` (mouse-wheel still scrolls if constrained), and tightened `Left`/`Right` anchor clamps (`215.0 -> 240.0`).
+- **DPI / Multi-Monitor Viewport Clamping:** Added `viewport_logical_for_work_area()` so nominal viewport dimensions never overflow high-DPI monitors (e.g. `1080p @ 150%` vertical dock) or narrow portrait secondary displays.
+- **Version Drift (`menus.rs` & `build.rs`):** Dock menu header now displays `env!("CARGO_PKG_VERSION")` instead of hardcoded `"v1.3.0"`, and `build.rs` derives `FILEVERSION`, `PRODUCTVERSION`, `FileVersion`, and `ProductVersion` dynamically from `CARGO_PKG_VERSION`.
+
+### Changed
+- **Evolved Diamond App Icon & Matching Banner (`assets/icon.svg`, `assets/prismdeck-logo.png`, `assets/prismdeck.ico`, `assets/prismdeck-banner.png`):** Asymmetric flat cyan/violet hand-cut prism facets, bold white incident beam, 3 spectrum rays (cyan, magenta, amber) landing on a matte dock pill over dark indigo with subtle grain (no glossy gradient). Regenerated all 9 Windows DPI sizes (`16..256px`) with a simplified bold small-size render at `16/20/24px`.
+- **Modular Architecture Refactor:** Split `src/main.rs` (`4,801 -> 61` lines) into `src/app.rs` and `src/ui/{mod,dock,menus,scan_picker,hud,helpers}.rs` with zero behavior change.
+
+### Added
+- **Storage & Viewport Unit Tests (`src/storage.rs`, `src/ui/helpers.rs`):** Offline tests covering save/load round-trip, `.bak` recovery (corrupt & missing main file), legacy API key migration/scrubbing, unknown-field tolerance, Windows DPAPI round-trip, and DPI/portrait viewport clamping.
+- **CI Safety Net (`.github/workflows/release.yml`):** Added blocking `cargo test --locked` and non-blocking `cargo clippy --all-targets --locked`.
+
 ## [1.3.0-beta.3] - 2026-12-29
 
 ### Added

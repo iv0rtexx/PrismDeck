@@ -1820,3 +1820,115 @@ fn decode_text_lossy(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).into_owned()
     }
 }
+
+#[repr(C)]
+struct DataBlob {
+    cb_data: u32,
+    pb_data: *mut u8,
+}
+
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+type CryptProtectDataFn = unsafe extern "system" fn(
+    *const DataBlob,
+    PCWSTR,
+    *const DataBlob,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    u32,
+    *mut DataBlob,
+) -> i32;
+
+type CryptUnprotectDataFn = unsafe extern "system" fn(
+    *const DataBlob,
+    *mut PWSTR,
+    *const DataBlob,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    u32,
+    *mut DataBlob,
+) -> i32;
+
+type LocalFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
+/// Encrypts bytes bound to the current Windows user account using DPAPI (`crypt32.dll`).
+/// Loaded dynamically so no extra crate dependencies or link flags are needed.
+pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    unsafe {
+        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
+        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let protect: CryptProtectDataFn =
+            std::mem::transmute(GetProcAddress(crypt, s!("CryptProtectData"))?);
+        let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
+
+        let mut input = DataBlob {
+            cb_data: u32::try_from(plaintext.len()).ok()?,
+            pb_data: plaintext.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = protect(
+            &mut input,
+            PCWSTR::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+        let result = slice.to_vec();
+        let _ = local_free(output.pb_data.cast());
+        Some(result)
+    }
+}
+
+/// Decrypts DPAPI ciphertext created by [`dpapi_protect`] for the current Windows user.
+pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    if ciphertext.is_empty() {
+        return None;
+    }
+    unsafe {
+        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
+        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let unprotect: CryptUnprotectDataFn =
+            std::mem::transmute(GetProcAddress(crypt, s!("CryptUnprotectData"))?);
+        let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
+
+        let mut input = DataBlob {
+            cb_data: u32::try_from(ciphertext.len()).ok()?,
+            pb_data: ciphertext.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let ok = unprotect(
+            &mut input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        );
+        if ok == 0 || output.pb_data.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+        let result = slice.to_vec();
+        let _ = local_free(output.pb_data.cast());
+        Some(result)
+    }
+}

@@ -1,0 +1,1429 @@
+use crate::app::{MenuMode, PrismDeckApp};
+use crate::cover_art;
+use crate::i18n::tr;
+use crate::icons;
+use crate::storage::{
+    format_playtime, guess_companion_launcher, remove_cached_icon, save_config, save_sgdb_key,
+    AppConfig, DockEdge, EntryCategory, GlassTheme, HotkeyConfig,
+};
+use crate::ui::helpers::{ease_out_cubic, egui_key_to_vk, is_vertical_edge, truncate_str};
+use crate::win_utils::{
+    apply_stream_visibility, browse_folder, browse_icon_file, focus_window, force_kill_by_exe_name,
+    open_data_folder, open_folder_path, open_install_folder, open_releases_page,
+    rebind_global_hotkey, set_autostart_enabled,
+};
+use egui::{
+    Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
+};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Instant;
+
+impl PrismDeckApp {
+    pub(crate) fn menu_anchor(&self, slot: Pos2) -> (Align2, Pos2) {
+        let (vp_w, vp_h) = self.vp_size();
+        let pill = self.current_pill_rect();
+        match self.dock_edge {
+            DockEdge::Bottom => {
+                let pad_x = 150.0_f32.min(vp_w * 0.45);
+                (Align2::CENTER_BOTTOM, Pos2::new(slot.x.clamp(pad_x, vp_w - pad_x), (pill.min.y - 10.0).clamp(24.0, vp_h - 24.0)))
+            }
+            DockEdge::Left => {
+                let pad_y = 240.0_f32.min(vp_h * 0.45);
+                (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 10.0, slot.y.clamp(pad_y, vp_h - pad_y)))
+            }
+            DockEdge::Right => {
+                let pad_y = 240.0_f32.min(vp_h * 0.45);
+                (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 10.0, slot.y.clamp(pad_y, vp_h - pad_y)))
+            }
+        }
+    }
+
+    pub(crate) fn menu_slide_offset(&self, t: f32) -> Vec2 {
+        let dist = (1.0 - t) * 14.0;
+        match self.dock_edge {
+            DockEdge::Bottom => Vec2::new(0.0, dist),
+            DockEdge::Left => Vec2::new(-dist, 0.0),
+            DockEdge::Right => Vec2::new(dist, 0.0),
+        }
+    }
+
+    pub(crate) fn glass_menu_style(&self) -> GlassMenuStyle {
+        let time = self.app_start.elapsed().as_secs_f32();
+        GlassMenuStyle::from_config(&self.config, time)
+    }
+
+    pub(crate) fn draw_dock_menu(&mut self, ctx: &Context) {
+        let Some(pos) = self.dock_menu_pos else {
+            return;
+        };
+        let just_opened = self.dock_menu_just_opened;
+        self.dock_menu_just_opened = false;
+
+        let mut keep_open = !self.dock_menu_closing;
+        let mut instant_close = false;
+        let mut menu_btn_clicked = false;
+        let mut switch_edge: Option<DockEdge> = None;
+        let mut new_theme: Option<GlassTheme> = None;
+
+        let eased = ease_out_cubic(self.dock_menu_anim.clamp(0.0, 1.0));
+        let (pivot, base_anchor) = self.menu_anchor(pos);
+        let anchor = base_anchor + self.menu_slide_offset(eased);
+        let (vp_w, vp_h) = self.vp_size();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
+        let max_scroll_h = match self.dock_edge {
+            DockEdge::Bottom => (base_anchor.y - 28.0).max(200.0),
+            DockEdge::Left | DockEdge::Right => (vp_h - 48.0).max(220.0),
+        };
+
+        let games_count = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game)
+            .count();
+        let launchers_count = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Launcher)
+            .count();
+        let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+        let last_played_entry = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game && e.last_played_unix.is_some())
+            .max_by_key(|e| e.last_played_unix.unwrap_or(0))
+            .map(|e| (e.id.clone(), e.title.clone()));
+
+        let area_id = if self.dock_menu_glass_mode {
+            "prismdeck_dock_menu_glass"
+        } else if self.dock_menu_sgdb_mode {
+            "prismdeck_dock_menu_sgdb"
+        } else {
+            "prismdeck_dock_menu_main"
+        };
+        let area_resp = egui::Area::new(egui::Id::new(area_id))
+            .pivot(pivot)
+            .fixed_pos(anchor)
+            .default_size(Vec2::new(290.0, max_scroll_h + 24.0))
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(eased);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                let frame_resp = Frame::new()
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(268.0);
+                        paint_glass_menu_sheen(ui, style.sheen);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt(area_id)
+                            .max_height(max_scroll_h)
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .show(ui, |ui| {
+                                if self.dock_menu_sgdb_mode {
+                                    let lang = self.config.language;
+                                    if menu_row(ui, &tr(lang, "< Back", "رجوع >"), "", style.muted) {
+                                        self.dock_menu_sgdb_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new(tr(lang, "SteamGridDB Cover Art (Opt-in)", "أغلفة SteamGridDB (اختياري)"))
+                                            .strong()
+                                            .size(12.0)
+                                            .color(style.text),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Offline until you click Fetch Art on a game.",
+                                            "بدون اتصال حتى تضغط جلب الغلاف للعبة.",
+                                        ))
+                                        .size(9.8)
+                                        .color(style.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    let key_set = !self.config.steamgriddb_api_key.trim().is_empty();
+                                    let status_txt = if key_set {
+                                        tr(lang, "Status: Set (encrypted locally)", "الحالة: محفوظ (مشفّر محلياً)")
+                                    } else {
+                                        tr(lang, "Status: Not set", "الحالة: غير مضبوط")
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(status_txt)
+                                            .size(10.0)
+                                            .color(if key_set {
+                                                Color32::from_rgb(110, 231, 183)
+                                            } else {
+                                                style.muted
+                                            }),
+                                    );
+                                    ui.add_space(3.0);
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(&mut self.sgdb_key_buf)
+                                            .password(true)
+                                            .hint_text(if key_set {
+                                                "Enter new key to replace"
+                                            } else {
+                                                "API Key from steamgriddb.com"
+                                            })
+                                            .desired_width(246.0),
+                                    );
+                                    if te.has_focus() {
+                                        menu_btn_clicked = true;
+                                    }
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(tr(
+                                            lang,
+                                            "Stored encrypted on this PC only - never share it.",
+                                            "يُحفظ مشفّراً على هذا الجهاز فقط - لا تشاركه.",
+                                        ))
+                                        .size(9.2)
+                                        .color(style.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if side_chip(ui, &tr(lang, "Save Key", "حفظ"), false, 122.0) {
+                                            let trimmed = self.sgdb_key_buf.trim().to_string();
+                                            match save_sgdb_key(&trimmed) {
+                                                Ok(()) => {
+                                                    self.config.steamgriddb_api_key = trimmed;
+                                                    self.sgdb_key_buf.clear();
+                                                    let _ = save_config(&self.config);
+                                                    self.toast = Some((
+                                                        tr(lang, "SteamGridDB key saved (DPAPI)", "تم حفظ المفتاح (مشفّر)"),
+                                                        Instant::now(),
+                                                    ));
+                                                    self.dock_menu_sgdb_mode = false;
+                                                }
+                                                Err(e) => {
+                                                    self.toast = Some((format!("Key save failed: {e}"), Instant::now()));
+                                                }
+                                            }
+                                            menu_btn_clicked = true;
+                                        }
+                                        if side_chip(ui, &tr(lang, "Clear", "مسح"), false, 120.0) {
+                                            let _ = save_sgdb_key("");
+                                            self.sgdb_key_buf.clear();
+                                            self.config.steamgriddb_api_key.clear();
+                                            let _ = save_config(&self.config);
+                                            self.toast = Some((
+                                                tr(lang, "SteamGridDB key cleared", "تم مسح المفتاح"),
+                                                Instant::now(),
+                                            ));
+                                            menu_btn_clicked = true;
+                                        }
+                                    });
+                                    return;
+                                }
+                                if self.dock_menu_glass_mode {
+                                    if menu_row(ui, "< Back", "", style.muted) {
+                                        self.dock_menu_glass_mode = false;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    glass_divider(ui);
+                                    ui.label(
+                                        egui::RichText::new("Glass Color & Style")
+                                            .strong()
+                                            .size(12.5)
+                                            .color(style.text),
+                                    );
+                                    ui.add_space(4.0);
+
+                                    for chunk in GlassTheme::ALL.chunks(3) {
+                                        ui.horizontal(|ui| {
+                                            for &theme in chunk {
+                                                let active = self.config.glass_theme == theme;
+                                                if theme_chip(ui, theme, self.config.glass_custom_hue, active, 82.0) {
+                                                    new_theme = Some(theme);
+                                                    menu_btn_clicked = true;
+                                                }
+                                            }
+                                        });
+                                    }
+
+                                    glass_divider(ui);
+                                    let mut changed = false;
+
+                                    ui.label(
+                                        egui::RichText::new(format!("Custom Hue: {:.0} deg", self.config.glass_custom_hue))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_custom_hue, 0.0..=360.0)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        self.config.glass_theme = GlassTheme::Custom;
+                                        if self.config.glass_tint < 0.28 {
+                                            self.config.glass_tint = 0.45;
+                                        }
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(format!("Color Tint: {:.0}%", self.config.glass_tint * 100.0))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_tint, 0.0..=0.85)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(format!("Blur Frost: {:.0}%", self.config.glass_frost * 100.0))
+                                            .size(10.5)
+                                            .color(style.muted),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut self.config.glass_frost, 0.15..=1.0)
+                                                .show_value(false),
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                        menu_btn_clicked = true;
+                                    }
+
+                                    if changed {
+                                        let _ = save_config(&self.config);
+                                        ctx.request_repaint();
+                                    }
+
+                                    glass_divider(ui);
+                                    if menu_row(ui, "Reset Glass", "Default", style.text) {
+                                        self.config.glass_theme = GlassTheme::Adaptive;
+                                        self.config.glass_custom_hue = 205.0;
+                                        self.config.glass_tint = 0.34;
+                                        self.config.glass_frost = 0.78;
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    return;
+                                }
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("PrismDeck")
+                                            .strong()
+                                            .size(13.0)
+                                            .color(style.title_accent),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("BETA")
+                                            .strong()
+                                            .size(9.0)
+                                            .color(Color32::from_rgb(250, 204, 21)),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "v{} | {}g / {}l / {}",
+                                                env!("CARGO_PKG_VERSION"),
+                                                games_count,
+                                                launchers_count,
+                                                format_playtime(total_secs)
+                                            ))
+                                            .size(9.5)
+                                            .color(style.muted),
+                                        );
+                                    });
+                                });
+                                glass_divider(ui);
+
+                                let lang = self.config.language;
+                                if menu_row(ui, &tr(lang, "Add Game / Launcher...", "إضافة لعبة أو مشغّل..."), "", style.text) {
+                                    self.pending_browse = true;
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+                                if menu_row(ui, &tr(lang, "Scan PC for Games...", "فحص الجهاز بحثاً عن الألعاب..."), &tr(lang, "All", "الكل"), style.scan_accent) {
+                                    self.run_library_scan(ctx);
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+                                if let Some((last_id, last_title)) = last_played_entry {
+                                    if menu_row(
+                                        ui,
+                                        &format!("{} {}", tr(lang, "Resume", "متابعة"), truncate_str(&last_title, 18)),
+                                        &tr(lang, "Last", "آخر"),
+                                        style.title_accent,
+                                    ) {
+                                        self.launch_game(&last_id, self.current_pill_rect().center());
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                }
+                                if games_count >= 2
+                                    && menu_row(ui, &tr(lang, "Surprise Me", "اختيار عشوائي"), &tr(lang, "Spin", "تدوير"), style.text)
+                                {
+                                    self.start_roulette();
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+
+                                glass_divider(ui);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Glass Color")
+                                            .size(10.0)
+                                            .color(style.muted),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            egui::RichText::new(self.config.glass_theme.label())
+                                                .size(10.0)
+                                                .color(style.text),
+                                        );
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.5;
+                                    for &theme in &[
+                                        GlassTheme::Adaptive,
+                                        GlassTheme::Aurora,
+                                        GlassTheme::Prism,
+                                        GlassTheme::Violet,
+                                        GlassTheme::Rose,
+                                        GlassTheme::Emerald,
+                                        GlassTheme::Amber,
+                                        GlassTheme::Frost,
+                                    ] {
+                                        let active = self.config.glass_theme == theme;
+                                        if color_swatch_dot(ui, theme, self.config.glass_custom_hue, active) {
+                                            new_theme = Some(theme);
+                                            menu_btn_clicked = true;
+                                        }
+                                    }
+                                });
+                                if menu_row(ui, &tr(lang, "Glass Style & Blur...", "لون الزجاج والتمويه..."), ">", style.text) {
+                                    self.dock_menu_glass_mode = true;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                let sgdb_hint = if self.config.steamgriddb_api_key.trim().is_empty() {
+                                    tr(lang, "Off", "معطّل")
+                                } else {
+                                    tr(lang, "On", "مفعّل")
+                                };
+                                if menu_row(ui, &tr(lang, "SteamGridDB Key...", "مفتاح SteamGridDB..."), &sgdb_hint, style.text) {
+                                    self.sgdb_key_buf.clear();
+                                    self.dock_menu_sgdb_mode = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    ctx.request_repaint();
+                                }
+
+                                glass_divider(ui);
+                                ui.horizontal(|ui| {
+                                    let w = 83.0;
+                                    if side_chip(ui, "Left", self.dock_edge == DockEdge::Left, w) {
+                                        switch_edge = Some(DockEdge::Left);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Bottom", self.dock_edge == DockEdge::Bottom, w) {
+                                        switch_edge = Some(DockEdge::Bottom);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, "Right", self.dock_edge == DockEdge::Right, w) {
+                                        switch_edge = Some(DockEdge::Right);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                });
+
+                                glass_divider(ui);
+                                let mut autostart_val = self.autostart_cached;
+                                if ui.checkbox(&mut autostart_val, egui::RichText::new("Start with Windows").color(style.text)).changed() {
+                                    if set_autostart_enabled(autostart_val).is_ok() {
+                                        self.autostart_cached = autostart_val;
+                                    }
+                                    menu_btn_clicked = true;
+                                }
+                                let mut stream_val = self.config.show_in_streams;
+                                if ui.checkbox(&mut stream_val, egui::RichText::new("Appear in Live Streams").color(style.text)).changed() {
+                                    self.config.show_in_streams = stream_val;
+                                    apply_stream_visibility(self.hwnd_raw.load(Ordering::Relaxed), stream_val);
+                                    if let Ok(mut s) = self.shared.lock() {
+                                        s.show_in_streams = stream_val;
+                                    }
+                                    self.capture_backdrop_now();
+                                    let _ = save_config(&self.config);
+                                    menu_btn_clicked = true;
+                                }
+                                let blur_hint = if self.config.show_in_streams {
+                                    "Live tab blur: PrintWindow (off = 4fps BitBlt)"
+                                } else {
+                                    "Live tab blur: 4fps BitBlt (hidden from streams)"
+                                };
+                                ui.label(
+                                    egui::RichText::new(blur_hint)
+                                        .size(9.5)
+                                        .color(style.muted),
+                                );
+
+                                // Customizable Global Hotkey Recorder
+                                if self.recording_hotkey {
+                                    ui.label(
+                                        egui::RichText::new("Press Ctrl/Alt/Shift + Key (Esc cancel)")
+                                            .size(10.5)
+                                            .color(Color32::from_rgb(250, 204, 21)),
+                                    );
+                                    let mut captured: Option<HotkeyConfig> = None;
+                                    let mut cancel = false;
+                                    ctx.input(|i| {
+                                        if i.key_pressed(egui::Key::Escape) {
+                                            cancel = true;
+                                        } else {
+                                            for ev in &i.events {
+                                                if let egui::Event::Key {
+                                                    key,
+                                                    pressed: true,
+                                                    repeat: false,
+                                                    modifiers,
+                                                    ..
+                                                } = ev
+                                                {
+                                                    if let Some(vk) = egui_key_to_vk(*key) {
+                                                        let is_fn = (0x70..=0x87).contains(&vk);
+                                                        if modifiers.ctrl || modifiers.alt || modifiers.shift || is_fn {
+                                                            captured = Some(HotkeyConfig {
+                                                                ctrl: modifiers.ctrl || modifiers.command,
+                                                                alt: modifiers.alt,
+                                                                shift: modifiers.shift,
+                                                                vk,
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+                                    if cancel {
+                                        self.recording_hotkey = false;
+                                        menu_btn_clicked = true;
+                                    } else if let Some(new_hk) = captured {
+                                        self.config.hotkey = new_hk;
+                                        self.recording_hotkey = false;
+                                        rebind_global_hotkey(new_hk);
+                                        let _ = save_config(&self.config);
+                                        self.toast = Some((
+                                            format!("Hotkey set to {}", new_hk.display()),
+                                            Instant::now(),
+                                        ));
+                                        menu_btn_clicked = true;
+                                    }
+                                } else {
+                                    let hk_label = format!("Hotkey: {}", self.config.hotkey.display());
+                                    let hint_txt = if self.hotkey_warning { "Busy!" } else { "Rebind" };
+                                    let hk_col = if self.hotkey_warning {
+                                        Color32::from_rgb(248, 113, 113)
+                                    } else {
+                                        style.text
+                                    };
+                                    if menu_row(ui, &hk_label, hint_txt, hk_col) {
+                                        self.recording_hotkey = true;
+                                        menu_btn_clicked = true;
+                                        focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                        ctx.request_repaint();
+                                    }
+                                }
+
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let w = 61.0;
+                                    if side_chip(ui, &tr(lang, "Data", "ملفات"), false, w) {
+                                        open_data_folder();
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, &tr(lang, "Updates", "تحديث"), false, w) {
+                                        open_releases_page();
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if side_chip(ui, &self.config.language.label(), false, w) {
+                                        self.config.language = self.config.language.toggle();
+                                        let _ = save_config(&self.config);
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    if side_chip(ui, &tr(lang, "Hide", "إخفاء"), false, w) {
+                                        self.set_open(false, ctx);
+                                        menu_btn_clicked = true;
+                                        instant_close = true;
+                                        keep_open = false;
+                                    }
+                                });
+
+                                glass_divider(ui);
+                                if menu_row(ui, &tr(lang, "Quit PrismDeck", "إغلاق PrismDeck"), "", Color32::from_rgb(248, 113, 113)) {
+                                    self.pending_quit = true;
+                                    menu_btn_clicked = true;
+                                    instant_close = true;
+                                    keep_open = false;
+                                }
+                                ui.add_space(2.0);
+                            });
+                    });
+                let _ = frame_resp;
+            });
+
+        if let Some(theme) = new_theme {
+            self.apply_glass_theme(theme, ctx);
+        }
+        if let Some(edge) = switch_edge {
+            self.switch_dock_edge(ctx, edge, None);
+        }
+        if !self.dock_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.recording_hotkey {
+                self.recording_hotkey = false;
+            } else if self.dock_menu_sgdb_mode {
+                self.dock_menu_sgdb_mode = false;
+            } else if self.dock_menu_glass_mode {
+                self.dock_menu_glass_mode = false;
+            } else {
+                keep_open = false;
+            }
+        }
+        if !just_opened
+            && !self.dock_menu_closing
+            && !menu_btn_clicked
+            && ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
+        {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.expand(4.0).contains(p) {
+                    keep_open = false;
+                }
+            }
+        }
+        if !keep_open {
+            if instant_close {
+                self.dock_menu_pos = None;
+                self.dock_menu_just_opened = false;
+                self.dock_menu_glass_mode = false;
+                self.dock_menu_closing = false;
+                self.dock_menu_anim = 0.0;
+                self.recording_hotkey = false;
+            } else if !self.dock_menu_closing {
+                self.dock_menu_closing = true;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn draw_entry_menu(&mut self, ctx: &Context) {
+        let Some(menu) = self.entry_menu.take() else {
+            return;
+        };
+        let Some(idx) = self.config.entries.iter().position(|e| e.id == menu.entry_id) else {
+            return;
+        };
+
+        let mut keep_open = !self.entry_menu_closing;
+        let mut instant_close = false;
+        let mut menu_btn_clicked = false;
+        let mut menu = menu;
+        let just_opened = menu.just_opened;
+        menu.just_opened = false;
+
+        let mut remove_id: Option<String> = None;
+        let mut reorder_dir: Option<isize> = None;
+        let mut dirty = false;
+
+        let eased = ease_out_cubic(self.entry_menu_anim.clamp(0.0, 1.0));
+        let (pivot, base_anchor) = self.menu_anchor(menu.pos);
+        let anchor = base_anchor + self.menu_slide_offset(eased);
+        let (vp_w, vp_h) = self.vp_size();
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let style = self.glass_menu_style();
+        let vertical = is_vertical_edge(self.dock_edge);
+
+        let mut launch_now_id: Option<String> = None;
+        let is_running = self.running_ids_cache.contains(&menu.entry_id);
+        let hwnd_owner = self.hwnd_raw.load(Ordering::Relaxed);
+
+        let area_resp = egui::Area::new(egui::Id::new("prismdeck_entry_menu"))
+            .pivot(pivot)
+            .fixed_pos(anchor)
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(eased);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                Frame::new()
+                    .fill(style.fill)
+                    .stroke(Stroke::new(1.0_f32, style.border))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(10))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: style.halo,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(232.0);
+                        paint_glass_menu_sheen(ui, style.sheen);
+                        let entry = &mut self.config.entries[idx];
+
+                        match menu.mode {
+                            MenuMode::Main => {
+                                ui.label(
+                                    egui::RichText::new(&entry.title)
+                                        .strong()
+                                        .size(13.0)
+                                        .color(Color32::from_rgb(242, 246, 255)),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}  |  {} launches",
+                                        format_playtime(entry.total_play_secs),
+                                        entry.launch_count
+                                    ))
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(142, 158, 190)),
+                                );
+                                glass_divider(ui);
+
+                                if is_running {
+                                    let kill_target = entry
+                                        .tracked_process
+                                        .clone()
+                                        .or_else(|| entry.exe_name.clone());
+                                    if let Some(exe) = kill_target {
+                                        if menu_row(ui, "Force Kill", "Running", Color32::from_rgb(248, 113, 113)) {
+                                            let _ = force_kill_by_exe_name(&exe);
+                                            menu_btn_clicked = true;
+                                            keep_open = false;
+                                        }
+                                    }
+                                } else if menu_row(ui, "Launch", "Click", Color32::from_rgb(125, 211, 252)) {
+                                    launch_now_id = Some(entry.id.clone());
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+
+                                if menu_row(ui, "Rename Icon...", "F2", Color32::from_rgb(230, 238, 252)) {
+                                    menu.mode = MenuMode::Rename;
+                                    menu.input_buf = entry.title.clone();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if menu_row(ui, "Open Install Folder", "", Color32::from_rgb(210, 222, 242)) {
+                                    if !open_install_folder(entry) {
+                                        self.toast = Some(("Install folder not found".to_string(), Instant::now()));
+                                    }
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+                                if let Some(ref save_d) = entry.save_dir {
+                                    if !save_d.trim().is_empty()
+                                        && menu_row(ui, "Open Save Folder", "", Color32::from_rgb(210, 222, 242))
+                                    {
+                                        if !open_folder_path(save_d) {
+                                            self.toast = Some(("Save folder not found".to_string(), Instant::now()));
+                                        }
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                }
+                                if menu_row(ui, "Options", ">", Color32::from_rgb(210, 222, 242)) {
+                                    menu.mode = MenuMode::Options;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                glass_divider(ui);
+                                if menu_row(ui, "Remove", "", Color32::from_rgb(248, 113, 113)) {
+                                    remove_id = Some(entry.id.clone());
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+                            }
+                            MenuMode::Options => {
+                                if menu_row(ui, "< Back", "", Color32::from_rgb(160, 178, 210)) {
+                                    menu.mode = MenuMode::Main;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                                glass_divider(ui);
+
+                                let toggle_label = match entry.category {
+                                    EntryCategory::Game => "Move to Launchers",
+                                    EntryCategory::Launcher => "Move to Games",
+                                };
+                                if menu_row(ui, toggle_label, "", Color32::from_rgb(230, 238, 252)) {
+                                    entry.category = match entry.category {
+                                        EntryCategory::Game => EntryCategory::Launcher,
+                                        EntryCategory::Launcher => EntryCategory::Game,
+                                    };
+                                    dirty = true;
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
+                                }
+                                if menu_row(ui, "Launch Arguments...", "", Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditArgs;
+                                    menu.input_buf = entry.args.clone();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if menu_row(ui, "Tracked Process (.exe)...", "", Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditTrackedExe;
+                                    menu.input_buf = entry.tracked_process.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if menu_row(ui, "Genre Tag...", "", Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditTag;
+                                    menu.input_buf = entry.tag.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                if menu_row(ui, "Save Folder...", "", Color32::from_rgb(220, 230, 246)) {
+                                    menu.mode = MenuMode::EditSaveDir;
+                                    menu.input_buf = entry.save_dir.clone().unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                let sweeper_hint = entry
+                                    .auto_close_launcher
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or("Off");
+                                if menu_row(
+                                    ui,
+                                    "Auto-close Launcher...",
+                                    sweeper_hint,
+                                    Color32::from_rgb(220, 230, 246),
+                                ) {
+                                    menu.mode = MenuMode::EditSweeper;
+                                    menu.input_buf = entry
+                                        .auto_close_launcher
+                                        .clone()
+                                        .or_else(|| guess_companion_launcher(entry).map(str::to_string))
+                                        .unwrap_or_default();
+                                    menu.just_entered_edit = true;
+                                    menu_btn_clicked = true;
+                                    focus_window(hwnd_owner);
+                                    ctx.request_repaint();
+                                }
+                                ui.horizontal(|ui| {
+                                    if side_chip(ui, "Custom Icon...", false, 78.0) {
+                                        if let Some(icon_file) = browse_icon_file(hwnd_owner) {
+                                            if let Some(extracted) = icons::apply_custom_icon(&entry.id, &icon_file) {
+                                                entry.accent_rgb = extracted.accent;
+                                                let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
+                                                self.textures.insert(entry.id.clone(), tex);
+                                                dirty = true;
+                                                self.toast = Some((
+                                                    format!("Updated icon for {}", entry.title),
+                                                    Instant::now(),
+                                                ));
+                                            }
+                                        }
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    if side_chip(ui, "Fetch Art", false, 68.0) {
+                                        let key = self.config.steamgriddb_api_key.clone();
+                                        if key.trim().is_empty() {
+                                            self.toast = Some((
+                                                "Add SteamGridDB API key in Dock Menu first".into(),
+                                                Instant::now(),
+                                            ));
+                                        } else {
+                                            let eid = entry.id.clone();
+                                            let title = entry.title.clone();
+                                            let slot = Arc::clone(&self.cover_art_result);
+                                            let ctx_bg = ctx.clone();
+                                            self.toast = Some((
+                                                format!("Fetching art for {title}..."),
+                                                Instant::now(),
+                                            ));
+                                            std::thread::spawn(move || {
+                                                let res = cover_art::fetch_cover_art(&title, &key);
+                                                if let Ok(mut g) = slot.lock() {
+                                                    *g = Some((eid, res));
+                                                }
+                                                ctx_bg.request_repaint();
+                                            });
+                                        }
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                    if side_chip(ui, "Reset", false, 58.0) {
+                                        let extracted = icons::extract_icon_fresh(entry);
+                                        entry.accent_rgb = extracted.accent;
+                                        let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
+                                        self.textures.insert(entry.id.clone(), tex);
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
+                                });
+                                glass_divider(ui);
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut entry.run_as_admin, "Admin").changed() {
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
+                                    if ui.checkbox(&mut entry.high_priority, "High CPU").changed() {
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let (prev_lbl, next_lbl) = if vertical {
+                                        ("Up", "Down")
+                                    } else {
+                                        ("Move Left", "Move Right")
+                                    };
+                                    if side_chip(ui, prev_lbl, false, 104.0) {
+                                        reorder_dir = Some(-1);
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
+                                    if side_chip(ui, next_lbl, false, 104.0) {
+                                        reorder_dir = Some(1);
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                    }
+                                });
+                                glass_divider(ui);
+                                if menu_row(ui, "Reset Playtime...", "", Color32::from_rgb(252, 211, 77)) {
+                                    menu.mode = MenuMode::ConfirmReset;
+                                    menu_btn_clicked = true;
+                                    ctx.request_repaint();
+                                }
+                            }
+                            MenuMode::Rename => {
+                                ui.label(egui::RichText::new("Rename Icon (Enter to save)").size(11.5).color(Color32::from_gray(205)));
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(196.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    te.request_focus();
+                                    let len = menu.input_buf.chars().count();
+                                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), te.id) {
+                                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                            egui::text::CCursor::new(0),
+                                            egui::text::CCursor::new(len),
+                                        )));
+                                        state.store(ui.ctx(), te.id);
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let t = menu.input_buf.trim();
+                                        if !t.is_empty() {
+                                            entry.title = t.to_string();
+                                            dirty = true;
+                                        }
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditArgs => {
+                                ui.label(egui::RichText::new("Launch Args (e.g. -dx11 -novid)").size(11.5).color(Color32::from_gray(190)));
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(196.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        entry.args = menu.input_buf.trim().to_string();
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditTrackedExe => {
+                                ui.label(egui::RichText::new("Process Name (e.g. Cyberpunk2077.exe)").size(11.5).color(Color32::from_gray(190)));
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(196.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.tracked_process = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_ascii_lowercase())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditTag => {
+                                ui.label(egui::RichText::new("Genre Tag (e.g. FPS, RPG, Co-op)").size(11.5).color(Color32::from_gray(190)));
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(196.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(self.hwnd_raw.load(Ordering::Relaxed));
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.tag = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditSaveDir => {
+                                ui.label(egui::RichText::new("Save / Config Folder").size(11.5).color(Color32::from_gray(190)));
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(204.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(folder) = browse_folder(hwnd_owner, "Select Save / Config Folder") {
+                                            menu.input_buf = folder.to_string_lossy().to_string();
+                                        }
+                                        menu_btn_clicked = true;
+                                    }
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.save_dir = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_string())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::EditSweeper => {
+                                ui.label(
+                                    egui::RichText::new("Auto-close Launcher 15s after exit")
+                                        .size(11.5)
+                                        .color(Color32::from_gray(205)),
+                                );
+                                ui.label(
+                                    egui::RichText::new("e.g. epicgameslauncher.exe, eadesktop.exe, upc.exe")
+                                        .size(9.5)
+                                        .color(Color32::from_rgb(138, 152, 182)),
+                                );
+                                let te = ui.add(egui::TextEdit::singleline(&mut menu.input_buf).desired_width(204.0));
+                                if menu.just_entered_edit {
+                                    menu.just_entered_edit = false;
+                                    focus_window(hwnd_owner);
+                                    te.request_focus();
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                        let val = menu.input_buf.trim();
+                                        entry.auto_close_launcher = if val.is_empty() {
+                                            None
+                                        } else {
+                                            Some(val.to_ascii_lowercase())
+                                        };
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Disable").clicked() {
+                                        entry.auto_close_launcher = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                            MenuMode::ConfirmReset => {
+                                ui.label(
+                                    egui::RichText::new(format!("Reset {} playtime?", entry.title))
+                                        .color(Color32::from_rgb(252, 211, 77)),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .button(egui::RichText::new("Confirm Reset").color(Color32::from_rgb(248, 113, 113)))
+                                        .clicked()
+                                    {
+                                        entry.total_play_secs = 0;
+                                        entry.last_played_unix = None;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
+
+        if !self.entry_menu_closing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            keep_open = false;
+        }
+        if !just_opened
+            && !self.entry_menu_closing
+            && !menu_btn_clicked
+            && (menu.mode == MenuMode::Main || menu.mode == MenuMode::Options)
+            && ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
+        {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.expand(4.0).contains(p) {
+                    keep_open = false;
+                }
+            }
+        }
+
+        if let Some(id) = launch_now_id {
+            instant_close = true;
+            self.launch_game(&id, menu.pos);
+        }
+
+        if let Some(dir) = reorder_dir {
+            let _ = self.move_entry_in_category(&menu.entry_id, dir);
+        }
+        if let Some(id) = remove_id {
+            instant_close = true;
+            self.config.entries.retain(|e| e.id != id);
+            self.textures.remove(&id);
+            remove_cached_icon(&id);
+            dirty = true;
+        }
+        if dirty {
+            let _ = save_config(&self.config);
+        }
+        if keep_open {
+            self.entry_menu = Some(menu);
+        } else if !instant_close {
+            self.entry_menu_closing = true;
+            self.entry_menu = Some(menu);
+            ctx.request_repaint();
+        } else {
+            self.entry_menu_closing = false;
+            self.entry_menu_anim = 0.0;
+        }
+    }
+}
+
+pub(crate) struct GlassMenuStyle {
+    pub(crate) fill: Color32,
+    pub(crate) border: Color32,
+    pub(crate) halo: Color32,
+    pub(crate) sheen: Color32,
+    pub(crate) text: Color32,
+    pub(crate) muted: Color32,
+    pub(crate) title_accent: Color32,
+    pub(crate) scan_accent: Color32,
+}
+
+impl GlassMenuStyle {
+    fn from_config(cfg: &AppConfig, time: f32) -> Self {
+        let theme = cfg.glass_theme;
+        let is_light = theme == GlassTheme::Frost;
+        let tint_rgb = if theme == GlassTheme::Aurora {
+            let phase = time * 0.55;
+            [
+                (phase.sin() * 0.35 + 0.55).clamp(0.0, 1.0),
+                ((phase + 2.09).sin() * 0.32 + 0.62).clamp(0.0, 1.0),
+                ((phase + 4.18).sin() * 0.32 + 0.68).clamp(0.0, 1.0),
+            ]
+        } else {
+            theme.rgb(cfg.glass_custom_hue)
+        };
+        let t_amt = if theme == GlassTheme::Adaptive {
+            0.08
+        } else {
+            cfg.glass_tint.clamp(0.18, 0.72) * 0.48
+        };
+        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mix = |a: f32, b: f32, k: f32| a * (1.0 - k) + b * k;
+
+        if is_light {
+            Self {
+                fill: Color32::from_rgba_unmultiplied(54, 68, 92, 228),
+                border: Color32::from_rgba_unmultiplied(240, 248, 255, 168),
+                halo: Color32::from_rgba_unmultiplied(210, 228, 255, 82),
+                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+                text: Color32::from_rgb(246, 250, 255),
+                muted: Color32::from_rgb(198, 212, 236),
+                title_accent: Color32::from_rgb(218, 236, 255),
+                scan_accent: Color32::from_rgb(167, 243, 208),
+            }
+        } else {
+            let base = [0.055_f32, 0.075, 0.128];
+            let fr = to_u8(mix(base[0], tint_rgb[0], t_amt));
+            let fg = to_u8(mix(base[1], tint_rgb[1], t_amt));
+            let fb = to_u8(mix(base[2], tint_rgb[2], t_amt));
+            let br = to_u8(mix(0.82, tint_rgb[0], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let bg = to_u8(mix(0.90, tint_rgb[1], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let bb = to_u8(mix(1.0, tint_rgb[2], if theme == GlassTheme::Adaptive { 0.0 } else { 0.62 }));
+            let hr = to_u8(tint_rgb[0]);
+            let hg = to_u8(tint_rgb[1]);
+            let hb = to_u8(tint_rgb[2]);
+            Self {
+                fill: Color32::from_rgba_unmultiplied(fr, fg, fb, 232),
+                border: Color32::from_rgba_unmultiplied(br, bg, bb, 108),
+                halo: Color32::from_rgba_unmultiplied(hr, hg, hb, if theme == GlassTheme::Adaptive { 55 } else { 80 }),
+                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                text: Color32::from_rgb(236, 244, 255),
+                muted: Color32::from_rgb(152, 168, 198),
+                title_accent: Color32::from_rgb(
+                    to_u8(mix(0.68, tint_rgb[0], 0.55)),
+                    to_u8(mix(0.88, tint_rgb[1], 0.55)),
+                    to_u8(mix(1.0, tint_rgb[2], 0.55)),
+                ),
+                scan_accent: Color32::from_rgb(167, 243, 208),
+            }
+        }
+    }
+}
+
+pub(crate) fn paint_glass_menu_sheen(ui: &egui::Ui, sheen: Color32) {
+    let rect = ui.max_rect().expand(6.0);
+    // Subtle translucent curved specular lip only at the top edge — never cuts across header text!
+    let soft_alpha = sheen.a().min(20);
+    let top_band = Rect::from_min_max(
+        Pos2::new(rect.min.x + 1.0, rect.min.y + 1.0),
+        Pos2::new(rect.max.x - 1.0, (rect.min.y + 14.0).min(rect.max.y)),
+    );
+    ui.painter().rect_filled(
+        top_band,
+        CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+        Color32::from_rgba_unmultiplied(sheen.r(), sheen.g(), sheen.b(), soft_alpha),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(rect.min.x + 18.0, rect.min.y + 0.5), Pos2::new(rect.max.x - 18.0, rect.min.y + 0.5)],
+        Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58)),
+    );
+}
+
+pub(crate) fn glass_divider(ui: &mut egui::Ui) {
+    ui.add_space(3.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, 30));
+    ui.add_space(3.0);
+}
+
+pub(crate) fn menu_row(ui: &mut egui::Ui, label: &str, hint: &str, color: Color32) -> bool {
+    let desired = Vec2::new(ui.available_width(), 21.5);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+        );
+    }
+    ui.painter().text(
+        Pos2::new(rect.min.x + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(11.8),
+        color,
+    );
+    if !hint.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.max.x - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            hint,
+            FontId::proportional(10.0),
+            Color32::from_rgb(138, 154, 184),
+        );
+    }
+    resp.clicked()
+}
+
+pub(crate) fn color_swatch_dot(ui: &mut egui::Ui, theme: GlassTheme, custom_hue: f32, active: bool) -> bool {
+    let size = 21.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let c = rect.center();
+    let r = if active {
+        8.6
+    } else if resp.hovered() {
+        8.2
+    } else {
+        7.4
+    };
+    if theme == GlassTheme::Aurora {
+        ui.painter().circle_filled(c, r, Color32::from_rgb(96, 165, 250));
+        ui.painter().circle_filled(Pos2::new(c.x + r * 0.25, c.y + r * 0.2), r * 0.62, Color32::from_rgb(232, 121, 249));
+        ui.painter().circle_filled(Pos2::new(c.x - r * 0.28, c.y - r * 0.22), r * 0.45, Color32::from_rgb(56, 224, 210));
+    } else if theme == GlassTheme::Adaptive {
+        ui.painter().circle_filled(c, r, Color32::from_rgb(42, 54, 78));
+        ui.painter().circle_filled(Pos2::new(c.x - 1.5, c.y - 1.5), r * 0.48, Color32::from_rgb(180, 200, 232));
+    } else {
+        let rgb = theme.swatch_rgb(custom_hue);
+        ui.painter().circle_filled(c, r, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    }
+    let stroke = if active {
+        Stroke::new(1.8_f32, Color32::WHITE)
+    } else if resp.hovered() {
+        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70))
+    };
+    ui.painter().circle_stroke(c, r, stroke);
+    resp.on_hover_text(theme.label()).clicked()
+}
+
+pub(crate) fn theme_chip(ui: &mut egui::Ui, theme: GlassTheme, custom_hue: f32, active: bool, width: f32) -> bool {
+    let rgb = theme.swatch_rgb(custom_hue);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let fill = if active {
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 78)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    };
+    let stroke_col = if active {
+        Color32::from_rgba_unmultiplied(rgb[0].max(160), rgb[1].max(160), rgb[2].max(160), 220)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0_f32, stroke_col), StrokeKind::Inside);
+    ui.painter().circle_filled(
+        Pos2::new(rect.min.x + 11.0, rect.center().y),
+        4.2,
+        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+    );
+    ui.painter().text(
+        Pos2::new(rect.min.x + 20.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        theme.label(),
+        FontId::proportional(10.8),
+        if active {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(206, 220, 242)
+        },
+    );
+    resp.clicked()
+}
+
+pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let fill = if active {
+        Color32::from_rgba_unmultiplied(56, 189, 248, 72)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 30)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    };
+    let stroke_col = if active {
+        Color32::from_rgba_unmultiplied(125, 211, 252, 180)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(7), Stroke::new(1.0_f32, stroke_col), StrokeKind::Inside);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(11.0),
+        if active {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(200, 214, 238)
+        },
+    );
+    resp.clicked()
+}
