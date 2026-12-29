@@ -137,7 +137,7 @@ Push a tag like `v1.0.0` to trigger [`.github/workflows/release.yml`](.github/wo
 
 ## Security & Verification
 
-PrismDeck is **100% local, offline, and open source** — you can audit every line of Rust or compile it yourself from source. It makes zero network requests, collects no telemetry, and stores everything beside the executable (`games.json`, `games.json.bak`, and `icon_cache/`).
+PrismDeck is **100% local, offline, and open source** — you can audit every line of Rust or compile it yourself from source. It makes zero network requests, collects no telemetry, keeps `games.json` / `games.json.bak` beside the executable, and stores its rebuildable icon cache cleanly under `%LOCALAPPDATA%\PrismDeck\icon_cache`.
 
 To verify a downloaded `PrismDeck.exe`:
 

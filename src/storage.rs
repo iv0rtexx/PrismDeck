@@ -310,8 +310,37 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn icon_cache_dir() -> PathBuf {
-    let dir = exe_dir().join("icon_cache");
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| base.join("PrismDeck").join("icon_cache"))
+        .unwrap_or_else(|| exe_dir().join("icon_cache"));
     let _ = fs::create_dir_all(&dir);
+
+    // One-time seamless migration from legacy .\icon_cache beside the executable
+    let legacy = exe_dir().join("icon_cache");
+    if legacy != dir && legacy.is_dir() {
+        if let Ok(entries) = fs::read_dir(&legacy) {
+            for ent in entries.flatten() {
+                let src = ent.path();
+                if src.is_file() {
+                    if let Some(name) = src.file_name() {
+                        let dst = dir.join(name);
+                        if !dst.exists() {
+                            if fs::rename(&src, &dst).is_err() {
+                                if fs::copy(&src, &dst).is_ok() {
+                                    let _ = fs::remove_file(&src);
+                                }
+                            }
+                        } else {
+                            let _ = fs::remove_file(&src);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir(&legacy);
+    }
+
     dir
 }
 
