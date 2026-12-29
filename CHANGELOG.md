@@ -2,6 +2,18 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.3] - 2026-12-29
+
+### Added
+- **Capped-Pill Scrolling:** Pill length stays capped (`580px` horizontal / `520px` vertical) so large game libraries scroll smoothly with mouse wheel, clickable vector `‹` / `›` chevrons, and a subtle hairline progress thumb.
+- **Xbox / XInput Controller Navigation (`src/gamepad.rs`):** Zero-dependency dynamic `xinput1_4.dll` listener (`1.5s` sleep when disconnected). Toggle with **`LB + RB + View`**, navigate with D-pad / Left Stick (auto-scroll + focus ring), launch with **`A`**, close with **`B`**, and spin Roulette with **`Y`**.
+- **Arabic & English Localization (`src/i18n.rs`):** Toggle **`EN` / `العربية`** inside the dock menu. Uses Windows system font fallback (`Segoe UI` → `Tahoma` → `Arial`) plus pure-Rust Arabic contextual glyph shaping and RTL reordering (preserving Latin/numeric runs LTR).
+- **Opt-In SteamGridDB Cover Art (`src/cover_art.rs`):** Zero background calls and zero extra crates (`winhttp.dll`). Add your own API key in **Dock Menu → SteamGridDB Key...** and click **Fetch Art** in an entry's `Options` menu.
+- **WinGet Manifests & Issue Templates:** Added WinGet `1.6.0` portable manifests (`winget/manifests/i/iv0rtexx/PrismDeck/`) and structured YAML bug/feature forms (`.github/ISSUE_TEMPLATE/`).
+
+### Changed
+- **README & Real 8s Demo GIF:** Embedded `docs/preview-demo.gif` above the fold, trimmed marketing adjectives, added a factual comparison table (PrismDeck vs Winstep Nexus, Rainmeter, Playnite), honest DPI/multi-monitor test notes, and a concise roadmap.
+
 ## [1.3.0-beta.2] - 2026-12-29
 
 ### Fixed
