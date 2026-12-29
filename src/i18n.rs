@@ -24,6 +24,10 @@ impl Language {
             Language::Ar => Language::En,
         }
     }
+
+    pub fn is_rtl(self) -> bool {
+        self == Language::Ar
+    }
 }
 
 /// Loads a Windows system font with Arabic glyph coverage (Segoe UI -> Tahoma -> Arial)
@@ -295,6 +299,24 @@ mod tests {
         assert!(s.chars().any(|c| ('\u{FE80}'..='\u{FEFC}').contains(&c)));
         let mixed = shape_rtl("تشغيل Steam");
         assert!(mixed.contains("Steam"));
+    }
+
+    #[test]
+    fn shapes_lam_alef_ligatures_and_mirrors_brackets() {
+        let la = shape_rtl("لا يوجد تطابق");
+        assert!(la.chars().any(|c| matches!(c, '\u{FEFB}' | '\u{FEFC}')));
+        let opt = shape_rtl("أغلفة (اختياري)");
+        assert!(opt.contains('(') && opt.contains(')'));
+    }
+
+    #[test]
+    fn preserves_shortcuts_numbers_and_multiline() {
+        let hk = shape_rtl("الاختصار: Alt+G\nيد التحكم: LB+RB+View 100%");
+        let lines: Vec<&str> = hk.split('\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("Alt+G"));
+        assert!(lines[1].contains("LB+RB+View"));
+        assert!(lines[1].contains("100%"));
     }
 
     #[test]

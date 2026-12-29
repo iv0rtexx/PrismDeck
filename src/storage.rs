@@ -90,18 +90,19 @@ impl GlassTheme {
         GlassTheme::Custom,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            GlassTheme::Adaptive => "Auto",
-            GlassTheme::Aurora => "Aurora",
-            GlassTheme::Prism => "Cyan",
-            GlassTheme::Violet => "Violet",
-            GlassTheme::Rose => "Rose",
-            GlassTheme::Emerald => "Mint",
-            GlassTheme::Amber => "Gold",
-            GlassTheme::Frost => "Frost",
-            GlassTheme::Custom => "Custom",
-        }
+    pub fn label_for(self, lang: crate::i18n::Language) -> String {
+        let (en, ar) = match self {
+            GlassTheme::Adaptive => ("Auto", "تلقائي"),
+            GlassTheme::Aurora => ("Aurora", "أورورا"),
+            GlassTheme::Prism => ("Cyan", "سماوي"),
+            GlassTheme::Violet => ("Violet", "بنفسجي"),
+            GlassTheme::Rose => ("Rose", "وردي"),
+            GlassTheme::Emerald => ("Mint", "نعناعي"),
+            GlassTheme::Amber => ("Gold", "ذهبي"),
+            GlassTheme::Frost => ("Frost", "جليدي"),
+            GlassTheme::Custom => ("Custom", "مخصّص"),
+        };
+        crate::i18n::tr(lang, en, ar)
     }
 
     pub fn rgb(self, custom_hue: f32) -> [f32; 3] {
@@ -237,6 +238,13 @@ pub fn guess_companion_launcher(entry: &GameEntry) -> Option<&'static str> {
     }
 }
 
+/// Default gamepad summon combo bitmask: LB/L1/L (0x0100) + RB/R1/R (0x0200) + View/Create/Minus (0x0020).
+pub const DEFAULT_GAMEPAD_SUMMON_MASK: u16 = 0x0320;
+
+fn default_gamepad_summon_mask() -> u16 {
+    DEFAULT_GAMEPAD_SUMMON_MASK
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -247,6 +255,8 @@ pub struct AppConfig {
     pub show_in_streams: bool,
     #[serde(default)]
     pub hotkey: HotkeyConfig,
+    #[serde(default = "default_gamepad_summon_mask")]
+    pub gamepad_summon_mask: u16,
     #[serde(default)]
     pub glass_theme: GlassTheme,
     #[serde(default = "default_custom_hue")]
@@ -270,6 +280,7 @@ impl Default for AppConfig {
             bottom_anchor: None,
             show_in_streams: true,
             hotkey: HotkeyConfig::default(),
+            gamepad_summon_mask: DEFAULT_GAMEPAD_SUMMON_MASK,
             glass_theme: GlassTheme::Adaptive,
             glass_custom_hue: 205.0,
             glass_tint: 0.34,
@@ -582,30 +593,36 @@ pub fn format_session_timer(secs: u64) -> String {
     }
 }
 
-pub fn format_last_played(last_unix: Option<u64>, is_running: bool) -> String {
+pub fn format_last_played_lang(
+    last_unix: Option<u64>,
+    is_running: bool,
+    lang: crate::i18n::Language,
+) -> String {
     if is_running {
-        return "Playing now".to_string();
+        return crate::i18n::tr(lang, "Playing now", "قيد اللعب الآن");
     }
     let Some(ts) = last_unix else {
-        return "Never played".to_string();
+        return crate::i18n::tr(lang, "Never played", "لم تُلعب بعد");
     };
     let now = now_unix();
-    if now <= ts {
-        return "Just now".to_string();
+    if now <= ts || now - ts < 60 {
+        return crate::i18n::tr(lang, "Just now", "الآن");
     }
     let diff = now - ts;
-    if diff < 60 {
-        "Just now".to_string()
-    } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
+    if diff < 3600 {
+        let m = diff / 60;
+        crate::i18n::tr(lang, &format!("{m}m ago"), &format!("قبل {m} د"))
     } else if diff < 86_400 {
-        format!("{}h ago", diff / 3600)
+        let h = diff / 3600;
+        crate::i18n::tr(lang, &format!("{h}h ago"), &format!("قبل {h} س"))
     } else if diff < 172_800 {
-        "Yesterday".to_string()
+        crate::i18n::tr(lang, "Yesterday", "أمس")
     } else if diff < 2_592_000 {
-        format!("{}d ago", diff / 86_400)
+        let d = diff / 86_400;
+        crate::i18n::tr(lang, &format!("{d}d ago"), &format!("قبل {d} ي"))
     } else {
-        format!("{}mo ago", diff / 2_592_000)
+        let mo = diff / 2_592_000;
+        crate::i18n::tr(lang, &format!("{mo}mo ago"), &format!("قبل {mo} ش"))
     }
 }
 
@@ -768,8 +785,20 @@ mod tests {
         fs::write(&cfg_path, fixture).expect("write fixture");
         let loaded = load_config_from(&cfg_path);
         assert_eq!(loaded.dock_edge, DockEdge::Left);
+        assert_eq!(loaded.gamepad_summon_mask, DEFAULT_GAMEPAD_SUMMON_MASK);
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].title, "Unknown Proof");
+    }
+
+    #[test]
+    fn gamepad_summon_mask_round_trips() {
+        let tmp = TempDir::new("pad_mask");
+        let cfg_path = tmp.0.join("games.json");
+        let mut cfg = sample_config();
+        cfg.gamepad_summon_mask = 0x0100 | 0x0200; // LB+RB
+        save_config_to(&cfg_path, &cfg).expect("save should succeed");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.gamepad_summon_mask, 0x0300);
     }
 
     #[test]

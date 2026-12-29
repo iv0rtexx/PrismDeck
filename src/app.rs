@@ -1,5 +1,5 @@
 use crate::capture::{self, BgThreadHandles};
-use crate::gamepad::{self, GamepadAction};
+use crate::gamepad::{self, GamepadAction, GamepadBridge};
 use crate::i18n;
 use crate::icons;
 use crate::liquid_glass::{capture_screen_rect_rgba, BackdropFrame, LiquidGlassRenderer};
@@ -124,7 +124,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) scan_filter: String,
     pub(crate) scan_picker_focus: bool,
     pub(crate) scanning_pc: Arc<AtomicBool>,
-    pub(crate) gamepad_queue: Arc<Mutex<Vec<GamepadAction>>>,
+    pub(crate) gamepad: GamepadBridge,
     pub(crate) is_open_flag: Arc<AtomicBool>,
     pub(crate) is_vertical_flag: Arc<AtomicBool>,
     pub(crate) gamepad_focus_idx: Option<usize>,
@@ -341,14 +341,14 @@ impl PrismDeckApp {
             ctx: cc.egui_ctx.clone(),
         });
         let now = Instant::now();
-        let gamepad_queue: Arc<Mutex<Vec<GamepadAction>>> = Arc::new(Mutex::new(Vec::new()));
+        let gamepad = GamepadBridge::new(config.gamepad_summon_mask);
         let is_open_flag = Arc::new(AtomicBool::new(true));
         let is_vertical_flag = Arc::new(AtomicBool::new(is_vertical_edge(edge)));
         gamepad::start_gamepad_thread(
             Arc::clone(&is_open_flag),
             Arc::clone(&is_vertical_flag),
             Arc::clone(&hwnd_raw),
-            Arc::clone(&gamepad_queue),
+            gamepad.clone(),
             cc.egui_ctx.clone(),
         );
         let sgdb_key_buf = String::new();
@@ -386,7 +386,7 @@ impl PrismDeckApp {
             scan_filter: String::new(),
             scan_picker_focus: false,
             scanning_pc: Arc::new(AtomicBool::new(false)),
-            gamepad_queue,
+            gamepad,
             is_open_flag,
             is_vertical_flag,
             gamepad_focus_idx: None,
@@ -1389,9 +1389,36 @@ impl eframe::App for PrismDeckApp {
             ctx.request_repaint();
         }
 
-        // Drain XInput gamepad actions (LB+RB+Back summon, D-pad/stick nav, A launch, B close, Y spin)
+        // Drain captured gamepad summon combo (from combo recorder)
+        let captured_pad = self
+            .gamepad
+            .captured_combo
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(new_mask) = captured_pad {
+            self.config.gamepad_summon_mask = new_mask;
+            let _ = save_config(&self.config);
+            let fam = self
+                .gamepad
+                .connected_family
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .unwrap_or(gamepad::ControllerFamily::Xbox);
+            let combo_str = fam.format_combo(new_mask);
+            let lang = self.config.language;
+            self.toast = Some((
+                format!("{} {combo_str}", i18n::tr(lang, "Gamepad combo:", "اختصار اليد:")),
+                Instant::now(),
+            ));
+            ctx.request_repaint();
+        }
+
+        // Drain multi-controller actions (XInput Xbox + HID PlayStation / Switch Pro / Generic)
         let gp_actions: Vec<GamepadAction> = self
-            .gamepad_queue
+            .gamepad
+            .queue
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
@@ -1560,6 +1587,8 @@ impl eframe::App for PrismDeckApp {
                 self.dock_menu_glass_mode = false;
                 self.dock_menu_sgdb_mode = false;
                 self.recording_hotkey = false;
+                self.gamepad.recording_combo.store(false, Ordering::Relaxed);
+                self.gamepad.preview_combo.store(0, Ordering::Relaxed);
             }
         } else {
             self.dock_menu_anim = 0.0;

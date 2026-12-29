@@ -1928,6 +1928,7 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+
 /// Decrypts DPAPI ciphertext created by [`dpapi_protect`] for the current Windows user.
 pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
     use windows::core::s;
@@ -1967,5 +1968,622 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
         let result = slice.to_vec();
         let _ = local_free(output.pb_data.cast());
         Some(result)
+    }
+}
+
+/// Zero-dependency dynamic Windows HID gamepad backend (`hid.dll` + `setupapi.dll` + `kernel32.dll`).
+///
+/// Supports Sony DualShock 4 (`0x054C`), DualSense / DualSense Edge (`0x054C`),
+/// Nintendo Switch Pro Controller (`0x057E:0x2009`), and generic USB/BT DirectInput HID gamepads
+/// via overlapped `ReadFile` without adding any crates. All `unsafe` FFI stays inside `win_utils.rs`.
+pub(crate) mod hid_gamepad {
+    use core::ffi::c_void;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{s, w, GUID};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum HidKind {
+        DualShock4,
+        DualSense,
+        SwitchPro,
+        Generic,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SpDeviceInterfaceData {
+        cb_size: u32,
+        interface_class_guid: GUID,
+        flags: u32,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HiddAttributes {
+        size: u32,
+        vendor_id: u16,
+        product_id: u16,
+        version_number: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct HidpCaps {
+        usage: u16,
+        usage_page: u16,
+        input_report_byte_length: u16,
+        output_report_byte_length: u16,
+        feature_report_byte_length: u16,
+        reserved: [u16; 17],
+        number_link_collection_nodes: u16,
+        number_input_button_caps: u16,
+        number_input_value_caps: u16,
+        number_input_data_indices: u16,
+        number_output_button_caps: u16,
+        number_output_value_caps: u16,
+        number_output_data_indices: u16,
+        number_feature_button_caps: u16,
+        number_feature_value_caps: u16,
+        number_feature_data_indices: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut c_void,
+    }
+
+    type FarProc = unsafe extern "system" fn() -> isize;
+    type HidDGetHidGuidFn = unsafe extern "system" fn(*mut GUID);
+    type HidDGetAttributesFn = unsafe extern "system" fn(*mut c_void, *mut HiddAttributes) -> u8;
+    type HidDGetPreparsedDataFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> u8;
+    type HidDFreePreparsedDataFn = unsafe extern "system" fn(*mut c_void) -> u8;
+    type HidPGetCapsFn = unsafe extern "system" fn(*mut c_void, *mut HidpCaps) -> i32;
+    type HidPGetUsagesFn = unsafe extern "system" fn(
+        i32,
+        u16,
+        u16,
+        *mut u16,
+        *mut u32,
+        *mut c_void,
+        *const u8,
+        u32,
+    ) -> i32;
+    type HidPGetUsageValueFn = unsafe extern "system" fn(
+        i32,
+        u16,
+        u16,
+        u16,
+        *mut u32,
+        *mut c_void,
+        *const u8,
+        u32,
+    ) -> i32;
+
+    type SetupDiGetClassDevsWFn =
+        unsafe extern "system" fn(*const GUID, *const u16, *mut c_void, u32) -> *mut c_void;
+    type SetupDiEnumDeviceInterfacesFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const c_void,
+        *const GUID,
+        u32,
+        *mut SpDeviceInterfaceData,
+    ) -> i32;
+    type SetupDiGetDeviceInterfaceDetailWFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const SpDeviceInterfaceData,
+        *mut c_void,
+        u32,
+        *mut u32,
+        *mut c_void,
+    ) -> i32;
+    type SetupDiDestroyDeviceInfoListFn = unsafe extern "system" fn(*mut c_void) -> i32;
+
+    type CreateFileWFn = unsafe extern "system" fn(
+        *const u16,
+        u32,
+        u32,
+        *const c_void,
+        u32,
+        u32,
+        *mut c_void,
+    ) -> *mut c_void;
+    type ReadFileFn = unsafe extern "system" fn(
+        *mut c_void,
+        *mut u8,
+        u32,
+        *mut u32,
+        *mut Overlapped,
+    ) -> i32;
+    type CloseHandleFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type CreateEventWFn = unsafe extern "system" fn(*const c_void, i32, i32, *const u16) -> *mut c_void;
+    type ResetEventFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type WaitForSingleObjectFn = unsafe extern "system" fn(*mut c_void, u32) -> u32;
+    type GetOverlappedResultFn =
+        unsafe extern "system" fn(*mut c_void, *const Overlapped, *mut u32, i32) -> i32;
+    type CancelIoFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type GetLastErrorFn = unsafe extern "system" fn() -> u32;
+
+    const DIGCF_PRESENT: u32 = 0x02;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x10;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_SHARE_READ: u32 = 0x01;
+    const FILE_SHARE_WRITE: u32 = 0x02;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    const ERROR_IO_PENDING: u32 = 997;
+    const WAIT_OBJECT_0: u32 = 0;
+    const INVALID_HANDLE: isize = -1;
+    const HIDP_INPUT: i32 = 0;
+    const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
+
+    pub(crate) struct HidApi {
+        get_hid_guid: HidDGetHidGuidFn,
+        get_attrs: HidDGetAttributesFn,
+        get_preparsed: HidDGetPreparsedDataFn,
+        free_preparsed: HidDFreePreparsedDataFn,
+        get_caps: HidPGetCapsFn,
+        get_usages: HidPGetUsagesFn,
+        get_usage_value: HidPGetUsageValueFn,
+        di_get_devs: SetupDiGetClassDevsWFn,
+        di_enum: SetupDiEnumDeviceInterfacesFn,
+        di_detail: SetupDiGetDeviceInterfaceDetailWFn,
+        di_destroy: SetupDiDestroyDeviceInfoListFn,
+        create_file: CreateFileWFn,
+        read_file: ReadFileFn,
+        close_handle: CloseHandleFn,
+        create_event: CreateEventWFn,
+        reset_event: ResetEventFn,
+        wait_single: WaitForSingleObjectFn,
+        get_overlapped: GetOverlappedResultFn,
+        cancel_io: CancelIoFn,
+        get_last_error: GetLastErrorFn,
+    }
+
+    // Function pointers resolved from system DLLs are thread-safe to retain.
+    unsafe impl Send for HidApi {}
+
+    impl HidApi {
+        pub(crate) fn load() -> Option<Self> {
+            unsafe {
+                let hid = LoadLibraryW(w!("hid.dll")).ok()?;
+                let setup = LoadLibraryW(w!("setupapi.dll")).ok()?;
+                let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+                Some(Self {
+                    get_hid_guid: std::mem::transmute::<FarProc, HidDGetHidGuidFn>(GetProcAddress(
+                        hid,
+                        s!("HidD_GetHidGuid"),
+                    )?),
+                    get_attrs: std::mem::transmute::<FarProc, HidDGetAttributesFn>(GetProcAddress(
+                        hid,
+                        s!("HidD_GetAttributes"),
+                    )?),
+                    get_preparsed: std::mem::transmute::<FarProc, HidDGetPreparsedDataFn>(
+                        GetProcAddress(hid, s!("HidD_GetPreparsedData"))?,
+                    ),
+                    free_preparsed: std::mem::transmute::<FarProc, HidDFreePreparsedDataFn>(
+                        GetProcAddress(hid, s!("HidD_FreePreparsedData"))?,
+                    ),
+                    get_caps: std::mem::transmute::<FarProc, HidPGetCapsFn>(GetProcAddress(
+                        hid,
+                        s!("HidP_GetCaps"),
+                    )?),
+                    get_usages: std::mem::transmute::<FarProc, HidPGetUsagesFn>(GetProcAddress(
+                        hid,
+                        s!("HidP_GetUsages"),
+                    )?),
+                    get_usage_value: std::mem::transmute::<FarProc, HidPGetUsageValueFn>(
+                        GetProcAddress(hid, s!("HidP_GetUsageValue"))?,
+                    ),
+                    di_get_devs: std::mem::transmute::<FarProc, SetupDiGetClassDevsWFn>(
+                        GetProcAddress(setup, s!("SetupDiGetClassDevsW"))?,
+                    ),
+                    di_enum: std::mem::transmute::<FarProc, SetupDiEnumDeviceInterfacesFn>(
+                        GetProcAddress(setup, s!("SetupDiEnumDeviceInterfaces"))?,
+                    ),
+                    di_detail: std::mem::transmute::<FarProc, SetupDiGetDeviceInterfaceDetailWFn>(
+                        GetProcAddress(setup, s!("SetupDiGetDeviceInterfaceDetailW"))?,
+                    ),
+                    di_destroy: std::mem::transmute::<FarProc, SetupDiDestroyDeviceInfoListFn>(
+                        GetProcAddress(setup, s!("SetupDiDestroyDeviceInfoList"))?,
+                    ),
+                    create_file: std::mem::transmute::<FarProc, CreateFileWFn>(GetProcAddress(
+                        kern,
+                        s!("CreateFileW"),
+                    )?),
+                    read_file: std::mem::transmute::<FarProc, ReadFileFn>(GetProcAddress(
+                        kern,
+                        s!("ReadFile"),
+                    )?),
+                    close_handle: std::mem::transmute::<FarProc, CloseHandleFn>(GetProcAddress(
+                        kern,
+                        s!("CloseHandle"),
+                    )?),
+                    create_event: std::mem::transmute::<FarProc, CreateEventWFn>(GetProcAddress(
+                        kern,
+                        s!("CreateEventW"),
+                    )?),
+                    reset_event: std::mem::transmute::<FarProc, ResetEventFn>(GetProcAddress(
+                        kern,
+                        s!("ResetEvent"),
+                    )?),
+                    wait_single: std::mem::transmute::<FarProc, WaitForSingleObjectFn>(
+                        GetProcAddress(kern, s!("WaitForSingleObject"))?,
+                    ),
+                    get_overlapped: std::mem::transmute::<FarProc, GetOverlappedResultFn>(
+                        GetProcAddress(kern, s!("GetOverlappedResult"))?,
+                    ),
+                    cancel_io: std::mem::transmute::<FarProc, CancelIoFn>(GetProcAddress(
+                        kern,
+                        s!("CancelIo"),
+                    )?),
+                    get_last_error: std::mem::transmute::<FarProc, GetLastErrorFn>(GetProcAddress(
+                        kern,
+                        s!("GetLastError"),
+                    )?),
+                })
+            }
+        }
+    }
+
+    pub(crate) struct HidDevice {
+        handle: *mut c_void,
+        event: *mut c_void,
+        preparsed: *mut c_void,
+        kind: HidKind,
+        report_len: usize,
+        read_buf: Vec<u8>,
+        pending: bool,
+        overlapped: Overlapped,
+        close_handle: CloseHandleFn,
+        free_preparsed: HidDFreePreparsedDataFn,
+        cancel_io: CancelIoFn,
+    }
+
+    unsafe impl Send for HidDevice {}
+
+    impl Drop for HidDevice {
+        fn drop(&mut self) {
+            unsafe {
+                if self.pending {
+                    let _ = (self.cancel_io)(self.handle);
+                }
+                if !self.preparsed.is_null() {
+                    let _ = (self.free_preparsed)(self.preparsed);
+                }
+                if !self.event.is_null() {
+                    let _ = (self.close_handle)(self.event);
+                }
+                if !self.handle.is_null() && self.handle as isize != INVALID_HANDLE {
+                    let _ = (self.close_handle)(self.handle);
+                }
+            }
+        }
+    }
+
+    impl HidDevice {
+        pub(crate) fn kind(&self) -> HidKind {
+            self.kind
+        }
+
+        /// Reads the latest available HID report without blocking indefinitely.
+        /// Returns `Ok(Some(bytes))` when a fresh report arrived, `Ok(None)` on idle timeout,
+        /// and `Err(())` when the device was disconnected.
+        pub(crate) fn poll_report(&mut self, api: &HidApi, wait_ms: u32) -> Result<Option<Vec<u8>>, ()> {
+            unsafe {
+                if !self.pending {
+                    let _ = (api.reset_event)(self.event);
+                    self.overlapped = Overlapped {
+                        h_event: self.event,
+                        ..Overlapped::default()
+                    };
+                    let mut got: u32 = 0;
+                    let ok = (api.read_file)(
+                        self.handle,
+                        self.read_buf.as_mut_ptr(),
+                        self.report_len as u32,
+                        &mut got,
+                        &mut self.overlapped,
+                    );
+                    if ok != 0 {
+                        if got > 0 {
+                            return Ok(Some(self.read_buf[..got as usize].to_vec()));
+                        }
+                        return Ok(None);
+                    }
+                    let err = (api.get_last_error)();
+                    if err == ERROR_IO_PENDING {
+                        self.pending = true;
+                    } else {
+                        return Err(());
+                    }
+                }
+
+                let wr = (api.wait_single)(self.event, wait_ms);
+                if wr == WAIT_OBJECT_0 {
+                    let mut got: u32 = 0;
+                    let ok = (api.get_overlapped)(self.handle, &self.overlapped, &mut got, 0);
+                    self.pending = false;
+                    if ok == 0 {
+                        return Err(());
+                    }
+                    if got > 0 {
+                        return Ok(Some(self.read_buf[..got as usize].to_vec()));
+                    }
+                }
+                Ok(None)
+            }
+        }
+
+        /// Decodes a generic HID report into `(buttons_mask, stick_lx, stick_ly)` using `HidP_*`.
+        pub(crate) fn parse_generic_report(&self, api: &HidApi, report: &[u8]) -> Option<(u16, i16, i16)> {
+            if self.preparsed.is_null() || report.is_empty() {
+                return None;
+            }
+            unsafe {
+                let mut usages = [0u16; 24];
+                let mut usage_len = usages.len() as u32;
+                let mut buttons: u16 = 0;
+                if (api.get_usages)(
+                    HIDP_INPUT,
+                    0x09, // Button page
+                    0,
+                    usages.as_mut_ptr(),
+                    &mut usage_len,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS
+                {
+                    for &u in usages.iter().take((usage_len as usize).min(usages.len())) {
+                        // Standard DirectInput order: 1=West/X, 2=South/A, 3=East/B, 4=North/Y,
+                        // 5=L1, 6=R1, 9=Select, 10=Start, 11=L3, 12=R3
+                        buttons |= match u {
+                            1 => 0x4000,
+                            2 => 0x1000,
+                            3 => 0x2000,
+                            4 => 0x8000,
+                            5 => 0x0100,
+                            6 => 0x0200,
+                            9 => 0x0020,
+                            10 => 0x0010,
+                            11 => 0x0040,
+                            12 => 0x0080,
+                            _ => 0,
+                        };
+                    }
+                }
+
+                let mut hat: u32 = 0x0F;
+                if (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x39, // Hat switch
+                    &mut hat,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS
+                {
+                    buttons |= match hat {
+                        0 => 0x0001,
+                        1 => 0x0001 | 0x0008,
+                        2 => 0x0008,
+                        3 => 0x0002 | 0x0008,
+                        4 => 0x0002,
+                        5 => 0x0002 | 0x0004,
+                        6 => 0x0004,
+                        7 => 0x0001 | 0x0004,
+                        _ => 0,
+                    };
+                }
+
+                let mut raw_x: u32 = 128;
+                let mut raw_y: u32 = 128;
+                let has_x = (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x30,
+                    &mut raw_x,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS;
+                let has_y = (api.get_usage_value)(
+                    HIDP_INPUT,
+                    0x01,
+                    0,
+                    0x31,
+                    &mut raw_y,
+                    self.preparsed,
+                    report.as_ptr(),
+                    report.len() as u32,
+                ) == HIDP_STATUS_SUCCESS;
+
+                let norm = |v: u32| -> i16 {
+                    if v > 255 {
+                        // 16-bit axis (0..=65535)
+                        (v.min(65535) as i32 - 32768).clamp(-32768, 32767) as i16
+                    } else {
+                        ((v as i32 - 128) * 256).clamp(-32768, 32767) as i16
+                    }
+                };
+                let lx = if has_x { norm(raw_x) } else { 0 };
+                let ly = if has_y { -norm(raw_y) } else { 0 };
+                Some((buttons, lx, ly))
+            }
+        }
+    }
+
+    fn classify_hid_kind(vid: u16, pid: u16, path_lower: &str, usage_page: u16, usage: u16) -> Option<HidKind> {
+        // Skip XInput-managed Xbox controllers so they are never double-read via HID.
+        if path_lower.contains("ig_") || (vid == 0x045E && path_lower.contains("xinput")) {
+            return None;
+        }
+        if vid == 0x054C {
+            return match pid {
+                0x05C4 | 0x09CC | 0x0BA0 => Some(HidKind::DualShock4),
+                0x0CE6 | 0x0DF2 => Some(HidKind::DualSense),
+                _ if usage_page == 0x01 && (usage == 0x04 || usage == 0x05) => Some(HidKind::Generic),
+                _ => None,
+            };
+        }
+        if vid == 0x057E && pid == 0x2009 {
+            return Some(HidKind::SwitchPro);
+        }
+        if usage_page == 0x01 && (usage == 0x04 || usage == 0x05) {
+            return Some(HidKind::Generic);
+        }
+        None
+    }
+
+    /// Probes connected non-XInput HID gamepads and opens the first matching device
+    /// (preferring known PlayStation / Switch Pro pads over generic HID).
+    pub(crate) fn open_first_gamepad(api: &HidApi) -> Option<HidDevice> {
+        unsafe {
+            let mut guid = GUID::zeroed();
+            (api.get_hid_guid)(&mut guid);
+            let dev_info = (api.di_get_devs)(
+                &guid,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            );
+            if dev_info.is_null() || dev_info as isize == INVALID_HANDLE {
+                return None;
+            }
+
+            let mut best: Option<HidDevice> = None;
+            let mut idx: u32 = 0;
+            loop {
+                let mut if_data = SpDeviceInterfaceData {
+                    cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                    ..SpDeviceInterfaceData::default()
+                };
+                if (api.di_enum)(dev_info, std::ptr::null(), &guid, idx, &mut if_data) == 0 {
+                    break;
+                }
+                idx += 1;
+
+                let mut req_len: u32 = 0;
+                let _ = (api.di_detail)(dev_info, &if_data, std::ptr::null_mut(), 0, &mut req_len, std::ptr::null_mut());
+                if req_len < 6 || req_len > 2048 {
+                    continue;
+                }
+                let mut detail_buf = vec![0u8; req_len as usize];
+                // SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize = 8 on 64-bit Windows, 6 on 32-bit
+                let cb = if cfg!(target_pointer_width = "64") { 8u32 } else { 6u32 };
+                detail_buf[0..4].copy_from_slice(&cb.to_le_bytes());
+                if (api.di_detail)(
+                    dev_info,
+                    &if_data,
+                    detail_buf.as_mut_ptr().cast(),
+                    req_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    continue;
+                }
+
+                let path_bytes = &detail_buf[4..];
+                let mut wide = Vec::with_capacity(path_bytes.len() / 2);
+                for chunk in path_bytes.as_chunks::<2>().0 {
+                    let ch = u16::from_le_bytes(*chunk);
+                    if ch == 0 {
+                        break;
+                    }
+                    wide.push(ch);
+                }
+                if wide.is_empty() {
+                    continue;
+                }
+                let path_lower = OsString::from_wide(&wide).to_string_lossy().to_ascii_lowercase();
+                wide.push(0);
+
+                let handle = (api.create_file)(
+                    wide.as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    std::ptr::null_mut(),
+                );
+                if handle.is_null() || handle as isize == INVALID_HANDLE {
+                    continue;
+                }
+
+                let mut attrs = HiddAttributes {
+                    size: std::mem::size_of::<HiddAttributes>() as u32,
+                    ..HiddAttributes::default()
+                };
+                if (api.get_attrs)(handle, &mut attrs) == 0 {
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let mut preparsed: *mut c_void = std::ptr::null_mut();
+                if (api.get_preparsed)(handle, &mut preparsed) == 0 || preparsed.is_null() {
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let mut caps = HidpCaps::default();
+                let caps_ok = (api.get_caps)(preparsed, &mut caps) == HIDP_STATUS_SUCCESS;
+                let kind = if caps_ok {
+                    classify_hid_kind(attrs.vendor_id, attrs.product_id, &path_lower, caps.usage_page, caps.usage)
+                } else {
+                    None
+                };
+
+                let Some(kind) = kind else {
+                    let _ = (api.free_preparsed)(preparsed);
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                };
+
+                let report_len = (caps.input_report_byte_length as usize).clamp(64, 512);
+                let event = (api.create_event)(std::ptr::null(), 1, 0, std::ptr::null());
+                if event.is_null() {
+                    let _ = (api.free_preparsed)(preparsed);
+                    let _ = (api.close_handle)(handle);
+                    continue;
+                }
+
+                let dev = HidDevice {
+                    handle,
+                    event,
+                    preparsed,
+                    kind,
+                    report_len,
+                    read_buf: vec![0u8; report_len],
+                    pending: false,
+                    overlapped: Overlapped::default(),
+                    close_handle: api.close_handle,
+                    free_preparsed: api.free_preparsed,
+                    cancel_io: api.cancel_io,
+                };
+                if kind != HidKind::Generic {
+                    let _ = (api.di_destroy)(dev_info);
+                    return Some(dev);
+                }
+                if best.is_none() {
+                    best = Some(dev);
+                }
+            }
+
+            let _ = (api.di_destroy)(dev_info);
+            best
+        }
     }
 }

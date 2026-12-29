@@ -1,4 +1,5 @@
 use crate::app::PrismDeckApp;
+use crate::i18n::tr;
 use crate::icons;
 use crate::storage::{save_config, DockEdge, EntryCategory};
 use crate::ui::helpers::truncate_str;
@@ -12,6 +13,8 @@ impl PrismDeckApp {
             return;
         };
 
+        let lang = self.config.language;
+        let is_rtl = lang.is_rtl();
         let mut keep_open = true;
         let mut import_now = false;
         let (vp_w, vp_h) = self.vp_size();
@@ -19,7 +22,10 @@ impl PrismDeckApp {
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
         let style = self.glass_menu_style();
         let (pivot, anchor) = match self.dock_edge {
-            DockEdge::Bottom => (Align2::CENTER_BOTTOM, Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).clamp(24.0, vp_h - 24.0))),
+            DockEdge::Bottom => (
+                Align2::CENTER_BOTTOM,
+                Pos2::new(vp_w * 0.5, (pill.min.y - 12.0).clamp(24.0, vp_h - 24.0)),
+            ),
             DockEdge::Left => (Align2::LEFT_CENTER, Pos2::new(pill.max.x + 12.0, vp_h * 0.5)),
             DockEdge::Right => (Align2::RIGHT_CENTER, Pos2::new(pill.min.x - 12.0, vp_h * 0.5)),
         };
@@ -51,19 +57,46 @@ impl PrismDeckApp {
                         paint_glass_menu_sheen(ui, style.sheen);
 
                         let selected_count = items.iter().filter(|c| c.selected).count();
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!("Found {} Items - Choose to Add", items.len()))
-                                    .strong()
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(236, 244, 255)),
-                            );
-                        });
+                        let header_txt = tr(
+                            lang,
+                            &format!("Found {} Items - Choose to Add", items.len()),
+                            &format!("تم العثور على {} عنصر - اختر للإضافة", items.len()),
+                        );
+                        if is_rtl {
+                            ui.horizontal(|ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(header_txt)
+                                                .strong()
+                                                .size(13.0)
+                                                .color(Color32::from_rgb(236, 244, 255)),
+                                        );
+                                    },
+                                );
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(header_txt)
+                                        .strong()
+                                        .size(13.0)
+                                        .color(Color32::from_rgb(236, 244, 255)),
+                                );
+                            });
+                        }
                         ui.add_space(4.0);
 
+                        let filter_hint = tr(
+                            lang,
+                            "Filter results (e.g. Steam, Hollow, Valorant)...",
+                            "تصفية النتائج (مثل Steam, Hollow, Valorant)...",
+                        );
                         let filter_edit = ui.add(
                             egui::TextEdit::singleline(&mut self.scan_filter)
-                                .hint_text("Filter results (e.g. Steam, Hollow, Valorant)...")
+                                .hint_text(filter_hint)
                                 .desired_width(panel_w - 8.0),
                         );
                         if self.scan_picker_focus {
@@ -73,7 +106,7 @@ impl PrismDeckApp {
 
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if side_chip(ui, "Select Visible", false, 92.0) {
+                            if side_chip(ui, &tr(lang, "Select Visible", "تحديد الظاهر"), false, 92.0) {
                                 let q = self.scan_filter.trim().to_ascii_lowercase();
                                 for c in &mut items {
                                     if q.is_empty()
@@ -84,16 +117,20 @@ impl PrismDeckApp {
                                     }
                                 }
                             }
-                            if side_chip(ui, "Clear All", false, 72.0) {
+                            if side_chip(ui, &tr(lang, "Clear All", "مسح الكل"), false, 72.0) {
                                 for c in &mut items {
                                     c.selected = false;
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(
-                                    egui::RichText::new(format!("{} selected", selected_count))
-                                        .size(11.0)
-                                        .color(Color32::from_rgb(125, 211, 252)),
+                                    egui::RichText::new(tr(
+                                        lang,
+                                        &format!("{selected_count} selected"),
+                                        &format!("المحدد: {selected_count}"),
+                                    ))
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(125, 211, 252)),
                                 );
                             });
                         });
@@ -124,28 +161,34 @@ impl PrismDeckApp {
                                                 .size(12.0)
                                                 .color(title_color),
                                         );
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let badge = format!(
-                                                "{} | {}",
-                                                cand.source,
-                                                match cand.entry.category {
-                                                    EntryCategory::Game => "Game",
-                                                    EntryCategory::Launcher => "Launcher",
-                                                }
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(badge)
-                                                    .size(10.0)
-                                                    .color(Color32::from_rgb(138, 154, 188)),
-                                            );
-                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let cat_label = match cand.entry.category {
+                                                    EntryCategory::Game => tr(lang, "Game", "لعبة"),
+                                                    EntryCategory::Launcher => {
+                                                        tr(lang, "Launcher", "مشغّل")
+                                                    }
+                                                };
+                                                let badge = format!("{} | {cat_label}", cand.source);
+                                                ui.label(
+                                                    egui::RichText::new(badge)
+                                                        .size(10.0)
+                                                        .color(Color32::from_rgb(138, 154, 188)),
+                                                );
+                                            },
+                                        );
                                     });
                                 }
                             });
 
                         glass_divider(ui);
                         ui.horizontal(|ui| {
-                            let add_label = format!("Add Selected ({})", selected_count);
+                            let add_label = tr(
+                                lang,
+                                &format!("Add Selected ({selected_count})"),
+                                &format!("إضافة المحدد ({selected_count})"),
+                            );
                             let add_btn = egui::Button::new(
                                 egui::RichText::new(add_label)
                                     .strong()
@@ -165,7 +208,7 @@ impl PrismDeckApp {
                                 import_now = true;
                                 keep_open = false;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(tr(lang, "Cancel", "إلغاء")).clicked() {
                                 keep_open = false;
                             }
                         });
@@ -192,8 +235,13 @@ impl PrismDeckApp {
             }
             if added > 0 {
                 let _ = save_config(&self.config);
+                let suffix = if added == 1 { "" } else { "s" };
                 self.toast = Some((
-                    format!("Added {} selected game{}!", added, if added == 1 { "" } else { "s" }),
+                    tr(
+                        lang,
+                        &format!("Added {added} selected game{suffix}!"),
+                        &format!("تمت إضافة {added} لعبة!"),
+                    ),
                     Instant::now(),
                 ));
             }

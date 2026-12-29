@@ -1,8 +1,9 @@
 use crate::app::{MenuMode, EntryMenuState, PrismDeckApp};
+use crate::i18n::tr;
 use crate::liquid_glass::GlassUniforms;
 use crate::storage::{
-    format_last_played, format_playtime, format_session_timer, now_unix, DockEdge, EntryCategory,
-    GameEntry, GlassTheme,
+    format_last_played_lang, format_playtime, format_session_timer, now_unix, DockEdge,
+    EntryCategory, GameEntry, GlassTheme,
 };
 use crate::ui::helpers::{
     ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN, ICON_BASE,
@@ -245,12 +246,13 @@ impl PrismDeckApp {
             .collect();
 
         if games.is_empty() && launchers.is_empty() {
+            let lang = self.config.language;
             let hk_str = self.config.hotkey.display();
             let msg = if vertical {
                 "+"
             } else if self.hotkey_warning {
                 return {
-                    let msg_w = format!("{hk_str} busy  |  Click or right-click to add a game");
+                    let msg_w = tr(lang, &format!("{hk_str} busy  |  Click or right-click to add a game"), &format!("{hk_str} مشغول  |  انقر أو انقر يميناً لإضافة لعبة"));
                     let empty_resp = ui.interact(pill, ui.id().with("empty_add"), Sense::click());
                     ui.painter().text(
                         pill.center(),
@@ -270,7 +272,7 @@ impl PrismDeckApp {
                 };
             } else {
                 return {
-                    let msg_w = format!("+  Click to browse or drop .exe / .lnk / .url   |   {hk_str} toggle");
+                    let msg_w = tr(lang, &format!("+  Click to browse or drop .exe / .lnk / .url   |   {hk_str} toggle"), &format!("+  انقر للتصفّح أو أسقط .exe / .lnk / .url   |   {hk_str} للتبديل"));
                     let empty_resp = ui.interact(pill, ui.id().with("empty_add"), Sense::click());
                     ui.painter().text(
                         pill.center(),
@@ -883,14 +885,14 @@ impl PrismDeckApp {
             }
 
             let title_text = if show_roulette_tip {
-                format!("Tonight's Pick: {}", entry.title)
+                tr(self.config.language, &format!("Tonight's Pick: {}", entry.title), &format!("اختيار الليلة: {}", entry.title))
             } else {
                 entry.title.clone()
             };
             let title_galley = painter.layout_no_wrap(title_text, FontId::proportional(12.5), Color32::WHITE);
 
             let sub_text = if show_roulette_tip {
-                "Click to launch now".to_string()
+                tr(self.config.language, "Click to launch now", "انقر للتشغيل الآن")
             } else if is_running {
                 let elapsed_sess = self
                     .session_unix_cache
@@ -898,8 +900,9 @@ impl PrismDeckApp {
                     .map(|s| now_unix().saturating_sub(*s))
                     .unwrap_or(0);
                 format!(
-                    "{}  |  Playing {}",
+                    "{}  |  {} {}",
                     format_playtime(entry.total_play_secs),
+                    tr(self.config.language, "Playing", "قيد اللعب"),
                     format_session_timer(elapsed_sess)
                 )
             } else if entry.category == EntryCategory::Game || entry.total_play_secs > 0 {
@@ -912,11 +915,11 @@ impl PrismDeckApp {
                 format!(
                     "{}  |  {}{}",
                     format_playtime(entry.total_play_secs),
-                    format_last_played(entry.last_played_unix, false),
+                    format_last_played_lang(entry.last_played_unix, false, self.config.language),
                     tag_part
                 )
             } else {
-                "Launcher".to_string()
+                tr(self.config.language, "Launcher", "مشغّل")
             };
             let sub_color = if show_roulette_tip {
                 Color32::from_rgb(250, 204, 21)

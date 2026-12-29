@@ -1,4 +1,5 @@
 use crate::app::PrismDeckApp;
+use crate::i18n::tr;
 use crate::storage::{format_session_timer, now_unix, DockEdge};
 use crate::ui::helpers::is_vertical_edge;
 use crate::win_utils::{force_kill_by_exe_name, is_exe_muted, toggle_mute_by_exe_name};
@@ -7,6 +8,7 @@ use std::time::Instant;
 
 impl PrismDeckApp {
     pub(crate) fn draw_auxiliary_strips(&mut self, ctx: &Context) {
+        let lang = self.config.language;
         let toast_active = self
             .toast
             .as_ref()
@@ -70,9 +72,14 @@ impl PrismDeckApp {
                                             .color(Color32::WHITE),
                                     );
                                     let hint = if match_count > 0 {
-                                        format!("{} match{}  |  Enter to launch", match_count, if match_count == 1 { "" } else { "es" })
+                                        let suffix = if match_count == 1 { "" } else { "es" };
+                                        tr(
+                                            lang,
+                                            &format!("{match_count} match{suffix}  |  Enter to launch"),
+                                            &format!("{match_count} نتيجة  |  Enter للتشغيل"),
+                                        )
                                     } else {
-                                        "No matches".to_string()
+                                        tr(lang, "No matches", "لا توجد نتائج")
                                     };
                                     ui.label(
                                         egui::RichText::new(hint)
@@ -87,7 +94,7 @@ impl PrismDeckApp {
                             });
                     }
 
-                    // Transient status toast (e.g. Steam / Epic import summary)
+                    // Transient status toast
                     if let Some(msg) = toast_active {
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(14, 24, 34, 230))
@@ -103,7 +110,7 @@ impl PrismDeckApp {
                             });
                     }
 
-                    // Active-Session "Now Playing" HUD Strip with safe Force Kill
+                    // Active-Session "Now Playing" HUD Strip with Mute & safe Force Kill
                     if let Some((ref id, ref title, ref exe_opt, elapsed)) = active_running.first() {
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 218))
@@ -121,7 +128,11 @@ impl PrismDeckApp {
                                     );
                                     if let Some(ref exe) = exe_opt {
                                         let is_muted = self.muted_entry_ids.contains(id);
-                                        let mute_lbl = if is_muted { "Unmute" } else { "Mute" };
+                                        let mute_lbl = if is_muted {
+                                            tr(lang, "Unmute", "تشغيل الصوت")
+                                        } else {
+                                            tr(lang, "Mute", "كتم")
+                                        };
                                         let mute_btn = egui::Button::new(
                                             egui::RichText::new(mute_lbl)
                                                 .size(10.5)
@@ -140,25 +151,38 @@ impl PrismDeckApp {
                                             match toggle_mute_by_exe_name(exe) {
                                                 Some(true) => {
                                                     self.muted_entry_ids.insert(id.clone());
-                                                    self.toast = Some((format!("Muted {title}"), Instant::now()));
+                                                    self.toast = Some((
+                                                        tr(lang, &format!("Muted {title}"), &format!("تم كتم {title}")),
+                                                        Instant::now(),
+                                                    ));
                                                 }
                                                 Some(false) => {
                                                     self.muted_entry_ids.remove(id);
-                                                    self.toast = Some((format!("Unmuted {title}"), Instant::now()));
+                                                    self.toast = Some((
+                                                        tr(lang, &format!("Unmuted {title}"), &format!("تم إلغاء كتم {title}")),
+                                                        Instant::now(),
+                                                    ));
                                                 }
                                                 None => {
                                                     let cur = is_exe_muted(exe);
                                                     if cur == Some(true) {
                                                         self.muted_entry_ids.insert(id.clone());
                                                     } else {
-                                                        self.toast = Some(("No audio stream active yet".to_string(), Instant::now()));
+                                                        self.toast = Some((
+                                                            tr(lang, "No audio stream active yet", "لا يوجد صوت نشط حالياً"),
+                                                            Instant::now(),
+                                                        ));
                                                     }
                                                 }
                                             }
                                         }
 
                                         let confirming = self.confirm_kill_id.as_deref() == Some(id.as_str());
-                                        let btn_txt = if confirming { "Confirm?" } else { "Kill" };
+                                        let btn_txt = if confirming {
+                                            tr(lang, "Confirm?", "تأكيد؟")
+                                        } else {
+                                            tr(lang, "Kill", "إنهاء")
+                                        };
                                         let btn = egui::Button::new(
                                             egui::RichText::new(btn_txt)
                                                 .size(10.5)
@@ -195,7 +219,13 @@ impl PrismDeckApp {
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.selectable_label(self.active_tag.is_none(), egui::RichText::new("All").size(11.0)).clicked() {
+                                    if ui
+                                        .selectable_label(
+                                            self.active_tag.is_none(),
+                                            egui::RichText::new(tr(lang, "All", "الكل")).size(11.0),
+                                        )
+                                        .clicked()
+                                    {
                                         self.active_tag = None;
                                         self.scroll_target = 0.0;
                                     }

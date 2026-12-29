@@ -1,7 +1,7 @@
 use crate::storage::DockEdge;
 
 pub(crate) const VP_HORIZ_W: f32 = 1160.0;
-pub(crate) const VP_HORIZ_H: f32 = 604.0;
+pub(crate) const VP_HORIZ_H: f32 = 632.0;
 pub(crate) const VP_VERT_W: f32 = 460.0;
 pub(crate) const VP_VERT_H: f32 = 980.0;
 

@@ -2,6 +2,16 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.7] - 2026-12-29
+
+### Added
+- **Multi-Controller Support (`src/gamepad.rs`, `src/win_utils.rs::hid_gamepad`):** Added zero-dependency dynamic Windows HID support (`hid.dll` + `setupapi.dll` + overlapped `ReadFile`) alongside XInput: Xbox (`LB/RB/View/Menu/A/B/X/Y`), Sony DualShock 4 (USB `0x01` / BT `0x11`) & DualSense / Edge (USB `0x01` / BT `0x31`), Nintendo Switch Pro (`0x30` / BT `0x3F`, positional `B=Confirm, A=Back, X=Spin`), and generic USB/BT HID gamepads. Automatically displays detected pad family + matching button labels and nav hint.
+- **Remappable Gamepad Summon Combo (`games.json` `gamepad_summon_mask`):** Added in-menu **Rebind** recorder (hold 2+ buttons simultaneously, release to save, `Esc` to cancel, **Default** to restore `LB+RB+View` equivalent). Defaults seamlessly for legacy `games.json` files.
+- **Complete Arabic Localization & RTL Layout (`src/i18n.rs`, `src/ui/*.rs`):** Translated all remaining UI surfaces (`draw_dock_menu`, `Glass Style & Blur`, `SteamGridDB`, all 9 `draw_entry_menu` modes, `scan_picker`, `hud`, `dock` empty prompt & tooltips, `GlassTheme::label_for`, `format_last_played_lang`). Added RTL row alignment (`align_label`, mirrored chevrons) with live `EN / العربية` switching (no restart). Extended `i18n` unit tests for Lam-Alef ligatures, bracket mirroring, shortcuts/numbers, and multiline text.
+
+### Fixed
+- **RTL Menu Height & Dock Menu Clipping:** Wrapped `Layout::right_to_left` inside tight `allocate_ui_with_layout(..., 13.5px)` / `ui.horizontal(...)` so Arabic menus never stretch vertically, and bumped `VP_HORIZ_H` (`604 -> 632`, still DPI-clamped) so `إغلاق PrismDeck` / `Quit PrismDeck` remain fully visible when a connected controller adds the extra nav-hint line.
+
 ## [1.3.0-beta.6] - 2026-12-29
 
 ### Changed
