@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview-demo.gif" alt="PrismDeck 8-second real-app demo — hover magnification, capped-pill scroll, liquid-glass menu, and Rose color theme" width="82%" />
+  <img src="docs/preview-demo.gif" alt="PrismDeck 9.5-second real-app demo — hover magnification, capped-pill scroll, liquid-glass menu, and Rose, Mint, Cyan, and Aurora color themes" width="82%" />
 </p>
 
 <p align="center">
@@ -145,7 +145,7 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 
 ## Roadmap
 
-- **Now (`main` / upcoming `v1.3.0-beta.3`):** Capped-pill scroll chevrons, XInput controller navigation, Arabic/RTL localization, opt-in SteamGridDB cover art, Winget manifest staging, structured issue templates.
+- **Now (`v1.3.0-beta.5`):** Capped-pill scroll chevrons, XInput controller navigation, Arabic/RTL localization, opt-in SteamGridDB cover art (DPAPI-encrypted key), evolved 9-size diamond icon, unclipped liquid-glass dock menus, Winget manifest staging, structured issue templates.
 - **`v1.3.0` Stable:** Verify `125%` / `150%` / mixed-DPI & multi-monitor edge cases from beta reports, polish remaining Arabic dialogs, submit Winget manifest PR to `microsoft/winget-pkgs`.
 - **`v1.4.0`:** Optional Auto-Show on Desktop / Ambient Dot mode, drag-to-reorder icons directly inside the pill, per-game Windows Power Plan switching, and optional soft audio cues.
 
