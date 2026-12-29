@@ -1,7 +1,7 @@
 use crate::app::PrismDeckApp;
 use crate::i18n::tr;
 use crate::icons;
-use crate::storage::{save_config, DockEdge, EntryCategory};
+use crate::storage::{save_config, DockEdge};
 use crate::ui::helpers::truncate_str;
 use crate::ui::menus::{glass_divider, paint_glass_menu_sheen, side_chip};
 use egui::{Align2, Color32, Context, CornerRadius, Frame, Margin, Pos2, Rect, Stroke};
@@ -165,12 +165,7 @@ impl PrismDeckApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                let cat_label = match cand.entry.category {
-                                                    EntryCategory::Game => tr(lang, "Game", "لعبة"),
-                                                    EntryCategory::Launcher => {
-                                                        tr(lang, "Launcher", "مشغّل")
-                                                    }
-                                                };
+                                                let cat_label = cand.entry.category.label(lang);
                                                 let badge = format!("{} | {cat_label}", cand.source);
                                                 ui.label(
                                                     egui::RichText::new(badge)

@@ -99,12 +99,17 @@ vec2 sdGrad(vec2 p, vec2 b, float r) {
 }
 
 vec3 sampleBackdrop(vec2 uv) {
-    vec2 mapped = u_backdrop_sub.xy + uv * u_backdrop_sub.zw;
-    mapped = clamp(mapped, vec2(0.001), vec2(0.999));
-    if (u_has_backdrop > 0.5) {
-        return texture(u_backdrop, mapped).rgb;
+    vec3 fallbackObsidian = mix(vec3(0.06, 0.08, 0.14), vec3(0.11, 0.14, 0.22), 1.0 - uv.y);
+    if (u_has_backdrop <= 0.5 || u_backdrop_sub.z <= 0.0001 || u_backdrop_sub.w <= 0.0001) {
+        return fallbackObsidian;
     }
-    return mix(vec3(0.08, 0.11, 0.20), vec3(0.16, 0.20, 0.34), 1.0 - uv.y);
+    vec2 mapped = u_backdrop_sub.xy + uv * u_backdrop_sub.zw;
+    // Never clamp-smear out-of-bounds pixels (prevents vertical streaks when backdrop
+    // only covers a smaller cropped region or is stale during modal dialogs).
+    if (mapped.x < 0.0 || mapped.x > 1.0 || mapped.y < 0.0 || mapped.y > 1.0) {
+        return fallbackObsidian;
+    }
+    return texture(u_backdrop, clamp(mapped, vec2(0.001), vec2(0.999))).rgb;
 }
 
 // 13-tap Gaussian-weighted dual-ring Vogel disc frosted blur (smooth & creamy,

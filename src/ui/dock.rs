@@ -3,10 +3,10 @@ use crate::i18n::tr;
 use crate::liquid_glass::GlassUniforms;
 use crate::storage::{
     format_last_played_lang, format_playtime, format_session_timer, now_unix, save_config,
-    DockEdge, EntryCategory, GameEntry, GlassTheme, SortOrder,
+    DockEdge, EntryCategory, GameEntry, GlassTheme, ScrollAnimStyle, SortOrder,
 };
 use crate::ui::helpers::{
-    ease_out_back, is_vertical_edge, spring_step, ACTION_BTN_SPAN, DIVIDER_SPAN, ICON_BASE,
+    ease_out_back, is_vertical_edge, spring_step, step_scroll_anim, ACTION_BTN_SPAN, DIVIDER_SPAN,
     ICON_STEP, LAUNCH_PULSE_SECS, MAX_PILL_HORIZ_LEN, MAX_PILL_VERT_LEN, PILL_THICKNESS,
     RIPPLE_SECS,
 };
@@ -69,32 +69,63 @@ impl PrismDeckApp {
                         .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
                 }),
             ) {
-                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
-                    (wrc.0 - bx) as f32 / bw as f32,
-                    (wrc.1 - by) as f32 / bh as f32,
-                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
-                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
-                ],
-                _ => [0.0, 0.0, 1.0, 1.0],
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => {
+                    let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                    let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                    let sx = win_w / vp_w.max(1.0);
+                    let sy = win_h / vp_h.max(1.0);
+                    let p_l = wrc.0 + (pill.min.x * sx).floor() as i32;
+                    let p_t = wrc.1 + (pill.min.y * sy).floor() as i32;
+                    let p_r = wrc.0 + (pill.max.x * sx).ceil() as i32;
+                    let p_b = wrc.1 + (pill.max.y * sy).ceil() as i32;
+                    let covers_panel = p_l >= bx - 4
+                        && p_t >= by - 4
+                        && p_r <= bx + bw + 4
+                        && p_b <= by + bh + 4;
+                    if covers_panel {
+                        [
+                            (wrc.0 - bx) as f32 / bw as f32,
+                            (wrc.1 - by) as f32 / bh as f32,
+                            win_w / bw as f32,
+                            win_h / bh as f32,
+                        ]
+                    } else {
+                        // Backdrop does not cover this panel (e.g. cropped Dock pill or modal dialog):
+                        // fall back cleanly to smooth obsidian frosted glass instead of streaking!
+                        [-1.0, -1.0, 0.0, 0.0]
+                    }
+                }
+                _ => [-1.0, -1.0, 0.0, 0.0],
             }
         };
 
         let theme = self.config.glass_theme;
-        let tint_rgb = theme.rgb(self.config.glass_custom_hue);
+        let ap = &self.config.appearance;
+        let tint_rgb = crate::storage::parse_hex_rgb(&ap.glass_tint_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or_else(|| theme.rgb(self.config.glass_custom_hue));
+        let eff_accent = crate::storage::parse_hex_rgb(&ap.accent_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or(accent_rgb);
         let tint_amount = match theme {
-            GlassTheme::Adaptive => self.config.glass_tint * 0.25,
+            GlassTheme::Adaptive if ap.glass_tint_hex.trim().is_empty() => self.config.glass_tint * 0.25,
             GlassTheme::Aurora => self.config.glass_tint.max(0.45),
             _ => self.config.glass_tint,
         };
+        let eff_radius = ap
+            .dock_corner_radius
+            .clamp(10.0, 38.0)
+            .min(pill.width().min(pill.height()) * 0.48);
+        let eff_opacity = (self.opacity * ap.glass_opacity.clamp(0.35, 1.0)).clamp(0.0, 1.0);
         let uniforms = GlassUniforms {
             rect: pill,
-            radius: 30.0_f32.min(pill.width().min(pill.height()) * 0.48),
-            opacity: self.opacity,
+            radius: eff_radius,
+            opacity: eff_opacity,
             time: self.app_start.elapsed().as_secs_f32(),
             cursor_local,
             cursor_active,
-            accent_rgb,
-            accent_strength,
+            accent_rgb: eff_accent,
+            accent_strength: (accent_strength * ap.rim_glow_intensity.clamp(0.0, 2.0)).clamp(0.0, 1.5),
             ripple_origin,
             ripple_progress,
             snapped_center: if self.drag_snapped_center { 1.0 } else { 0.0 },
@@ -105,6 +136,17 @@ impl PrismDeckApp {
             is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
             aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
         };
+
+        // Optional custom drop shadow strength & Fresnel rim border overlay
+        if ap.shadow_strength > 0.05 && eff_opacity > 0.05 {
+            let sh_a = (44.0 * ap.shadow_strength.clamp(0.0, 2.0) * eff_opacity).min(130.0) as u8;
+            ui.painter().rect_filled(
+                pill.expand(3.0 * ap.shadow_strength.clamp(0.0, 2.0))
+                    .translate(Vec2::new(0.0, 4.0)),
+                CornerRadius::same(eff_radius.round() as u8),
+                Color32::from_rgba_unmultiplied(0, 0, 0, sh_a),
+            );
+        }
 
         let renderer = Arc::clone(&self.glass_renderer);
         let backdrop = Arc::clone(&self.backdrop_slot);
@@ -119,6 +161,21 @@ impl PrismDeckApp {
             })),
         };
         ui.painter().add(cb);
+
+        if ap.rim_border_thickness > 0.05 && eff_opacity > 0.05 {
+            let [rr, rg, rb] = crate::storage::parse_hex_rgb(&ap.rim_glow_hex)
+                .unwrap_or([255, 255, 255]);
+            let rim_a = (52.0 * ap.rim_glow_intensity.clamp(0.0, 2.0) * eff_opacity).min(210.0) as u8;
+            ui.painter().rect_stroke(
+                pill,
+                CornerRadius::same(eff_radius.round() as u8),
+                Stroke::new(
+                    ap.rim_border_thickness.clamp(0.0, 3.0),
+                    Color32::from_rgba_unmultiplied(rr, rg, rb, rim_a),
+                ),
+                StrokeKind::Inside,
+            );
+        }
     }
 
     /// Builds a GLSL 330 Liquid Glass SDF callback for floating glass panels (e.g. Settings).
@@ -144,13 +201,33 @@ impl PrismDeckApp {
                         .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
                 }),
             ) {
-                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
-                    (wrc.0 - bx) as f32 / bw as f32,
-                    (wrc.1 - by) as f32 / bh as f32,
-                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
-                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
-                ],
-                _ => [0.0, 0.0, 1.0, 1.0],
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => {
+                    let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                    let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                    let sx = win_w / vp_w.max(1.0);
+                    let sy = win_h / vp_h.max(1.0);
+                    let p_l = wrc.0 + (pill.min.x * sx).floor() as i32;
+                    let p_t = wrc.1 + (pill.min.y * sy).floor() as i32;
+                    let p_r = wrc.0 + (pill.max.x * sx).ceil() as i32;
+                    let p_b = wrc.1 + (pill.max.y * sy).ceil() as i32;
+                    let covers_panel = p_l >= bx - 4
+                        && p_t >= by - 4
+                        && p_r <= bx + bw + 4
+                        && p_b <= by + bh + 4;
+                    if covers_panel {
+                        [
+                            (wrc.0 - bx) as f32 / bw as f32,
+                            (wrc.1 - by) as f32 / bh as f32,
+                            win_w / bw as f32,
+                            win_h / bh as f32,
+                        ]
+                    } else {
+                        // Backdrop does not cover this panel (e.g. cropped Dock pill or modal dialog):
+                        // fall back cleanly to smooth obsidian frosted glass instead of streaking!
+                        [-1.0, -1.0, 0.0, 0.0]
+                    }
+                }
+                _ => [-1.0, -1.0, 0.0, 0.0],
             }
         };
         let theme = self.config.glass_theme;
@@ -325,7 +402,7 @@ impl PrismDeckApp {
             .config
             .entries
             .iter()
-            .filter(|e| e.category == EntryCategory::Launcher)
+            .filter(|e| e.category.is_utility())
             .cloned()
             .collect();
 
@@ -393,42 +470,62 @@ impl PrismDeckApp {
             return needs_anim;
         }
 
+        let icon_step = (self.config.appearance.icon_size + self.config.appearance.icon_gap)
+            .clamp(40.0, 84.0);
+        let dock_pad = self.config.appearance.dock_padding.clamp(8.0, 32.0);
         let g_len = if games.is_empty() {
             34.0
         } else {
-            games.len() as f32 * ICON_STEP
+            games.len() as f32 * icon_step
         };
-        let l_len = launchers.len() as f32 * ICON_STEP;
+        let l_len = launchers.len() as f32 * icon_step;
         let div_len = if launchers.is_empty() { 0.0 } else { DIVIDER_SPAN };
-        let show_roulette = games.len() >= 2;
+        let show_roulette = games.iter().filter(|e| e.category.is_game()).count() >= 2;
         let roulette_len = if show_roulette { ACTION_BTN_SPAN } else { 0.0 };
         let total_span = g_len + div_len + l_len + roulette_len + ACTION_BTN_SPAN;
 
         // Smooth mouse-wheel + clickable chevron scroll overflow so large libraries
         // NEVER stretch or ruin the compact Dynamic Island pill shape!
         let max_len = if vertical { MAX_PILL_VERT_LEN } else { MAX_PILL_HORIZ_LEN };
-        let overflows = total_span > (max_len - 28.0);
-        let side_pad = if overflows { 32.0 } else { 14.0 };
+        let overflows = total_span > (max_len - dock_pad * 2.0)
+            || total_span > (if vertical { pill.height() } else { pill.width() } - dock_pad * 2.0 + 2.0);
+        let side_pad = if overflows { 32.0_f32.max(dock_pad) } else { dock_pad };
         let inner_avail = (if vertical { pill.height() } else { pill.width() } - side_pad * 2.0).max(60.0);
         let max_scroll = if overflows { (total_span - inner_avail).max(0.0) } else { 0.0 };
 
         if max_scroll > 1.0 && !menu_open {
-            if let Some(p) = local_ptr {
-                if pill.expand(20.0).contains(p) {
-                    let (raw_sd, smooth_sd) =
-                        ui.input(|i| (i.raw_scroll_delta, i.smooth_scroll_delta));
-                    let sd = if raw_sd.length_sq() > 0.01 {
-                        raw_sd
-                    } else {
-                        smooth_sd
-                    };
-                    let delta = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
-                    if delta.abs() > 0.1 {
-                        self.scroll_target =
-                            (self.scroll_target - delta * 1.45).clamp(0.0, max_scroll);
-                        needs_anim = true;
-                        ctx.request_repaint();
+            let over_pill = local_ptr
+                .map(|p| pill.expand(24.0).contains(p))
+                .unwrap_or_else(|| self.cursor_inside_local.load(Ordering::Relaxed));
+            if over_pill {
+                let wheel_px: f32 = ui.input(|i| {
+                    let mut acc = 0.0_f32;
+                    for ev in &i.events {
+                        if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                            let d = if delta.y.abs() >= delta.x.abs() { delta.y } else { delta.x };
+                            acc += match unit {
+                                egui::MouseWheelUnit::Line => d * icon_step * 1.15,
+                                egui::MouseWheelUnit::Page => d * inner_avail * 0.75,
+                                egui::MouseWheelUnit::Point => d * 1.5,
+                            };
+                        }
                     }
+                    if acc.abs() > 0.1 {
+                        acc
+                    } else {
+                        let sd = if i.raw_scroll_delta.length_sq() > 0.01 {
+                            i.raw_scroll_delta
+                        } else {
+                            i.smooth_scroll_delta
+                        };
+                        let d = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
+                        d * 1.5
+                    }
+                });
+                if wheel_px.abs() > 0.1 {
+                    self.scroll_target = (self.scroll_target - wheel_px).clamp(0.0, max_scroll);
+                    needs_anim = true;
+                    ctx.request_repaint();
                 }
             }
         }
@@ -453,13 +550,16 @@ impl PrismDeckApp {
             }
         }
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
-        let s_diff = self.scroll_target - self.scroll_offset;
-        if s_diff.abs() > 0.4 {
-            self.scroll_offset += s_diff * (dt * 14.0).clamp(0.0, 1.0);
+        if step_scroll_anim(
+            &mut self.scroll_offset,
+            &mut self.scroll_vel,
+            self.scroll_target,
+            self.config.appearance.scroll_anim,
+            dt,
+        ) {
             needs_anim = true;
-        } else {
-            self.scroll_offset = self.scroll_target;
         }
+        self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll.max(0.0));
 
         // Track configurable hold-to-reorder icon drag lifecycle
         let hold_reorder_secs = self.config.hold_reorder_secs.clamp(0.3, 5.0);
@@ -550,9 +650,9 @@ impl PrismDeckApp {
         } else {
             for entry in &games {
                 let (cx, cy) = if vertical {
-                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                    (fixed_axis, cursor + icon_step * 0.5)
                 } else {
-                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                    (cursor + icon_step * 0.5, fixed_axis)
                 };
                 let is_crowned = crown_id.as_deref() == Some(entry.id.as_str());
                 let is_r_pick = roulette_highlight_id.as_deref() == Some(entry.id.as_str())
@@ -586,7 +686,7 @@ impl PrismDeckApp {
                     self.dock_menu_pos = None;
                     open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
                 }
-                cursor += ICON_STEP;
+                cursor += icon_step;
                 slot_index += 1;
             }
         }
@@ -608,9 +708,9 @@ impl PrismDeckApp {
 
             for entry in &launchers {
                 let (cx, cy) = if vertical {
-                    (fixed_axis, cursor + ICON_STEP * 0.5)
+                    (fixed_axis, cursor + icon_step * 0.5)
                 } else {
-                    (cursor + ICON_STEP * 0.5, fixed_axis)
+                    (cursor + icon_step * 0.5, fixed_axis)
                 };
                 let (m, c, r, hov) = self.draw_icon_slot(
                     ui,
@@ -641,7 +741,7 @@ impl PrismDeckApp {
                     self.dock_menu_pos = None;
                     open_entry_menu = Some((entry.id.clone(), Pos2::new(cx, cy), entry.title.clone()));
                 }
-                cursor += ICON_STEP;
+                cursor += icon_step;
                 slot_index += 1;
             }
         }
@@ -896,32 +996,50 @@ impl PrismDeckApp {
                 Color32::from_rgba_unmultiplied(232, 242, 255, (next_a * self.opacity) as u8),
             );
             if prev_resp.clicked() && can_prev {
-                self.scroll_target = (self.scroll_target - ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                self.scroll_target = (self.scroll_target - icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
             }
             if next_resp.clicked() && can_next {
-                self.scroll_target = (self.scroll_target + ICON_STEP * 2.0).clamp(0.0, max_scroll);
+                self.scroll_target = (self.scroll_target + icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
             }
 
-            // Ultra-subtle hairline scroll thumb along bottom (or inner vertical) edge
-            let ratio = (inner_avail / total_span).clamp(0.16, 0.92);
-            let frac = (self.scroll_offset / max_scroll).clamp(0.0, 1.0);
-            let track_len = (inner_avail - 24.0).max(40.0);
-            let thumb_len = track_len * ratio;
-            let thumb_off = (track_len - thumb_len) * frac;
-            let track_col = Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 * self.opacity) as u8);
-            let thumb_col = Color32::from_rgba_unmultiplied(220, 238, 255, (118.0 * self.opacity) as u8);
-            if vertical {
-                let x = if self.dock_edge == DockEdge::Left { pill.max.x - 5.5 } else { pill.min.x + 5.5 };
-                let t0 = pill.center().y - track_len * 0.5;
-                ui.painter().line_segment([Pos2::new(x, t0), Pos2::new(x, t0 + track_len)], Stroke::new(2.0_f32, track_col));
-                ui.painter().line_segment([Pos2::new(x, t0 + thumb_off), Pos2::new(x, t0 + thumb_off + thumb_len)], Stroke::new(2.2_f32, thumb_col));
-            } else {
-                let y = pill.max.y - 5.5;
-                let x0 = pill.center().x - track_len * 0.5;
-                ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x0 + track_len, y)], Stroke::new(2.0_f32, track_col));
-                ui.painter().line_segment([Pos2::new(x0 + thumb_off, y), Pos2::new(x0 + thumb_off + thumb_len, y)], Stroke::new(2.2_f32, thumb_col));
+            // Subtle horizontal edge fade when overflowing (replaces bottom scrollbar line)
+            if !vertical {
+                let fade_w = 24.0;
+                let bands = 8;
+                let theme_rgb = self.config.glass_theme.rgb(self.config.glass_custom_hue);
+                let fr = (14.0 + theme_rgb[0] * 28.0).round() as u8;
+                let fg = (18.0 + theme_rgb[1] * 28.0).round() as u8;
+                let fb = (30.0 + theme_rgb[2] * 32.0).round() as u8;
+                let y0 = pill.min.y + 4.0;
+                let y1 = pill.max.y - 4.0;
+                if can_prev {
+                    let x_start = pill.min.x + 2.0;
+                    for i in 0..bands {
+                        let t0 = i as f32 / bands as f32;
+                        let t1 = (i + 1) as f32 / bands as f32;
+                        let a = ((1.0 - t0) * (1.0 - t0) * 145.0 * self.opacity).round() as u8;
+                        let r = Rect::from_min_max(
+                            Pos2::new(x_start + fade_w * t0, y0),
+                            Pos2::new(x_start + fade_w * t1, y1),
+                        );
+                        ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                    }
+                }
+                if can_next {
+                    let x_end = pill.max.x - 2.0;
+                    for i in 0..bands {
+                        let t0 = i as f32 / bands as f32;
+                        let t1 = (i + 1) as f32 / bands as f32;
+                        let a = (t1 * t1 * 145.0 * self.opacity).round() as u8;
+                        let r = Rect::from_min_max(
+                            Pos2::new(x_end - fade_w * (1.0 - t0), y0),
+                            Pos2::new(x_end - fade_w * (1.0 - t1), y1),
+                        );
+                        ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(fr, fg, fb, a));
+                    }
+                }
             }
         }
 
@@ -1005,12 +1123,19 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn draw_inward_label(&self, painter: &egui::Painter, slot: Pos2, pill: Rect, text: &str) {
-        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE);
+        if !self.config.appearance.show_tooltips {
+            return;
+        }
+        let font_sz = 12.0 * self.config.appearance.label_scale.clamp(0.75, 1.4);
+        let [lr, lg, lb] = crate::storage::parse_hex_rgb(&self.config.appearance.label_color_hex)
+            .unwrap_or([245, 247, 250]);
+        let txt_col = Color32::from_rgb(lr, lg, lb);
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(font_sz), txt_col);
         let box_size = galley.size() + Vec2::new(22.0, 12.0);
         let bg = self.inward_tooltip_rect(slot, pill, box_size);
         painter.rect_filled(bg, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
         painter.rect_stroke(bg, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)), StrokeKind::Inside);
-        painter.galley(bg.center() - galley.size() * 0.5, galley, Color32::WHITE);
+        painter.galley(bg.center() - galley.size() * 0.5, galley, txt_col);
     }
 
     pub(crate) fn inward_tooltip_rect(&self, slot: Pos2, pill: Rect, box_size: Vec2) -> Rect {
@@ -1073,6 +1198,79 @@ impl PrismDeckApp {
             .as_ref()
             .map(|(id, _)| id == &entry.id)
             .unwrap_or(false);
+
+        // Glowing drop-slot indicator while dragging to reorder
+        if is_dragged_self {
+            let glow = Color32::from_rgba_unmultiplied(125, 211, 252, (190.0 * self.opacity) as u8);
+            if is_vertical_edge(self.dock_edge) {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(pill.min.x + 12.0, cy - ICON_STEP * 0.44),
+                        Pos2::new(pill.max.x - 12.0, cy - ICON_STEP * 0.44),
+                    ],
+                    Stroke::new(2.5_f32, glow),
+                );
+            } else {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(cx - ICON_STEP * 0.44, pill.min.y + 12.0),
+                        Pos2::new(cx - ICON_STEP * 0.44, pill.max.y - 12.0),
+                    ],
+                    Stroke::new(2.5_f32, glow),
+                );
+            }
+        }
+
+        // Separator / Group Divider entry: crisp hairline glass divider + optional group label
+        if entry.category.is_separator() {
+            let sep_op = self.config.appearance.separator_opacity.clamp(0.1, 1.0);
+            let line_alpha = ((if resp.hovered() { 200.0 } else { 220.0 * sep_op }) * self.opacity) as u8;
+            let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
+            if is_vertical_edge(self.dock_edge) {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(pill.min.x + 14.0, base_center.y),
+                        Pos2::new(pill.max.x - 14.0, base_center.y),
+                    ],
+                    Stroke::new(2.0_f32, line_col),
+                );
+            } else {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(base_center.x, pill.min.y + 14.0),
+                        Pos2::new(base_center.x, pill.max.y - 14.0),
+                    ],
+                    Stroke::new(2.0_f32, line_col),
+                );
+            }
+            if !entry.title.trim().is_empty() {
+                let lbl_col = Color32::from_rgba_unmultiplied(226, 236, 252, (200.0 * self.opacity) as u8);
+                let pill_bg = Color32::from_rgba_unmultiplied(15, 23, 42, (165.0 * self.opacity) as u8);
+                let short = crate::ui::helpers::truncate_str(entry.title.trim(), 8);
+                let tag_rect = Rect::from_center_size(base_center, Vec2::new(42.0, 15.0));
+                ui.painter().rect_filled(tag_rect, CornerRadius::same(7), pill_bg);
+                ui.painter().text(
+                    tag_rect.center(),
+                    Align2::CENTER_CENTER,
+                    short,
+                    FontId::proportional(8.8),
+                    lbl_col,
+                );
+            }
+            if resp.hovered() && self.entry_menu.is_none() && self.dock_menu_pos.is_none() {
+                let tip = if entry.title.trim().is_empty() {
+                    tr(
+                        self.config.language,
+                        "Separator (Right-click to rename/remove)",
+                        "فاصل (انقر يميناً للتعديل/الحذف)",
+                    )
+                } else {
+                    entry.title.clone()
+                };
+                self.draw_inward_label(ui.painter(), base_center, pill, &tip);
+            }
+            return (stagger_t < 1.0, false, resp.secondary_clicked(), resp.hovered());
+        }
         let is_sibling_jiggle = self
             .icon_drag_reorder
             .as_ref()
@@ -1116,10 +1314,43 @@ impl PrismDeckApp {
                 }
             })
             .unwrap_or(999.0);
-        let mut hover_mag = if dist < 96.0 {
-            1.0 + 0.36 * (1.0 - dist / 96.0).powi(2)
-        } else {
-            1.0
+        let anim_style = self.config.appearance.scroll_anim;
+        let mag_delta = (self.config.appearance.hover_scale.clamp(1.0, 1.55) - 1.0).max(0.0);
+        let mut hover_mag = match anim_style {
+            ScrollAnimStyle::WaveMagnify => {
+                // Wider parabolic Mac-style wave rippling across neighboring icons
+                let wave_r = 140.0;
+                if dist < wave_r {
+                    1.0 + (mag_delta * 1.18) * (1.0 - dist / wave_r).powi(2)
+                } else {
+                    1.0
+                }
+            }
+            ScrollAnimStyle::CarouselFocus => {
+                // Active/hovered item lifts & scales up while distant items soften gently
+                let focus_r = 108.0;
+                if dist < focus_r {
+                    0.90 + (mag_delta + 0.14) * (1.0 - dist / focus_r).powi(2)
+                } else if ptr.map(|p| pill.expand(36.0).contains(p)).unwrap_or(false) {
+                    0.88
+                } else {
+                    1.0
+                }
+            }
+            ScrollAnimStyle::InstantSnap => {
+                if dist < 52.0 {
+                    1.0 + mag_delta * 0.65
+                } else {
+                    1.0
+                }
+            }
+            _ => {
+                if dist < 96.0 {
+                    1.0 + mag_delta * (1.0 - dist / 96.0).powi(2)
+                } else {
+                    1.0
+                }
+            }
         };
         if is_roulette_pick {
             hover_mag = hover_mag.max(1.28);
@@ -1130,11 +1361,24 @@ impl PrismDeckApp {
             hover_mag
         };
 
+        let smooth = self.config.appearance.hover_smoothness.clamp(0.4, 2.0);
         let (scale, vel) = self.icon_scales.entry(entry.id.clone()).or_insert((1.0, 0.0));
-        let moving = spring_step(scale, vel, target_scale, 340.0, 21.0, dt);
+        let moving = if anim_style == ScrollAnimStyle::InstantSnap {
+            *scale = target_scale;
+            *vel = 0.0;
+            false
+        } else {
+            let (stiff, damp) = if anim_style == ScrollAnimStyle::SpringBounce {
+                (360.0 * smooth, 17.0 * smooth.sqrt())
+            } else {
+                (340.0 * smooth, 21.0 * smooth.sqrt())
+            };
+            spring_step(scale, vel, target_scale, stiff, damp, dt)
+        };
         let s = *scale * entrance.max(0.6);
 
-        let size = ICON_BASE * if is_dragged_self { 1.22 } else { s };
+        let base_sz = self.config.appearance.icon_size.clamp(32.0, 62.0);
+        let size = base_sz * if is_dragged_self { 1.22 } else { s };
         let lift = (s - 1.0).max(0.0) * 18.0;
         let jiggle = if is_sibling_jiggle {
             let t = self.app_start.elapsed().as_secs_f32();

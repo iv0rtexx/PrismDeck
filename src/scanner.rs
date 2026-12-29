@@ -1,8 +1,42 @@
-use crate::storage::{clean_title, detect_category, generate_id, EntryCategory, GameEntry};
-use crate::win_utils::{list_hklm_subkeys, read_hklm_string, resolve_dropped_path};
+use crate::storage::{
+    app_local_data_dir, clean_title, detect_category, generate_id, now_unix, EntryCategory,
+    GameEntry,
+};
+use crate::win_utils::{
+    list_hkcu_subkeys, list_hklm_subkeys, read_hkcu_string, read_hklm_string, resolve_dropped_path,
+};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+struct ScanLog {
+    lines: Vec<String>,
+}
+
+impl ScanLog {
+    fn new(kind: &str) -> Self {
+        Self {
+            lines: vec![format!("=== PrismDeck scan ({kind}) ts={} ===", now_unix())],
+        }
+    }
+
+    fn push(&mut self, msg: String) {
+        self.lines.push(msg);
+    }
+
+    fn flush(self) {
+        let dir = app_local_data_dir();
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("scanner.log");
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path) {
+            for line in &self.lines {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ScannedCandidate {
@@ -11,9 +45,12 @@ pub struct ScannedCandidate {
     pub selected: bool,
 }
 
-/// Comprehensive offline pure-Rust PC game & launcher scanner.
+/// Verified game-store-only offline PC game scanner (Steam, Epic, GOG, Ubisoft, EA,
+/// Xbox/Game Pass, Battle.net/Riot game installs). Never scans Start Menu, Desktop
+/// shortcuts, or generic Program Files/drive folders, and never imports launchers/tools.
 /// Returns candidates for user review (NEVER auto-adds anything to games.json).
 pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
+    let mut log = ScanLog::new("full");
     let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
     let mut seen_targets: HashSet<String> = existing
         .iter()
@@ -24,21 +61,31 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         .map(|e| normalize_title(&e.title))
         .collect();
 
-    scan_steam(&mut found);
-    scan_epic(&mut found);
-    scan_gog(&mut found);
-    scan_ubisoft(&mut found);
-    scan_battlenet(&mut found);
-    scan_xbox_games(&mut found);
-    scan_riot(&mut found);
-    scan_shortcuts(&mut found);
-    scan_drives_for_games(&mut found);
+    scan_steam(&mut found, &mut log);
+    scan_epic(&mut found, &mut log);
+    scan_gog(&mut found, &mut log);
+    scan_ubisoft(&mut found, &mut log);
+    scan_ea_games(&mut found, &mut log);
+    scan_battlenet_games(&mut found, &mut log);
+    scan_riot_games(&mut found, &mut log);
+    scan_xbox_games(&mut found, &mut log);
+    scan_known_games_db(&mut found, &mut log);
 
+    log.push(format!("raw candidates total: {}", found.len()));
     let mut out = Vec::new();
     for (source, mut entry) in found {
+        if entry.category != EntryCategory::Game {
+            log.push(format!("skip [{source}] '{}' reason=non_game_category", entry.title));
+            continue;
+        }
+        if is_blocked_non_game_title(&entry.title) {
+            log.push(format!("skip [{source}] '{}' reason=blocklisted:title", entry.title));
+            continue;
+        }
         let t_key = entry.target.to_ascii_lowercase();
         let n_key = normalize_title(&entry.title);
         if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
+            log.push(format!("skip [{source}] '{}' reason=already_pinned", entry.title));
             continue;
         }
         seen_targets.insert(t_key);
@@ -56,13 +103,16 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
             .to_ascii_lowercase()
             .cmp(&b.entry.title.to_ascii_lowercase())
     });
+    log.push(format!("final candidates returned: {}", out.len()));
+    log.flush();
     out
 }
 
 /// Fast, zero-overhead manifest-only scanner (Steam `.acf`, Epic `.item`, GOG, Ubisoft,
-/// Battle.net, Xbox, Riot). Skips slow full-drive recursive scans and filters out both
-/// existing entries and user-dismissed `ignored_paths`. Pre-tags candidates offline.
+/// EA, Battle.net, Riot, Xbox). Filters out existing entries, user-dismissed `ignored_paths`,
+/// launchers, and non-game tools. Pre-tags candidates offline.
 pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> Vec<ScannedCandidate> {
+    let mut log = ScanLog::new("fast");
     let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
     let mut seen_targets: HashSet<String> = existing
         .iter()
@@ -76,17 +126,19 @@ pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> 
         .map(|e| normalize_title(&e.title))
         .collect();
 
-    scan_steam(&mut found);
-    scan_epic(&mut found);
-    scan_gog(&mut found);
-    scan_ubisoft(&mut found);
-    scan_battlenet(&mut found);
-    scan_xbox_games(&mut found);
-    scan_riot(&mut found);
+    scan_steam(&mut found, &mut log);
+    scan_epic(&mut found, &mut log);
+    scan_gog(&mut found, &mut log);
+    scan_ubisoft(&mut found, &mut log);
+    scan_ea_games(&mut found, &mut log);
+    scan_battlenet_games(&mut found, &mut log);
+    scan_riot_games(&mut found, &mut log);
+    scan_xbox_games(&mut found, &mut log);
+    scan_known_games_db(&mut found, &mut log);
 
     let mut out = Vec::new();
     for (source, mut entry) in found {
-        if entry.category != EntryCategory::Game {
+        if entry.category != EntryCategory::Game || is_blocked_non_game_title(&entry.title) {
             continue;
         }
         let t_key = entry.target.to_ascii_lowercase();
@@ -109,6 +161,8 @@ pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> 
             .to_ascii_lowercase()
             .cmp(&b.entry.title.to_ascii_lowercase())
     });
+    log.push(format!("fast candidates returned: {}", out.len()));
+    log.flush();
     out
 }
 
@@ -152,9 +206,18 @@ pub fn detect_broken_entry_ids(entries: &[GameEntry]) -> HashSet<String> {
     }
 
     for entry in entries {
+        if matches!(entry.category, EntryCategory::Url | EntryCategory::Separator) {
+            continue;
+        }
         let target = entry.target.trim().trim_matches('"');
         if target.is_empty() {
             broken.insert(entry.id.clone());
+            continue;
+        }
+        if entry.category == EntryCategory::Folder {
+            if !Path::new(target).is_dir() {
+                broken.insert(entry.id.clone());
+            }
             continue;
         }
         let lower = target.to_ascii_lowercase();
@@ -182,38 +245,101 @@ fn normalize_title(s: &str) -> String {
         .collect()
 }
 
-fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
-    let steam_roots = [
-        PathBuf::from(r"C:\Program Files (x86)\Steam"),
-        PathBuf::from(r"C:\Program Files\Steam"),
-    ];
-    let Some(root) = steam_roots.into_iter().find(|p| p.join("steamapps").is_dir()) else {
-        return;
+fn discover_steam_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_root = |raw: String| {
+        let norm = raw.trim().replace('/', "\\");
+        let p = PathBuf::from(norm);
+        if p.join("steamapps").is_dir()
+            && !roots
+                .iter()
+                .any(|r| r.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+        {
+            roots.push(p);
+        }
     };
 
-    // Include Steam launcher itself if present
-    let steam_exe = root.join("steam.exe");
-    if steam_exe.exists() {
-        if let Some(mut e) = resolve_dropped_path(&steam_exe) {
-            e.title = "Steam".to_string();
-            e.category = EntryCategory::Launcher;
-            out.push(("Steam", e));
+    if let Some(sp) = read_hkcu_string(r"Software\Valve\Steam", "SteamPath") {
+        push_root(sp);
+    }
+    if let Some(se) = read_hkcu_string(r"Software\Valve\Steam", "SteamExe") {
+        let norm = se.trim().replace('/', "\\");
+        if let Some(parent) = Path::new(&norm).parent() {
+            push_root(parent.to_string_lossy().to_string());
         }
     }
+    for key in [r"SOFTWARE\WOW6432Node\Valve\Steam", r"SOFTWARE\Valve\Steam"] {
+        if let Some(ip) = read_hklm_string(key, "InstallPath") {
+            push_root(ip);
+        }
+    }
+    for def in [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"] {
+        push_root(def.to_string());
+    }
+    roots
+}
 
-    let mut lib_dirs = vec![root.clone()];
-    let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
-    if let Ok(text) = fs::read_to_string(&vdf_path) {
-        for line in text.lines() {
-            if let Some(val) = extract_vdf_value(line.trim(), "path") {
-                let p = PathBuf::from(val.replace("\\\\", "\\"));
-                if p.join("steamapps").is_dir() && !lib_dirs.iter().any(|d| d == &p) {
+fn parse_library_folders_vdf(text: &str) -> Vec<PathBuf> {
+    let mut libs = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        let val = extract_vdf_value(t, "path").or_else(|| {
+            let (k, v) = extract_vdf_pair(t)?;
+            if !k.is_empty()
+                && k.bytes().all(|b| b.is_ascii_digit())
+                && (v.contains(":\\") || v.contains(":/"))
+            {
+                Some(v)
+            } else {
+                None
+            }
+        });
+        if let Some(raw) = val {
+            let norm = raw.replace("\\\\", "\\").replace('/', "\\");
+            let p = PathBuf::from(norm);
+            if !libs
+                .iter()
+                .any(|d: &PathBuf| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+            {
+                libs.push(p);
+            }
+        }
+    }
+    libs
+}
+
+fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let roots = discover_steam_roots();
+    if roots.is_empty() {
+        log.push("steam: no Steam installation found".to_string());
+        return;
+    }
+
+    let steam_exe = roots[0].join("steam.exe");
+    let mut lib_dirs: Vec<PathBuf> = Vec::new();
+    for root in &roots {
+        if !lib_dirs
+            .iter()
+            .any(|d| d.to_string_lossy().eq_ignore_ascii_case(&root.to_string_lossy()))
+        {
+            lib_dirs.push(root.clone());
+        }
+        let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(&vdf_path) {
+            for p in parse_library_folders_vdf(&text) {
+                if p.join("steamapps").is_dir()
+                    && !lib_dirs
+                        .iter()
+                        .any(|d| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+                {
                     lib_dirs.push(p);
                 }
             }
         }
     }
+    log.push(format!("steam: discovered {} library folder(s): {:?}", lib_dirs.len(), lib_dirs));
 
+    let before = out.len();
     for lib in lib_dirs {
         let steamapps = lib.join("steamapps");
         let Ok(entries) = fs::read_dir(&steamapps) else {
@@ -227,36 +353,18 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
             let Ok(acf) = fs::read_to_string(ent.path()) else {
                 continue;
             };
-            let mut appid: Option<String> = None;
-            let mut name: Option<String> = None;
-            let mut installdir: Option<String> = None;
-            for line in acf.lines() {
-                let t = line.trim();
-                if appid.is_none() {
-                    appid = extract_vdf_value(t, "appid");
+            let manifest = match parse_installed_steam_manifest_checked(&acf, &steamapps) {
+                Ok(m) => m,
+                Err((label, reason)) => {
+                    log.push(format!("steam: skip {fname} ({label}) reason={reason}"));
+                    continue;
                 }
-                if name.is_none() {
-                    name = extract_vdf_value(t, "name");
-                }
-                if installdir.is_none() {
-                    installdir = extract_vdf_value(t, "installdir");
-                }
-            }
-            let (Some(id), Some(title)) = (appid, name) else {
-                continue;
             };
-            let lower = title.to_ascii_lowercase();
-            if id == "228980"
-                || lower.contains("redistributable")
-                || lower.contains("proton")
-                || lower.contains("steam linux runtime")
-                || lower.contains("steamworks common")
-            {
-                continue;
-            }
+            let id = manifest.appid;
+            let title = manifest.name;
+            let game_dir = Some(manifest.game_dir);
 
             let target = format!("steam://rungameid/{id}");
-            let game_dir = installdir.map(|d| steamapps.join("common").join(d));
             let guessed_exe = game_dir.as_deref().and_then(find_primary_game_exe);
             let exe_name = guessed_exe
                 .as_ref()
@@ -330,183 +438,465 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
             }));
         }
     }
+    log.push(format!("steam: found {} installed game(s)", out.len() - before));
 }
 
-fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>) {
-    let manifests_dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
-    let Ok(entries) = fs::read_dir(&manifests_dir) else {
-        return;
-    };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| !s.eq_ignore_ascii_case("item"))
-            .unwrap_or(true)
+fn discover_epic_manifest_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_dir = |p: PathBuf| {
+        if p.is_dir()
+            && !dirs
+                .iter()
+                .any(|d: &PathBuf| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
         {
-            continue;
+            dirs.push(p);
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let Some(title) = val.get("DisplayName").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(catalog_ns) = val.get("CatalogNamespace").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(catalog_id) = val.get("CatalogItemId").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(app_name) = val.get("AppName").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let install_loc = val
-            .get("InstallLocation")
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from);
-        let launch_exe = val
-            .get("LaunchExecutable")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty());
+    };
 
-        let target = format!(
-            "com.epicgames.launcher://apps/{catalog_ns}:{catalog_id}:{app_name}?action=launch"
-        );
-        let full_exe = match (&install_loc, launch_exe) {
-            (Some(dir), Some(rel)) => {
-                let p = dir.join(rel);
-                if p.exists() {
-                    Some(p)
-                } else {
-                    None
-                }
+    push_dir(PathBuf::from(
+        r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests",
+    ));
+    for key in [
+        r"SOFTWARE\WOW6432Node\Epic Games\EpicGamesLauncher",
+        r"SOFTWARE\Epic Games\EpicGamesLauncher",
+    ] {
+        if let Some(app_data) = read_hklm_string(key, "AppDataPath") {
+            let trimmed = app_data.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                push_dir(PathBuf::from(trimmed).join("Manifests"));
             }
-            _ => None,
-        };
-        let exe_name = full_exe
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_ascii_lowercase());
-        let icon_path = full_exe.as_ref().map(|p| p.to_string_lossy().to_string());
-        let working_dir = install_loc
-            .filter(|p| p.is_dir())
-            .map(|p| p.to_string_lossy().to_string());
-
-        out.push(("Epic", GameEntry {
-            id: generate_id(&target),
-            title: title.to_string(),
-            target,
-            args: String::new(),
-            working_dir,
-            icon_path,
-            icon_index: 0,
-            category: detect_category(title, ""),
-            accent_rgb: [56, 189, 248],
-            is_uri: true,
-            exe_name,
-            tracked_process: None,
-            tag: None,
-            tags: Vec::new(),
-            manual_tags: false,
-            pinned: false,
-            notes: String::new(),
-            run_as_admin: false,
-            high_priority: false,
-            save_dir: None,
-            auto_close_launcher: None,
-            total_play_secs: 0,
-            last_played_unix: None,
-            launch_count: 0,
-        }));
+        }
     }
+    dirs
 }
 
-fn scan_gog(out: &mut Vec<(&'static str, GameEntry)>) {
-    let base = r"SOFTWARE\WOW6432Node\GOG.com\Games";
-    for sub in list_hklm_subkeys(base) {
-        let key = format!(r"{base}\{sub}");
-        let Some(exe) = read_hklm_string(&key, "exe") else {
+fn scan_epic(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let manifest_dirs = discover_epic_manifest_dirs();
+    if manifest_dirs.is_empty() {
+        log.push("epic: no Epic Games manifest directory found".to_string());
+        return;
+    }
+    log.push(format!("epic: scanning manifest dir(s): {:?}", manifest_dirs));
+    let before = out.len();
+    for manifests_dir in manifest_dirs {
+        let Ok(entries) = fs::read_dir(&manifests_dir) else {
             continue;
         };
-        let p = Path::new(&exe);
-        if !p.exists() || !is_candidate_exe(p) {
-            continue;
-        }
-        if let Some(mut entry) = resolve_dropped_path(p) {
-            if let Some(name) = read_hklm_string(&key, "gameName") {
-                if !name.trim().is_empty() {
-                    entry.title = name.trim().to_string();
-                }
+        for ent in entries.flatten() {
+            let path = ent.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| !s.eq_ignore_ascii_case("item"))
+                .unwrap_or(true)
+            {
+                continue;
             }
-            entry.category = EntryCategory::Game;
-            out.push(("GOG", entry));
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(entry) = parse_installed_epic_manifest(&text) {
+                out.push(("Epic", entry));
+            }
         }
     }
-    let galaxy = Path::new(r"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe");
-    if galaxy.exists() {
-        if let Some(mut e) = resolve_dropped_path(galaxy) {
-            e.title = "GOG Galaxy".to_string();
-            e.category = EntryCategory::Launcher;
-            out.push(("GOG", e));
-        }
-    }
+    log.push(format!("epic: found {} installed game(s)", out.len() - before));
 }
 
-fn scan_ubisoft(out: &mut Vec<(&'static str, GameEntry)>) {
-    let upc = Path::new(r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe");
-    if upc.exists() {
-        if let Some(mut e) = resolve_dropped_path(upc) {
-            e.title = "Ubisoft Connect".to_string();
-            e.category = EntryCategory::Launcher;
-            out.push(("Ubisoft", e));
+/// Parses an Epic Games `.item` manifest and strictly verifies:
+/// - `bIsIncompleteInstall` is not `true`
+/// - `AppName` / `DisplayName` is not Unreal Engine (`UE_*`) or a blocked non-game tool
+/// - `InstallLocation` exists on disk and is non-empty.
+fn parse_installed_epic_manifest(text: &str) -> Option<GameEntry> {
+    let val = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    if val
+        .get("bIsIncompleteInstall")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let title = val.get("DisplayName").and_then(|v| v.as_str())?.trim();
+    if title.is_empty() || is_blocked_non_game_title(title) {
+        return None;
+    }
+    let title_upper = title.to_ascii_uppercase();
+    if title_upper.starts_with("UE_") || title_upper.starts_with("UNREAL ENGINE") {
+        return None;
+    }
+    let catalog_ns = val.get("CatalogNamespace").and_then(|v| v.as_str())?;
+    let catalog_id = val.get("CatalogItemId").and_then(|v| v.as_str())?;
+    let app_name = val.get("AppName").and_then(|v| v.as_str())?;
+    if app_name.trim().to_ascii_uppercase().starts_with("UE_") {
+        return None;
+    }
+    let install_loc = val
+        .get("InstallLocation")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)?;
+    if !install_loc.is_dir() {
+        return None;
+    }
+    let has_content = fs::read_dir(&install_loc)
+        .ok()
+        .and_then(|mut rd| rd.next())
+        .is_some();
+    if !has_content {
+        return None;
+    }
+    let launch_exe = val
+        .get("LaunchExecutable")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+
+    let target = format!(
+        "com.epicgames.launcher://apps/{catalog_ns}:{catalog_id}:{app_name}?action=launch"
+    );
+    let full_exe = launch_exe
+        .map(|rel| install_loc.join(rel))
+        .filter(|p| p.exists() && is_candidate_exe(p))
+        .or_else(|| find_primary_game_exe(&install_loc));
+    let exe_name = full_exe
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase());
+    let icon_path = full_exe.as_ref().map(|p| p.to_string_lossy().to_string());
+    let working_dir = Some(install_loc.to_string_lossy().to_string());
+
+    Some(GameEntry {
+        id: generate_id(&target),
+        title: title.to_string(),
+        target,
+        args: String::new(),
+        working_dir,
+        icon_path,
+        icon_index: 0,
+        category: EntryCategory::Game,
+        accent_rgb: [56, 189, 248],
+        is_uri: true,
+        exe_name,
+        tracked_process: None,
+        tag: None,
+        tags: Vec::new(),
+        manual_tags: false,
+        pinned: false,
+        notes: String::new(),
+        run_as_admin: false,
+        high_priority: false,
+        save_dir: None,
+        auto_close_launcher: None,
+        total_play_secs: 0,
+        last_played_unix: None,
+        launch_count: 0,
+    })
+}
+
+fn scan_gog(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    for base in [r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"] {
+        for sub in list_hklm_subkeys(base) {
+            let key = format!(r"{base}\{sub}");
+            let Some(exe) = read_hklm_string(&key, "exe") else {
+                continue;
+            };
+            let p = Path::new(&exe);
+            if !p.exists() || !is_candidate_exe(p) {
+                continue;
+            }
+            if let Some(mut entry) = resolve_dropped_path(p) {
+                if let Some(name) = read_hklm_string(&key, "gameName") {
+                    if !name.trim().is_empty() {
+                        entry.title = name.trim().to_string();
+                    }
+                }
+                entry.category = EntryCategory::Game;
+                out.push(("GOG", entry));
+            }
         }
     }
-    let base = r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
+    log.push(format!("gog: found {} installed game(s)", out.len() - before));
+}
+
+fn scan_ubisoft(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    for base in [
+        r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs",
+        r"SOFTWARE\Ubisoft\Launcher\Installs",
+    ] {
+        for sub in list_hklm_subkeys(base) {
+            let key = format!(r"{base}\{sub}");
+            let Some(install_dir) = read_hklm_string(&key, "InstallDir") else {
+                continue;
+            };
+            let dir = Path::new(&install_dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Some(mut entry) = detect_standalone_game_dir(dir) {
+                entry.category = EntryCategory::Game;
+                entry.working_dir = Some(dir.to_string_lossy().to_string());
+                if let Some(best_icon) = crate::icons::resolve_game_icon_source(&entry) {
+                    entry.icon_path = Some(best_icon.to_string_lossy().to_string());
+                    entry.icon_index = 0;
+                }
+                out.push(("Ubisoft", entry));
+            }
+        }
+    }
+    log.push(format!("ubisoft: found {} installed game(s)", out.len() - before));
+}
+
+fn scan_ea_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    for base in [r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games"] {
+        for sub in list_hklm_subkeys(base) {
+            let key = format!(r"{base}\{sub}");
+            let Some(install_dir) = read_hklm_string(&key, "Install Dir") else {
+                continue;
+            };
+            let dir = Path::new(&install_dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Some(mut entry) = detect_standalone_game_dir(dir) {
+                entry.category = EntryCategory::Game;
+                entry.working_dir = Some(dir.to_string_lossy().to_string());
+                out.push(("EA", entry));
+            }
+        }
+    }
+    log.push(format!("ea: found {} installed game(s)", out.len() - before));
+}
+
+fn scan_battlenet_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    let base = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
     for sub in list_hklm_subkeys(base) {
         let key = format!(r"{base}\{sub}");
-        let Some(install_dir) = read_hklm_string(&key, "InstallDir") else {
+        let pub_name = read_hklm_string(&key, "Publisher").unwrap_or_default();
+        if !pub_name.to_ascii_lowercase().contains("blizzard") {
+            continue;
+        }
+        let disp = read_hklm_string(&key, "DisplayName").unwrap_or_default();
+        if disp.trim().is_empty() || is_blocked_non_game_title(&disp) {
+            continue;
+        }
+        let Some(install_loc) = read_hklm_string(&key, "InstallLocation") else {
             continue;
         };
-        let dir = Path::new(&install_dir);
+        let dir = Path::new(install_loc.trim().trim_matches('"'));
         if !dir.is_dir() {
             continue;
         }
         if let Some(mut entry) = detect_standalone_game_dir(dir) {
+            entry.title = disp.trim().to_string();
             entry.category = EntryCategory::Game;
             entry.working_dir = Some(dir.to_string_lossy().to_string());
-            if let Some(best_icon) = crate::icons::resolve_game_icon_source(&entry) {
-                entry.icon_path = Some(best_icon.to_string_lossy().to_string());
-                entry.icon_index = 0;
-            }
-            out.push(("Ubisoft", entry));
+            out.push(("Battle.net", entry));
         }
+    }
+    log.push(format!("battlenet: found {} installed game(s)", out.len() - before));
+}
+
+/// Extracts `product_install_full_path` (or `product_install_root`) from a Riot
+/// `*.product_settings.yaml` metadata file, rejecting Riot Client itself.
+pub(crate) fn parse_riot_product_yaml(yaml: &str) -> Option<PathBuf> {
+    let mut full_path: Option<String> = None;
+    let mut root_path: Option<String> = None;
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        for (key, slot) in [
+            ("product_install_full_path:", &mut full_path),
+            ("product_install_root:", &mut root_path),
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                let cleaned = rest
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .replace('/', "\\");
+                if !cleaned.is_empty() {
+                    *slot = Some(cleaned);
+                }
+            }
+        }
+    }
+    let chosen = full_path.or(root_path)?;
+    let low = chosen.to_ascii_lowercase();
+    if low.contains("riot client") || low.ends_with("riotclient") {
+        return None;
+    }
+    Some(PathBuf::from(chosen))
+}
+
+fn friendly_riot_title(dir: &Path, fallback_id: &str) -> String {
+    let id_l = fallback_id.to_ascii_lowercase();
+    let dir_l = dir.to_string_lossy().to_ascii_lowercase();
+    if id_l.contains("valorant") || dir_l.contains("valorant") {
+        "VALORANT".to_string()
+    } else if id_l.contains("league_of_legends") || dir_l.contains("league of legends") {
+        "League of Legends".to_string()
+    } else if id_l.contains("bacon") || dir_l.contains("runeterra") {
+        "Legends of Runeterra".to_string()
+    } else if id_l.contains("lion") || dir_l.contains("2xko") {
+        "2XKO".to_string()
+    } else {
+        dir.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.eq_ignore_ascii_case("live"))
+            .or_else(|| {
+                dir.parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| fallback_id.to_string())
     }
 }
 
-fn scan_battlenet(out: &mut Vec<(&'static str, GameEntry)>) {
-    for p in [
-        r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
-        r"C:\Program Files\Battle.net\Battle.net.exe",
-    ] {
-        let path = Path::new(p);
-        if path.exists() {
-            if let Some(mut e) = resolve_dropped_path(path) {
-                e.title = "Battle.net".to_string();
-                e.category = EntryCategory::Launcher;
-                out.push(("Battle.net", e));
-            }
-            break;
+fn try_add_riot_game_dir(
+    dir: &Path,
+    title_hint: &str,
+    db: &[KnownGameSpec],
+    out: &mut Vec<(&'static str, GameEntry)>,
+) {
+    if !dir.is_dir() || is_blocked_non_game_title(title_hint) {
+        return;
+    }
+    let live_dir = dir.join("live");
+    let scan_dir = if live_dir.is_dir() {
+        live_dir
+    } else {
+        dir.to_path_buf()
+    };
+    if let Some((known_name, exe)) = match_known_game_in_dir(&scan_dir, db) {
+        if let Some(mut entry) = resolve_dropped_path(&exe) {
+            entry.title = if title_hint.is_empty() {
+                known_name
+            } else {
+                title_hint.to_string()
+            };
+            entry.category = EntryCategory::Game;
+            entry.working_dir = Some(scan_dir.to_string_lossy().to_string());
+            out.push(("Riot", entry));
+            return;
         }
     }
+    if let Some(mut entry) = detect_standalone_game_dir(&scan_dir) {
+        if !title_hint.is_empty() {
+            entry.title = title_hint.to_string();
+        }
+        entry.category = EntryCategory::Game;
+        entry.working_dir = Some(scan_dir.to_string_lossy().to_string());
+        out.push(("Riot", entry));
+    }
+}
+
+fn scan_riot_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    let db = load_known_games_db();
+
+    // 1. Check RiotClientInstalls.json presence for diagnostics (never add Riot Client itself)
+    let installs_json = Path::new(r"C:\ProgramData\Riot Games\RiotClientInstalls.json");
+    if installs_json.is_file() {
+        log.push("riot: found RiotClientInstalls.json".to_string());
+    }
+
+    // 2. Scan C:\ProgramData\Riot Games\Metadata\*\*.product_settings.yaml
+    let meta_root = Path::new(r"C:\ProgramData\Riot Games\Metadata");
+    if let Ok(entries) = fs::read_dir(meta_root) {
+        for ent in entries.flatten() {
+            let sub = ent.path();
+            if !sub.is_dir() {
+                continue;
+            }
+            let prod_id = sub
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if prod_id.to_ascii_lowercase().contains("riot_client") {
+                continue;
+            }
+            if let Ok(files) = fs::read_dir(&sub) {
+                for f in files.flatten() {
+                    let fp = f.path();
+                    let fname = fp
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if !fname.ends_with(".product_settings.yaml") {
+                        continue;
+                    }
+                    if let Ok(yaml) = fs::read_to_string(&fp) {
+                        if let Some(install_dir) = parse_riot_product_yaml(&yaml) {
+                            let title = friendly_riot_title(&install_dir, &prod_id);
+                            try_add_riot_game_dir(&install_dir, &title, &db, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Scan Riot Uninstall registry entries (HKCU & HKLM WOW6432Node)
+    let uninstall_hkcu = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    for sub in list_hkcu_subkeys(uninstall_hkcu) {
+        if !sub.to_ascii_lowercase().starts_with("riot game ") {
+            continue;
+        }
+        let key = format!(r"{uninstall_hkcu}\{sub}");
+        let disp = read_hkcu_string(&key, "DisplayName").unwrap_or_default();
+        if disp.trim().is_empty() || is_blocked_non_game_title(&disp) {
+            continue;
+        }
+        if let Some(loc) = read_hkcu_string(&key, "InstallLocation") {
+            let dir = PathBuf::from(loc.trim().trim_matches('"'));
+            try_add_riot_game_dir(&dir, disp.trim(), &db, out);
+        }
+    }
+    let uninstall_hklm = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+    for sub in list_hklm_subkeys(uninstall_hklm) {
+        if !sub.to_ascii_lowercase().starts_with("riot game ") {
+            continue;
+        }
+        let key = format!(r"{uninstall_hklm}\{sub}");
+        let disp = read_hklm_string(&key, "DisplayName").unwrap_or_default();
+        if disp.trim().is_empty() || is_blocked_non_game_title(&disp) {
+            continue;
+        }
+        if let Some(loc) = read_hklm_string(&key, "InstallLocation") {
+            let dir = PathBuf::from(loc.trim().trim_matches('"'));
+            try_add_riot_game_dir(&dir, disp.trim(), &db, out);
+        }
+    }
+
+    // 4. Fallback: scan X:\Riot Games\<Game>
+    for drive in b'C'..=b'Z' {
+        let root_str = format!("{}:\\Riot Games", drive as char);
+        let root = Path::new(&root_str);
+        if !root.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let dir = ent.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let dname = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            try_add_riot_game_dir(&dir, &dname, &db, out);
+        }
+    }
+    log.push(format!("riot: found {} installed game(s)", out.len() - before));
 }
 
 /// Scans `X:\XboxGames` for PC Game Pass / Microsoft Store games using `MicrosoftGame.Config`.
-fn scan_xbox_games(out: &mut Vec<(&'static str, GameEntry)>) {
+fn scan_xbox_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
     for drive in b'C'..=b'Z' {
         let root_str = format!("{}:\\XboxGames", drive as char);
         let root = Path::new(&root_str);
@@ -538,15 +928,179 @@ fn scan_xbox_games(out: &mut Vec<(&'static str, GameEntry)>) {
                     .filter(|p| p.exists())
                     .or_else(|| find_primary_game_exe(&base));
                 if let (Some(t), Some(ep)) = (title, exe_path) {
-                    if let Some(mut entry) = resolve_dropped_path(&ep) {
-                        entry.title = t;
-                        entry.category = EntryCategory::Game;
-                        out.push(("Xbox", entry));
+                    if !is_blocked_non_game_title(&t) && is_candidate_exe(&ep) {
+                        if let Some(mut entry) = resolve_dropped_path(&ep) {
+                            entry.title = t;
+                            entry.category = EntryCategory::Game;
+                            out.push(("Xbox", entry));
+                        }
                     }
                 }
             }
         }
     }
+    log.push(format!("xbox: found {} installed game(s)", out.len() - before));
+}
+
+const KNOWN_GAMES_JSON: &str = include_str!("../assets/known_games.json");
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct KnownGameSpec {
+    pub name: String,
+    pub executables: Vec<String>,
+    #[serde(default)]
+    pub folder_hints: Vec<String>,
+}
+
+pub(crate) fn load_known_games_db() -> Vec<KnownGameSpec> {
+    serde_json::from_str::<Vec<KnownGameSpec>>(KNOWN_GAMES_JSON).unwrap_or_default()
+}
+
+/// Searches `dir` (up to depth 3) for an executable matching an entry in the
+/// embedded `known_games.json` database. Never matches unknown apps or utilities.
+pub(crate) fn match_known_game_in_dir(
+    dir: &Path,
+    db: &[KnownGameSpec],
+) -> Option<(String, PathBuf)> {
+    let mut exes = Vec::new();
+    collect_exes_recursive(dir, 0, &mut exes);
+    if exes.is_empty() {
+        return None;
+    }
+    let dir_lower = dir.to_string_lossy().to_ascii_lowercase();
+    let mut best: Option<(u8, String, PathBuf)> = None;
+    for exe in exes {
+        let Some(fname) = exe.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        for spec in db {
+            if spec
+                .executables
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(fname))
+            {
+                let hint_match = spec
+                    .folder_hints
+                    .iter()
+                    .any(|h| !h.is_empty() && dir_lower.contains(&h.to_ascii_lowercase()));
+                let score = if hint_match { 2 } else { 1 };
+                if best.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
+                    best = Some((score, spec.name.clone(), exe.clone()));
+                }
+            }
+        }
+    }
+    best.map(|(_, name, exe)| (name, exe))
+}
+
+/// Scans common standalone game directories and non-system drive top-level folders,
+/// strictly accepting ONLY games matched in the embedded `known_games.json` database.
+fn scan_known_games_db(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let db = load_known_games_db();
+    let before = out.len();
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+
+    // 1. Dedicated game container roots across drives C..=Z
+    const GAME_CONTAINERS: &[&str] = &[
+        "Games",
+        "My Games",
+        "PC Games",
+        "Installed Games",
+        "Standalone Games",
+        r"Program Files\Games",
+        r"Program Files (x86)\Games",
+        "FitGirl",
+        "SteamRIP",
+        "AnkerGames",
+    ];
+    for drive in b'C'..=b'Z' {
+        for container in GAME_CONTAINERS {
+            let root = PathBuf::from(format!("{}:\\{}", drive as char, container));
+            if let Ok(entries) = fs::read_dir(&root) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        candidate_dirs.push(p);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let user_games = PathBuf::from(profile).join("Games");
+        if let Ok(entries) = fs::read_dir(&user_games) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    candidate_dirs.push(p);
+                }
+            }
+        }
+    }
+
+    // 2. Top-level folders on non-system drives (D..=Z), skipping OS/store/dev folders
+    const SKIP_DRIVE_ROOTS: &[&str] = &[
+        "$recycle.bin",
+        "system volume information",
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "users",
+        "temp",
+        "tmp",
+        "recovery",
+        "perflogs",
+        "msocache",
+        "config.msi",
+        "steam",
+        "steamlibrary",
+        "epic games",
+        "riot games",
+        "xboxgames",
+        "games",
+        "my games",
+        "pc games",
+        "installed games",
+        "standalone games",
+    ];
+    for drive in b'D'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\", drive as char));
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let dname = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if dname.starts_with('.') || SKIP_DRIVE_ROOTS.contains(&dname.as_str()) {
+                continue;
+            }
+            candidate_dirs.push(p);
+        }
+    }
+
+    for dir in candidate_dirs {
+        if let Some((game_name, exe)) = match_known_game_in_dir(&dir, &db) {
+            if let Some(mut entry) = resolve_dropped_path(&exe) {
+                entry.title = game_name;
+                entry.category = EntryCategory::Game;
+                entry.working_dir = Some(dir.to_string_lossy().to_string());
+                out.push(("KnownDB", entry));
+            }
+        }
+    }
+
+    log.push(format!(
+        "known_db: loaded {} specs, found {} standalone game(s)",
+        db.len(),
+        out.len() - before
+    ));
 }
 
 fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
@@ -558,159 +1112,6 @@ fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
         None
     } else {
         Some(val.to_string())
-    }
-}
-
-fn scan_riot(out: &mut Vec<(&'static str, GameEntry)>) {
-    let installs = PathBuf::from(r"C:\ProgramData\Riot Games\RiotClientInstalls.json");
-    if let Ok(text) = fs::read_to_string(&installs) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(rc) = val.get("rc_default").and_then(|v| v.as_str()) {
-                let p = Path::new(rc);
-                if p.exists() {
-                    if let Some(mut e) = resolve_dropped_path(p) {
-                        e.title = "Riot Client".to_string();
-                        e.category = EntryCategory::Launcher;
-                        out.push(("Riot", e));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn scan_shortcuts(out: &mut Vec<(&'static str, GameEntry)>) {
-    let mut roots = vec![PathBuf::from(r"C:\Users\Public\Desktop")];
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        roots.push(PathBuf::from(&profile).join("Desktop"));
-    }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
-    }
-
-    for root in roots {
-        if !root.is_dir() {
-            continue;
-        }
-        walk_shortcuts(&root, 0, out);
-    }
-}
-
-fn walk_shortcuts(dir: &Path, depth: u32, out: &mut Vec<(&'static str, GameEntry)>) {
-    if depth > 2 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if path.is_dir() {
-            walk_shortcuts(&path, depth + 1, out);
-            continue;
-        }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase());
-        if !matches!(ext.as_deref(), Some("lnk" | "url")) {
-            continue;
-        }
-        let Some(mut entry) = resolve_dropped_path(&path) else {
-            continue;
-        };
-        if looks_like_game_or_launcher(&entry) {
-            if entry.category == EntryCategory::Game
-                && (entry.icon_path.is_none()
-                    || entry
-                        .icon_path
-                        .as_deref()
-                        .map(crate::icons::is_launcher_or_helper_exe)
-                        .unwrap_or(false))
-            {
-                if let Some(best_icon) = crate::icons::resolve_game_icon_source(&entry) {
-                    entry.icon_path = Some(best_icon.to_string_lossy().to_string());
-                    entry.icon_index = 0;
-                }
-            }
-            out.push(("Shortcut", entry));
-        }
-    }
-}
-
-/// Scans common game library folders and standalone game folders across all fixed drives.
-fn scan_drives_for_games(out: &mut Vec<(&'static str, GameEntry)>) {
-    const KNOWN_ROOTS: &[&str] = &[
-        "Games",
-        "My Games",
-        "PC Games",
-        "Epic Games",
-        "GOG Games",
-        "XboxGames",
-        "Riot Games",
-        "Ubisoft Game Launcher\\games",
-        "EA Games",
-        "Ankergames",
-        "AnkerGames",
-        "FitGirl",
-        "Program Files\\Epic Games",
-        "Program Files\\EA Games",
-        "Program Files (x86)\\GOG Galaxy\\Games",
-        "Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games",
-    ];
-
-    for drive in b'C'..=b'Z' {
-        let root_str = format!("{}:\\", drive as char);
-        let root = Path::new(&root_str);
-        if !root.exists() {
-            continue;
-        }
-
-        // 1. Check known game container folders
-        for sub in KNOWN_ROOTS {
-            let folder = root.join(sub);
-            if folder.is_dir() {
-                scan_game_container(&folder, out);
-            }
-        }
-
-        // 2. Also scan direct top-level folders on non-system drives for standalone game installs
-        //    (detecting Unreal `Binaries/Win64/*.exe`, Unity `*_Data`, or FitGirl/SteamRIP game dirs)
-        if drive != b'C' {
-            if let Ok(top_entries) = fs::read_dir(root) {
-                for ent in top_entries.flatten() {
-                    let path = ent.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    let fname = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if is_ignored_top_dir(&fname) {
-                        continue;
-                    }
-                    if let Some(game_entry) = detect_standalone_game_dir(&path) {
-                        out.push(("Drive", game_entry));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn scan_game_container(container: &Path, out: &mut Vec<(&'static str, GameEntry)>) {
-    let Ok(entries) = fs::read_dir(container) else {
-        return;
-    };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if let Some(entry) = detect_standalone_game_dir(&path) {
-            out.push(("Drive", entry));
-        }
     }
 }
 
@@ -761,11 +1162,11 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
                 if name.ends_with("_data") {
                     has_unity_data = true;
                 }
-                if name == "binaries" {
-                    let win64 = p.join("Win64");
-                    if win64.is_dir() {
-                        collect_exes(&win64, &mut candidates);
-                    }
+                if !matches!(
+                    name.as_str(),
+                    "support" | "redist" | "_commonredist" | "battleye" | "easyanticheat" | "directx" | "vcredist"
+                ) {
+                    collect_exes_recursive(&p, 1, &mut candidates);
                 }
             } else if is_candidate_exe(&p) {
                 candidates.push(p);
@@ -816,12 +1217,27 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
     }
 }
 
-fn collect_exes(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_exes_recursive(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
     if let Ok(entries) = fs::read_dir(dir) {
         for ent in entries.flatten() {
             let p = ent.path();
             if p.is_file() && is_candidate_exe(&p) {
                 out.push(p);
+            } else if p.is_dir() {
+                let dname = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if matches!(
+                    dname.as_str(),
+                    "support" | "redist" | "_commonredist" | "battleye" | "easyanticheat" | "directx" | "vcredist"
+                ) {
+                    continue;
+                }
+                collect_exes_recursive(&p, depth + 1, out);
             }
         }
     }
@@ -862,6 +1278,21 @@ fn is_candidate_exe(p: &Path) -> bool {
         "unitycrash",
         "easyanticheat",
         "battleye",
+        "vanguard",
+        "vgtray",
+        "epicgameslauncher",
+        "eadesktop",
+        "galaxyclient",
+        "riotclient",
+        "battle.net",
+        "rockstar",
+        "losslessscaling",
+        "blender",
+        "obs64",
+        "obs32",
+        "soundpad",
+        "wallpaper32",
+        "wallpaper64",
         "updater",
         "uninstall",
         "quicksfv",
@@ -890,77 +1321,64 @@ fn is_candidate_exe(p: &Path) -> bool {
     !SKIP.iter().any(|s| n.contains(s))
 }
 
-fn is_ignored_top_dir(name: &str) -> bool {
-    const IGNORE: &[&str] = &[
-        "$recycle.bin",
-        "system volume information",
-        "windows",
-        "program files",
-        "program files (x86)",
-        "programdata",
-        "users",
-        "temp",
-        "tmp",
-        "rust",
-        "bitlab",
-        "downloads",
-        "documents",
-        "desktop",
-        "music",
-        "videos",
-        "pictures",
-        "windowsapps",
-        "wpsystem",
-        "defaults",
-        "update",
-        "microsoft vs code",
-        "gemini-api-mcp",
-        "agx",
-        "island",
-        "routermanager",
-        "nekoray",
-        "ds4windows",
-        "innoextract",
-    ];
-    IGNORE.iter().any(|ig| name.starts_with(ig))
-}
-
-fn looks_like_game_or_launcher(entry: &GameEntry) -> bool {
-    if entry.category == EntryCategory::Launcher {
+/// Strict blocklist for non-game apps, store launchers, Steam tools, anti-cheat,
+/// and UWP/Xbox utility apps.
+pub(crate) fn is_blocked_non_game_title(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    if low.is_empty() {
         return true;
     }
-    let target_l = entry.target.to_ascii_lowercase();
-    const URI_SCHEMES: &[&str] = &[
-        "steam://",
-        "com.epicgames.launcher://",
-        "uplay://",
-        "battlenet://",
-        "goggalaxy://",
-        "riotclient://",
-        "origin://",
-        "xbox://",
+    const EXACT_BLOCK: &[&str] = &[
+        "steam",
+        "epic games launcher",
+        "ubisoft connect",
+        "ea app",
+        "origin",
+        "battle.net",
+        "riot client",
+        "gog galaxy",
+        "rockstar games launcher",
+        "xbox",
+        "microsoft store",
+        "feedback hub",
+        "gaming services",
+        "blender",
+        "soundpad",
+        "obs studio",
+        "lossless scaling",
+        "wallpaper engine",
     ];
-    if URI_SCHEMES.iter().any(|s| target_l.starts_with(s)) {
+    if EXACT_BLOCK.iter().any(|&b| low == b) {
         return true;
     }
-    const PATH_HINTS: &[&str] = &[
-        "\\steamapps\\",
-        "\\steamlibrary\\",
-        "\\epic games\\",
-        "\\riot games\\",
-        "\\gog galaxy\\",
-        "\\gog games\\",
-        "\\xboxgames\\",
-        "\\games\\",
-        "\\binaries\\win64\\",
-        "fitgirl",
-        "steamrip",
-        "ankergames",
+    const SUBSTR_BLOCK: &[&str] = &[
+        "redistributable",
+        "steamworks common",
+        "steam linux runtime",
+        "proton ",
+        "proton-",
+        "steamvr",
+        "wallpaper engine",
+        "lossless scaling",
+        "obs studio",
+        "soundpad",
+        "dedicated server",
+        "easyanticheat",
+        "battleye",
+        "vanguard",
+        "crash reporter",
+        "crashreport",
+        "uninstall",
+        "gaming services",
+        "feedback hub",
+        "microsoft store",
+        "companion app",
+        "xbox console companion",
     ];
-    if PATH_HINTS.iter().any(|h| target_l.contains(h)) {
-        return is_candidate_exe(Path::new(&entry.target));
-    }
-    false
+    SUBSTR_BLOCK.iter().any(|s| low.contains(s))
+        || low.ends_with(" soundtrack")
+        || low.ends_with(" sdk")
+        || low == "proton"
 }
 
 fn clean_game_folder_title(folder: &str, exe: &Path) -> String {
@@ -984,7 +1402,7 @@ fn clean_game_folder_title(folder: &str, exe: &Path) -> String {
     }
 }
 
-fn extract_vdf_value(line: &str, key: &str) -> Option<String> {
+fn extract_vdf_pair(line: &str) -> Option<(String, String)> {
     let mut parts = Vec::with_capacity(2);
     let mut in_quote = false;
     let mut cur = String::new();
@@ -1001,9 +1419,364 @@ fn extract_vdf_value(line: &str, key: &str) -> Option<String> {
             cur.push(ch);
         }
     }
-    if parts.len() == 2 && parts[0].eq_ignore_ascii_case(key) {
-        Some(parts.remove(1))
+    if parts.len() == 2 {
+        let val = parts.remove(1);
+        let key = parts.remove(0);
+        Some((key, val))
     } else {
         None
+    }
+}
+
+fn extract_vdf_value(line: &str, key: &str) -> Option<String> {
+    let (k, v) = extract_vdf_pair(line)?;
+    if k.eq_ignore_ascii_case(key) {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SteamManifestInfo {
+    appid: String,
+    name: String,
+    game_dir: PathBuf,
+}
+
+fn parse_installed_steam_manifest_checked(
+    acf: &str,
+    steamapps_dir: &Path,
+) -> Result<SteamManifestInfo, (String, &'static str)> {
+    let mut appid: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut installdir: Option<String> = None;
+    let mut state_flags: Option<u32> = None;
+
+    for line in acf.lines() {
+        let t = line.trim();
+        if appid.is_none() {
+            appid = extract_vdf_value(t, "appid");
+        }
+        if name.is_none() {
+            name = extract_vdf_value(t, "name");
+        }
+        if installdir.is_none() {
+            installdir = extract_vdf_value(t, "installdir");
+        }
+        if state_flags.is_none() {
+            if let Some(raw) = extract_vdf_value(t, "StateFlags") {
+                state_flags = raw.trim().parse::<u32>().ok();
+            }
+        }
+    }
+
+    let id = appid.unwrap_or_default().trim().to_string();
+    let title = name.unwrap_or_default().trim().to_string();
+    let dir_name = installdir.unwrap_or_default().trim().to_string();
+    let label = if !title.is_empty() { title.clone() } else { id.clone() };
+    let Some(flags) = state_flags else {
+        return Err((label, "missing_state_flags"));
+    };
+
+    if (flags & 4) == 0 || id.is_empty() || title.is_empty() || dir_name.is_empty() {
+        return Err((label, "not_installed"));
+    }
+
+    if matches!(id.as_str(), "228980" | "431960" | "250820" | "993090" | "365670" | "1905180" | "629520")
+        || is_blocked_non_game_title(&title)
+    {
+        return Err((label, "blocklisted:steam_tool"));
+    }
+
+    let game_dir = steamapps_dir.join("common").join(&dir_name);
+    if !game_dir.is_dir() {
+        return Err((label, "missing_dir"));
+    }
+    let has_content = fs::read_dir(&game_dir)
+        .ok()
+        .and_then(|mut rd| rd.next())
+        .is_some();
+    if !has_content {
+        return Err((label, "missing_dir"));
+    }
+
+    Ok(SteamManifestInfo {
+        appid: id,
+        name: title,
+        game_dir,
+    })
+}
+
+#[cfg(test)]
+fn parse_installed_steam_manifest(acf: &str, steamapps_dir: &Path) -> Option<SteamManifestInfo> {
+    parse_installed_steam_manifest_checked(acf, steamapps_dir).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_manifest_parser_accepts_only_fully_installed_existing_games() {
+        let base = std::env::temp_dir().join(format!(
+            "prismdeck_steam_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let common = base.join("common");
+        let installed_dir = common.join("Counter-Strike Global Offensive");
+        fs::create_dir_all(&installed_dir).expect("create game dir");
+        fs::write(installed_dir.join("cs2.exe"), b"MZ").expect("create dummy exe");
+
+        // 1. Fully installed (StateFlags = 4) + existing non-empty dir -> accepted
+        let ok_acf = r#""AppState"
+{
+    "appid" "730"
+    "name" "Counter-Strike 2"
+    "StateFlags" "4"
+    "installdir" "Counter-Strike Global Offensive"
+}"#;
+        let parsed = parse_installed_steam_manifest(ok_acf, &base).expect("installed game");
+        assert_eq!(parsed.appid, "730");
+        assert_eq!(parsed.name, "Counter-Strike 2");
+        assert_eq!(parsed.game_dir, installed_dir);
+
+        // 1b. Installed game with combined StateFlags = 516 (512 + 4) + nested Binaries\Win64 exe
+        let nested_dir = common.join("UnrealGame");
+        let win64_dir = nested_dir.join("Engine").join("Binaries").join("Win64");
+        fs::create_dir_all(&win64_dir).expect("create nested win64 dir");
+        fs::write(win64_dir.join("UnrealGame-Win64-Shipping.exe"), b"MZ").expect("create shipping exe");
+        let flags_516_acf = r#""AppState"
+{
+    "appid" "12345"
+    "name" "Unreal Adventure"
+    "StateFlags" "516"
+    "installdir" "UnrealGame"
+}"#;
+        let parsed_516 = parse_installed_steam_manifest(flags_516_acf, &base)
+            .expect("StateFlags=516 must pass (516 & 4 != 0)");
+        assert_eq!(parsed_516.appid, "12345");
+        let found_exe = find_primary_game_exe(&nested_dir).expect("should find nested Win64 exe");
+        assert!(found_exe.to_string_lossy().contains("Win64-Shipping.exe"));
+
+        // 1c. libraryfolders.vdf parser handles escaped \\ paths and legacy numeric entries
+        let vdf = r#""libraryfolders"
+{
+    "0"
+    {
+        "path" "C:\\Program Files (x86)\\Steam"
+    }
+    "1"
+    {
+        "path" "D:\\SteamLibrary"
+    }
+    "2" "E:\\LegacySteam"
+}"#;
+        let libs = parse_library_folders_vdf(vdf);
+        assert_eq!(libs.len(), 3);
+        assert_eq!(libs[0], PathBuf::from(r"C:\Program Files (x86)\Steam"));
+        assert_eq!(libs[1], PathBuf::from(r"D:\SteamLibrary"));
+        assert_eq!(libs[2], PathBuf::from(r"E:\LegacySteam"));
+
+        // 2. Uninstalled / updating (StateFlags = 2 or 1024) -> rejected
+        let uninstalled_acf = ok_acf.replace("\"4\"", "\"2\"");
+        assert!(parse_installed_steam_manifest(&uninstalled_acf, &base).is_none());
+        let queued_acf = ok_acf.replace("\"4\"", "\"1024\"");
+        assert!(parse_installed_steam_manifest(&queued_acf, &base).is_none());
+
+        // 3. Missing installdir on disk -> rejected
+        let missing_dir_acf = r#""AppState"
+{
+    "appid" "570"
+    "name" "Dota 2"
+    "StateFlags" "4"
+    "installdir" "dota 2 beta"
+}"#;
+        assert!(parse_installed_steam_manifest(missing_dir_acf, &base).is_none());
+
+        // 4. Empty installdir on disk -> rejected
+        let empty_dir = common.join("EmptyGame");
+        fs::create_dir_all(&empty_dir).expect("create empty dir");
+        let empty_acf = r#""AppState"
+{
+    "appid" "999"
+    "name" "Empty Game"
+    "StateFlags" "4"
+    "installdir" "EmptyGame"
+}"#;
+        assert!(parse_installed_steam_manifest(empty_acf, &base).is_none());
+
+        // 5. Steamworks Common Redistributables (228980) -> rejected even if StateFlags = 4
+        let redist_dir = common.join("Steamworks Shared");
+        fs::create_dir_all(&redist_dir).expect("create redist dir");
+        fs::write(redist_dir.join("dummy.txt"), b"x").expect("dummy");
+        let redist_acf = r#""AppState"
+{
+    "appid" "228980"
+    "name" "Steamworks Common Redistributables"
+    "StateFlags" "4"
+    "installdir" "Steamworks Shared"
+}"#;
+        assert!(parse_installed_steam_manifest(redist_acf, &base).is_none());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scanner_filters_launchers_tools_anticheat_and_incomplete_epic_manifests() {
+        // Launchers & non-game apps blocked
+        for blocked in [
+            "Steam",
+            "Epic Games Launcher",
+            "Ubisoft Connect",
+            "EA App",
+            "Battle.net",
+            "Riot Client",
+            "GOG Galaxy",
+            "Rockstar Games Launcher",
+            "Wallpaper Engine",
+            "Lossless Scaling",
+            "Blender",
+            "OBS Studio",
+            "Soundpad",
+            "Gaming Services",
+            "Microsoft Store",
+            "Feedback Hub",
+            "Steamworks Common Redistributables",
+            "Proton Experimental",
+        ] {
+            assert!(
+                is_blocked_non_game_title(blocked),
+                "{blocked} should be blocked by scanner"
+            );
+        }
+        // Real games pass
+        for game in ["Counter-Strike 2", "Elden Ring", "Cyberpunk 2077", "Rocket League"] {
+            assert!(
+                !is_blocked_non_game_title(game),
+                "{game} should pass scanner title filter"
+            );
+        }
+        // Helper / anti-cheat / uninstaller / launcher executables rejected
+        for exe in [
+            "C:\\Games\\unins000.exe",
+            "C:\\Games\\CrashReporter.exe",
+            "C:\\Games\\EasyAntiCheat_EOS.exe",
+            "C:\\Games\\BEService.exe",
+            "C:\\Games\\vc_redist.x64.exe",
+            "C:\\Games\\vanguard.exe",
+            "C:\\Steam\\upc.exe",
+        ] {
+            assert!(!is_candidate_exe(Path::new(exe)), "{exe} should be rejected");
+        }
+        assert!(is_candidate_exe(Path::new(r"C:\Games\EldenRing\eldenring.exe")));
+
+        // Epic manifest filtering: incomplete install rejected, installed game accepted
+        let base = std::env::temp_dir().join(format!(
+            "prismdeck_epic_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let game_dir = base.join("RocketLeague");
+        fs::create_dir_all(&game_dir).expect("create epic game dir");
+        fs::write(game_dir.join("RocketLeague.exe"), b"MZ").expect("create dummy exe");
+        let dir_json = game_dir.to_string_lossy().replace('\\', "\\\\");
+
+        let incomplete_json = format!(
+            r#"{{
+                "DisplayName": "Rocket League",
+                "CatalogNamespace": "9773aa1aa54f4f7b80e44bef04986cea",
+                "CatalogItemId": "abc",
+                "AppName": "Sugar",
+                "InstallLocation": "{dir_json}",
+                "LaunchExecutable": "RocketLeague.exe",
+                "bIsIncompleteInstall": true
+            }}"#
+        );
+        assert!(parse_installed_epic_manifest(&incomplete_json).is_none());
+
+        let installed_json = incomplete_json.replace("true", "false");
+        let parsed = parse_installed_epic_manifest(&installed_json).expect("installed epic game");
+        assert_eq!(parsed.title, "Rocket League");
+        assert_eq!(parsed.category, EntryCategory::Game);
+
+        // Unreal Engine dev tool (UE_*) must be skipped
+        let ue_json = format!(
+            r#"{{
+                "DisplayName": "Unreal Engine 5.4",
+                "CatalogNamespace": "ue",
+                "CatalogItemId": "ue54",
+                "AppName": "UE_5.4",
+                "InstallLocation": "{dir_json}",
+                "bIsIncompleteInstall": false
+            }}"#
+        );
+        assert!(
+            parse_installed_epic_manifest(&ue_json).is_none(),
+            "Unreal Engine (UE_*) dev tools must be excluded"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn known_games_db_parses_and_matches_standalone_games_only() {
+        let db = load_known_games_db();
+        assert!(
+            db.len() >= 80,
+            "embedded known_games.json should contain a rich offline catalog (got {})",
+            db.len()
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "prismdeck_knowndb_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // Standalone known game matches cleanly (nested dir supported)
+        let gta_dir = base.join("Grand Theft Auto V");
+        fs::create_dir_all(&gta_dir).expect("create gta dir");
+        fs::write(gta_dir.join("GTA5.exe"), b"MZ").expect("create dummy gta exe");
+        let matched = match_known_game_in_dir(&gta_dir, &db).expect("GTA5.exe must match");
+        assert_eq!(matched.0, "Grand Theft Auto V");
+        assert_eq!(matched.1, gta_dir.join("GTA5.exe"));
+
+        // Recompiled standalone game matches cleanly
+        let spidey_dir = base.join("EdgeOfTimeRecomp");
+        fs::create_dir_all(&spidey_dir).expect("create spidey dir");
+        fs::write(spidey_dir.join("EdgeOfTimeRecomp.exe"), b"MZ").expect("create dummy exe");
+        let matched2 = match_known_game_in_dir(&spidey_dir, &db).expect("EdgeOfTimeRecomp must match");
+        assert_eq!(matched2.0, "Spider-Man: Edge of Time");
+
+        // Regular desktop app / unknown utility must NEVER match
+        let app_dir = base.join("RandomUtility");
+        fs::create_dir_all(&app_dir).expect("create app dir");
+        fs::write(app_dir.join("MyUtilityApp.exe"), b"MZ").expect("create dummy utility");
+        assert!(
+            match_known_game_in_dir(&app_dir, &db).is_none(),
+            "regular desktop apps must never match known_games.json"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn riot_product_settings_yaml_parses_games_and_skips_riot_client() {
+        let val_yaml = r#"
+product_install_full_path: "D:/Riot Games/VALORANT/live"
+product_install_root: "D:/Riot Games/VALORANT"
+"#;
+        let parsed = parse_riot_product_yaml(val_yaml).expect("VALORANT yaml should parse");
+        assert_eq!(parsed, PathBuf::from(r"D:\Riot Games\VALORANT\live"));
+
+        let client_yaml = r#"
+product_install_full_path: "C:/Riot Games/Riot Client"
+"#;
+        assert!(
+            parse_riot_product_yaml(client_yaml).is_none(),
+            "Riot Client must be excluded"
+        );
     }
 }

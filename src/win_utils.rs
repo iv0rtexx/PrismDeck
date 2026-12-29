@@ -1,4 +1,6 @@
-use crate::storage::{clean_title, detect_category, exe_dir, generate_id, GameEntry, HotkeyConfig};
+use crate::storage::{
+    clean_title, detect_category, exe_dir, generate_id, EntryCategory, GameEntry, HotkeyConfig,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::os::windows::io::AsRawHandle;
@@ -24,7 +26,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    QueryInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Media::Audio::{
@@ -32,8 +34,9 @@ use windows::Win32::Media::Audio::{
     ISimpleAudioVolume, MMDeviceEnumerator,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
+    REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
@@ -71,6 +74,7 @@ const HOTKEY_ID: i32 = 0x5044;
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_WAKE_EXISTING: u32 = WM_APP + 43;
 const WM_REBIND_HOTKEY: u32 = WM_APP + 44;
+const WM_SHUTDOWN_TRAY: u32 = WM_APP + 45;
 const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE: usize = 1001;
@@ -89,6 +93,7 @@ const APP_RUN_NAME: &str = "PrismDeck";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellAction {
     Toggle,
+    EdgeReveal,
     AddGame,
     Center,
     ToggleAutostart,
@@ -100,6 +105,39 @@ static HOTKEY_CB: OnceLock<Arc<dyn Fn(bool) + Send + Sync + 'static>> = OnceLock
 static INSTANCE_MUTEX: OnceLock<isize> = OnceLock::new();
 static TRAY_HWND: OnceLock<isize> = OnceLock::new();
 static CURRENT_HOTKEY: OnceLock<Mutex<HotkeyConfig>> = OnceLock::new();
+static APP_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Signals all PrismDeck background worker threads to exit, posts `WM_SHUTDOWN_TRAY`
+/// so the tray message loop deletes the tray icon and unregisters the global hotkey,
+/// and releases the single-instance mutex cleanly.
+pub fn request_app_shutdown() {
+    APP_SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(&hwnd_raw) = TRAY_HWND.get() {
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(hwnd_from_isize(hwnd_raw), WM_SHUTDOWN_TRAY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    if let Some(&mutex_raw) = INSTANCE_MUTEX.get() {
+        if mutex_raw != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(mutex_raw as *mut core::ffi::c_void));
+            }
+        }
+    }
+}
+
+pub fn is_app_shutting_down() -> bool {
+    APP_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillOutcome {
+    Killed(u32),
+    AccessDenied,
+    NotFound,
+}
 
 const BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/prismdeck-logo.png");
 
@@ -215,6 +253,35 @@ impl JobTracker {
                 0
             }
         }
+    }
+
+    /// Terminates all processes belonging to this tracked Win32 Job Object by exact
+    /// OS process-tree identity rather than bare executable name.
+    pub fn terminate(&self) -> bool {
+        if self.handle == 0 {
+            return false;
+        }
+        unsafe { TerminateJobObject(HANDLE(self.handle as *mut core::ffi::c_void), 1).is_ok() }
+    }
+}
+
+/// Attaches stdout/stderr to the parent terminal console (for `--help` / `--version`
+/// in a `windows_subsystem = "windows"` binary) ONLY when stdout is not already redirected
+/// to a pipe/file, so both interactive terminals and automated stdout capture work.
+pub fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> isize;
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h != 0 && h != -1 {
+            return;
+        }
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
@@ -370,6 +437,39 @@ pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+}
+
+/// Applies or clears Windows 11 native real-time DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`)
+/// via `dwmapi.dll!DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
+/// Safe no-op on Windows 10 or older builds (returns an ignored HRESULT).
+pub fn apply_native_dwm_backdrop(hwnd_raw: isize, enabled: bool) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwAttribute: u32,
+            pvAttribute: *const core::ffi::c_void,
+            cbAttribute: u32,
+        ) -> i32;
+    }
+    if hwnd_raw == 0 {
+        return;
+    }
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 1 = DWMSBT_NONE
+    let val: u32 = if enabled { 3 } else { 1 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_from_isize(hwnd_raw),
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&val as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+pub fn foreground_hwnd_raw() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
 }
 
 pub fn apply_stream_visibility(hwnd_raw: isize, show_in_streams: bool) {
@@ -758,10 +858,10 @@ pub fn browse_game_file(owner_hwnd: isize) -> Option<PathBuf> {
     unsafe {
         let mut file_buf = vec![0u16; 1024];
         // Double-null-terminated UTF-16 filter pairs
-        let filter: Vec<u16> = "Games & Shortcuts (*.exe;*.lnk;*.url)\0*.exe;*.lnk;*.url\0Executables (*.exe)\0*.exe\0Shortcuts (*.lnk;*.url)\0*.lnk;*.url\0All Files (*.*)\0*.*\0\0"
+        let filter: Vec<u16> = "Apps, Games & Files (*.*)\0*.*\0Executables & Shortcuts (*.exe;*.lnk;*.url)\0*.exe;*.lnk;*.url\0Executables (*.exe)\0*.exe\0Shortcuts (*.lnk;*.url)\0*.lnk;*.url\0\0"
             .encode_utf16()
             .collect();
-        let title = HSTRING::from("Add Game or Launcher - PrismDeck");
+        let title = HSTRING::from("Add App, Game or File - PrismDeck");
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -893,6 +993,136 @@ pub fn open_releases_page() {
 }
 
 /// Lists immediate subkey names under `HKLM\<subkey_path>` (used for GOG & Ubisoft game scanners).
+pub fn read_hkcu_string(subkey_path: &str, value_name: &str) -> Option<String> {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let vn = HSTRING::from(value_name);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut byte_len = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            key,
+            PCWSTR(vn.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut byte_len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(key);
+        if !ok || byte_len < 2 {
+            return None;
+        }
+        let s = utf16_z_to_string(&buf[..(byte_len as usize / 2).min(buf.len())]);
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+}
+
+pub fn hkcu_key_exists(subkey_path: &str) -> bool {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_ok() {
+            let _ = RegCloseKey(key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn list_hkcu_subkeys(subkey_path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return out;
+        }
+        let mut idx: u32 = 0;
+        let mut name_buf = [0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let res = RegEnumKeyExW(
+                key,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            if res.is_err() {
+                break;
+            }
+            let s = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if !s.is_empty() {
+                out.push(s);
+            }
+            idx += 1;
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+
+/// Strictly read-only enumeration of `REG_SZ` / `REG_EXPAND_SZ` values under an `HKCU` subkey.
+pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return out;
+        }
+        let mut idx: u32 = 0;
+        let mut name_buf = [0u16; 256];
+        let mut data_buf = vec![0u8; 4096];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let mut data_len = data_buf.len() as u32;
+            let mut reg_type: u32 = 0;
+            let res = RegEnumValueW(
+                key,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut reg_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            );
+            if res.is_err() {
+                break;
+            }
+            let rtype = REG_VALUE_TYPE(reg_type);
+            if (rtype == REG_SZ || rtype == REG_EXPAND_SZ) && data_len >= 2 {
+                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                let wlen = (data_len as usize) / 2;
+                let mut wide = Vec::with_capacity(wlen);
+                for chunk in data_buf[..wlen * 2].as_chunks::<2>().0 {
+                    wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                let val = utf16_z_to_string(&wide);
+                if !name.is_empty() && !val.is_empty() {
+                    out.push((name, val));
+                }
+            }
+            idx += 1;
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+
 pub fn list_hklm_subkeys(subkey_path: &str) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
@@ -1322,7 +1552,7 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_SHUTDOWN_TRAY | WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -1429,14 +1659,51 @@ unsafe fn create_prism_tray_icon() -> HICON {
 }
 
 pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
+    if path.is_dir() {
+        let target = path.to_string_lossy().to_string();
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| target.clone());
+        return Some(GameEntry {
+            id: generate_id(&format!("folder:{target}")),
+            title,
+            target: target.clone(),
+            args: String::new(),
+            working_dir: Some(target.clone()),
+            icon_path: Some(target),
+            icon_index: 0,
+            category: EntryCategory::Folder,
+            accent_rgb: [245, 185, 66],
+            is_uri: false,
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        });
+    }
+
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())?;
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     let stem = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("Game");
+        .unwrap_or("Item");
 
     match ext.as_str() {
         "exe" => {
@@ -1476,8 +1743,128 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
         }
         "lnk" => resolve_lnk(path, stem),
         "url" => resolve_url(path, stem),
+        _ if path.is_file() => {
+            let target = path.to_string_lossy().to_string();
+            let working_dir = path.parent().map(|p| p.to_string_lossy().to_string());
+            let title = clean_title(stem);
+            Some(GameEntry {
+                id: generate_id(&format!("file:{target}")),
+                title,
+                target: target.clone(),
+                args: String::new(),
+                working_dir,
+                icon_path: Some(target),
+                icon_index: 0,
+                category: EntryCategory::File,
+                accent_rgb: [148, 178, 224],
+                is_uri: false,
+                exe_name: None,
+                tracked_process: None,
+                tag: None,
+                tags: Vec::new(),
+                manual_tags: false,
+                pinned: false,
+                notes: String::new(),
+                run_as_admin: false,
+                high_priority: false,
+                save_dir: None,
+                auto_close_launcher: None,
+                total_play_secs: 0,
+                last_played_unix: None,
+                launch_count: 0,
+            })
+        }
         _ => None,
     }
+}
+
+/// Resolves a user-pasted path or URL (supports `https://`, `http://`, store URIs,
+/// local folders, executables, shortcuts, and arbitrary files; strips surrounding quotes).
+pub fn resolve_pasted_input(raw: &str) -> Option<GameEntry> {
+    let trimmed = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let host = trimmed
+            .split("://")
+            .nth(1)
+            .unwrap_or(trimmed)
+            .split('/')
+            .next()
+            .unwrap_or(trimmed)
+            .trim_start_matches("www.");
+        let title = if host.is_empty() {
+            "Web Link".to_string()
+        } else {
+            host.to_string()
+        };
+        return Some(GameEntry {
+            id: generate_id(&format!("url:{trimmed}")),
+            title,
+            target: trimmed.to_string(),
+            args: String::new(),
+            working_dir: None,
+            icon_path: None,
+            icon_index: 0,
+            category: EntryCategory::Url,
+            accent_rgb: [56, 189, 248],
+            is_uri: true,
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        });
+    }
+    if is_uri_target(trimmed) {
+        let title = trimmed
+            .split("://")
+            .next()
+            .unwrap_or("Shortcut")
+            .to_string();
+        return Some(GameEntry {
+            id: generate_id(trimmed),
+            title,
+            target: trimmed.to_string(),
+            args: String::new(),
+            working_dir: None,
+            icon_path: None,
+            icon_index: 0,
+            category: EntryCategory::Game,
+            accent_rgb: [56, 189, 248],
+            is_uri: true,
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+        });
+    }
+    resolve_dropped_path(Path::new(trimmed))
 }
 
 fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
@@ -1634,6 +2021,39 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
 }
 
 pub fn launch_entry(entry: &GameEntry) -> Result<LaunchResult, String> {
+    if entry.category.is_separator() {
+        return Ok(LaunchResult {
+            job: None,
+            tracked_exe: None,
+        });
+    }
+
+    // Folders, generic files, and web URLs always open via Windows Shell ("open" verb only,
+    // never `runas`) and do not start game session/playtime tracking.
+    if matches!(
+        entry.category,
+        EntryCategory::Folder | EntryCategory::File | EntryCategory::Url
+    ) {
+        unsafe {
+            let target = HSTRING::from(&entry.target);
+            let res = ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            if (res.0 as isize) <= 32 {
+                return Err(format!("ShellExecuteW failed ({})", res.0 as isize));
+            }
+        }
+        return Ok(LaunchResult {
+            job: None,
+            tracked_exe: None,
+        });
+    }
+
     let override_exe = entry
         .tracked_process
         .as_deref()
@@ -1642,7 +2062,7 @@ pub fn launch_entry(entry: &GameEntry) -> Result<LaunchResult, String> {
         .map(|s| s.to_ascii_lowercase());
 
     if entry.is_uri || is_uri_target(&entry.target) {
-        let verb = if entry.run_as_admin {
+        let verb = if entry.run_as_admin && entry.category.is_executable() {
             w!("runas")
         } else {
             w!("open")
@@ -1746,15 +2166,34 @@ pub fn launch_entry(entry: &GameEntry) -> Result<LaunchResult, String> {
 
 /// Terminates all processes matching a tracked executable name (used by the
 /// Now Playing HUD Force Kill button for frozen games).
-pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
+/// Verifies that `image_path` has a file name matching `expected_exe` (case-insensitive).
+pub fn image_path_matches_exe(image_path: &str, expected_exe: &str) -> bool {
+    let expected = expected_exe.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    Path::new(image_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case(expected))
+        .unwrap_or(false)
+}
+
+/// Terminates matching processes using least-privilege Win32 flags
+/// (`PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`), verifying the full image
+/// name via `QueryFullProcessImageNameW` and reporting `AccessDenied` on elevated targets.
+pub fn force_kill_by_exe_name_checked(exe_name: &str) -> KillOutcome {
     let needle = exe_name.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return 0;
+        return KillOutcome::NotFound;
     }
+    let self_pid = std::process::id();
     let mut killed = 0u32;
+    let mut found_any = false;
+    let mut saw_denied = false;
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return 0;
+            return KillOutcome::NotFound;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -1763,12 +2202,41 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
         if Process32FirstW(snap, &mut entry).is_ok() {
             loop {
                 let name = utf16_z_to_string(&entry.szExeFile).to_ascii_lowercase();
-                if name == needle && entry.th32ProcessID != 0 {
-                    if let Ok(proc_h) = OpenProcess(PROCESS_TERMINATE, false, entry.th32ProcessID) {
-                        if TerminateProcess(proc_h, 1).is_ok() {
-                            killed += 1;
+                if name == needle && entry.th32ProcessID != 0 && entry.th32ProcessID != self_pid {
+                    found_any = true;
+                    match OpenProcess(
+                        PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        entry.th32ProcessID,
+                    ) {
+                        Ok(proc_h) => {
+                            let mut path_buf = [0u16; 1024];
+                            let mut path_len = path_buf.len() as u32;
+                            let verified = if QueryFullProcessImageNameW(
+                                proc_h,
+                                PROCESS_NAME_WIN32,
+                                PWSTR(path_buf.as_mut_ptr()),
+                                &mut path_len,
+                            )
+                            .is_ok()
+                            {
+                                let full = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                                image_path_matches_exe(&full, &needle)
+                            } else {
+                                true
+                            };
+                            if verified {
+                                if TerminateProcess(proc_h, 1).is_ok() {
+                                    killed += 1;
+                                } else {
+                                    saw_denied = true;
+                                }
+                            }
+                            let _ = CloseHandle(proc_h);
                         }
-                        let _ = CloseHandle(proc_h);
+                        Err(_) => {
+                            saw_denied = true;
+                        }
                     }
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
@@ -1778,7 +2246,20 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
         }
         let _ = CloseHandle(snap);
     }
-    killed
+    if killed > 0 {
+        KillOutcome::Killed(killed)
+    } else if found_any && saw_denied {
+        KillOutcome::AccessDenied
+    } else {
+        KillOutcome::NotFound
+    }
+}
+
+pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
+    match force_kill_by_exe_name_checked(exe_name) {
+        KillOutcome::Killed(n) => n,
+        _ => 0,
+    }
 }
 
 pub fn open_folder_path(folder: &str) -> bool {
@@ -2660,5 +3141,48 @@ pub(crate) mod hid_gamepad {
             let _ = (api.di_destroy)(dev_info);
             best
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_pasted_input_handles_urls_quoted_folders_and_files() {
+        assert!(resolve_pasted_input("   ").is_none());
+
+        let url = resolve_pasted_input("  \"https://rustyard.store/apps/prismdeck/\" ")
+            .expect("url should resolve");
+        assert_eq!(url.category, EntryCategory::Url);
+        assert!(url.is_uri);
+        assert_eq!(url.title, "rustyard.store");
+        assert_eq!(url.target, "https://rustyard.store/apps/prismdeck/");
+
+        let tmp_dir = std::env::temp_dir();
+        let quoted_dir = format!("\"{}\"", tmp_dir.to_string_lossy());
+        let folder = resolve_pasted_input(&quoted_dir).expect("temp dir should resolve");
+        assert_eq!(folder.category, EntryCategory::Folder);
+        assert!(!folder.is_uri);
+        assert!(!folder.category.is_executable());
+
+        let steam = resolve_pasted_input("steam://rungameid/730").expect("steam uri");
+        assert_eq!(steam.category, EntryCategory::Game);
+        assert!(steam.is_uri);
+    }
+
+    #[test]
+    fn image_path_verification_and_shutdown_signal_work() {
+        assert!(image_path_matches_exe(
+            r"C:\Games\Valorant\VALORANT-Win64-Shipping.exe",
+            "valorant-win64-shipping.exe"
+        ));
+        assert!(!image_path_matches_exe(
+            r"C:\Windows\System32\svchost.exe",
+            "game.exe"
+        ));
+        assert!(!image_path_matches_exe(r"C:\Games\game.exe", ""));
+        assert_eq!(force_kill_by_exe_name_checked(""), KillOutcome::NotFound);
+        assert!(!is_app_shutting_down());
     }
 }

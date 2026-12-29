@@ -6,8 +6,51 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum EntryCategory {
     #[default]
+    #[serde(alias = "game")]
     Game,
+    #[serde(alias = "launcher")]
     Launcher,
+    #[serde(alias = "app")]
+    App,
+    #[serde(alias = "folder")]
+    Folder,
+    #[serde(alias = "file")]
+    File,
+    #[serde(alias = "url")]
+    Url,
+    #[serde(alias = "separator")]
+    Separator,
+}
+
+impl EntryCategory {
+    pub fn is_game(self) -> bool {
+        self == Self::Game
+    }
+
+    pub fn is_executable(self) -> bool {
+        matches!(self, Self::Game | Self::Launcher | Self::App)
+    }
+
+    pub fn is_utility(self) -> bool {
+        matches!(self, Self::Launcher | Self::App | Self::Folder | Self::File | Self::Url)
+    }
+
+    pub fn is_separator(self) -> bool {
+        self == Self::Separator
+    }
+
+    pub fn label(self, lang: crate::i18n::Language) -> String {
+        use crate::i18n::tr;
+        match self {
+            Self::Game => tr(lang, "Game", "لعبة"),
+            Self::Launcher => tr(lang, "Launcher", "مشغّل"),
+            Self::App => tr(lang, "App", "تطبيق"),
+            Self::Folder => tr(lang, "Folder", "مجلد"),
+            Self::File => tr(lang, "File", "ملف"),
+            Self::Url => tr(lang, "URL", "رابط"),
+            Self::Separator => tr(lang, "Separator", "فاصل"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +338,151 @@ fn default_gamepad_summon_mask() -> u16 {
     DEFAULT_GAMEPAD_SUMMON_MASK
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScrollAnimStyle {
+    #[default]
+    SmoothGlide,
+    SpringBounce,
+    WaveMagnify,
+    CarouselFocus,
+    InstantSnap,
+}
+
+impl ScrollAnimStyle {
+    pub const ALL: [Self; 5] = [
+        Self::SmoothGlide,
+        Self::SpringBounce,
+        Self::WaveMagnify,
+        Self::CarouselFocus,
+        Self::InstantSnap,
+    ];
+
+    pub fn label(self, lang: crate::i18n::Language) -> String {
+        use crate::i18n::tr;
+        match self {
+            Self::SmoothGlide => tr(lang, "Smooth Glide", "انزلاق سلس"),
+            Self::SpringBounce => tr(lang, "Spring Bounce", "ارتداد مرن"),
+            Self::WaveMagnify => tr(lang, "Wave Magnify", "موجة تكبير"),
+            Self::CarouselFocus => tr(lang, "Carousel Focus", "تركيز دائري"),
+            Self::InstantSnap => tr(lang, "Instant Snap", "فوري"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppearanceConfig {
+    #[serde(default = "default_icon_size")]
+    pub icon_size: f32,
+    #[serde(default = "default_icon_gap")]
+    pub icon_gap: f32,
+    #[serde(default = "default_dock_padding")]
+    pub dock_padding: f32,
+    #[serde(default = "default_dock_corner_radius")]
+    pub dock_corner_radius: f32,
+    #[serde(default = "default_dock_edge_offset")]
+    pub dock_edge_offset: f32,
+    #[serde(default = "default_hover_scale")]
+    pub hover_scale: f32,
+    #[serde(default = "default_hover_smoothness")]
+    pub hover_smoothness: f32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+    #[serde(default)]
+    pub glass_tint_hex: String,
+    #[serde(default = "default_rim_glow_intensity")]
+    pub rim_glow_intensity: f32,
+    #[serde(default = "default_rim_border_thickness")]
+    pub rim_border_thickness: f32,
+    #[serde(default)]
+    pub rim_glow_hex: String,
+    #[serde(default = "default_shadow_strength")]
+    pub shadow_strength: f32,
+    #[serde(default)]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub label_color_hex: String,
+    #[serde(default = "default_label_scale")]
+    pub label_scale: f32,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
+    #[serde(default = "default_separator_opacity")]
+    pub separator_opacity: f32,
+    #[serde(default)]
+    pub scroll_anim: ScrollAnimStyle,
+}
+
+fn default_icon_size() -> f32 { 46.0 }
+fn default_icon_gap() -> f32 { 12.0 }
+fn default_dock_padding() -> f32 { 18.0 }
+fn default_dock_corner_radius() -> f32 { 28.0 }
+fn default_dock_edge_offset() -> f32 { 14.0 }
+fn default_hover_scale() -> f32 { 1.36 }
+fn default_hover_smoothness() -> f32 { 1.0 }
+fn default_glass_opacity() -> f32 { 1.0 }
+fn default_rim_glow_intensity() -> f32 { 1.0 }
+fn default_rim_border_thickness() -> f32 { 1.0 }
+fn default_shadow_strength() -> f32 { 1.0 }
+fn default_label_scale() -> f32 { 1.0 }
+fn default_separator_opacity() -> f32 { 0.45 }
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            icon_size: default_icon_size(),
+            icon_gap: default_icon_gap(),
+            dock_padding: default_dock_padding(),
+            dock_corner_radius: default_dock_corner_radius(),
+            dock_edge_offset: default_dock_edge_offset(),
+            hover_scale: default_hover_scale(),
+            hover_smoothness: default_hover_smoothness(),
+            glass_opacity: default_glass_opacity(),
+            glass_tint_hex: String::new(),
+            rim_glow_intensity: default_rim_glow_intensity(),
+            rim_border_thickness: default_rim_border_thickness(),
+            rim_glow_hex: String::new(),
+            shadow_strength: default_shadow_strength(),
+            accent_hex: String::new(),
+            label_color_hex: String::new(),
+            label_scale: default_label_scale(),
+            show_tooltips: true,
+            separator_opacity: default_separator_opacity(),
+            scroll_anim: ScrollAnimStyle::SmoothGlide,
+        }
+    }
+}
+
+impl AppearanceConfig {
+    /// Clamps every numeric parameter to safe ranges so the dock can never become
+    /// invisible or unclickable at 100/125/150% DPI.
+    pub fn clamp_safe(&mut self) {
+        self.icon_size = self.icon_size.clamp(32.0, 62.0);
+        self.icon_gap = self.icon_gap.clamp(4.0, 26.0);
+        self.dock_padding = self.dock_padding.clamp(8.0, 32.0);
+        self.dock_corner_radius = self.dock_corner_radius.clamp(10.0, 38.0);
+        self.dock_edge_offset = self.dock_edge_offset.clamp(4.0, 48.0);
+        self.hover_scale = self.hover_scale.clamp(1.0, 1.55);
+        self.hover_smoothness = self.hover_smoothness.clamp(0.4, 2.0);
+        self.glass_opacity = self.glass_opacity.clamp(0.35, 1.0);
+        self.rim_glow_intensity = self.rim_glow_intensity.clamp(0.0, 2.0);
+        self.rim_border_thickness = self.rim_border_thickness.clamp(0.0, 3.0);
+        self.shadow_strength = self.shadow_strength.clamp(0.0, 2.0);
+        self.label_scale = self.label_scale.clamp(0.75, 1.4);
+        self.separator_opacity = self.separator_opacity.clamp(0.1, 1.0);
+    }
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` hex color strings into `[r, g, b]`.
+pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -304,7 +492,17 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
+    pub native_dwm_backdrop: bool,
+    #[serde(default)]
     pub smart_monitor_summon: bool,
+    #[serde(default)]
+    pub auto_hide_edge: bool,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
     #[serde(default = "default_true")]
     pub auto_detect_games: bool,
     #[serde(default)]
@@ -341,6 +539,16 @@ pub struct AppConfig {
     pub entries: Vec<GameEntry>,
 }
 
+impl AppConfig {
+    pub fn reset_appearance_defaults(&mut self) {
+        self.glass_theme = GlassTheme::Adaptive;
+        self.glass_custom_hue = default_custom_hue();
+        self.glass_tint = default_glass_tint();
+        self.glass_frost = default_glass_frost();
+        self.appearance = AppearanceConfig::default();
+    }
+}
+
 fn default_collections() -> Vec<String> {
     vec![
         "Shooter".to_string(),
@@ -357,7 +565,12 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            native_dwm_backdrop: false,
             smart_monitor_summon: false,
+            auto_hide_edge: false,
+            discord_rpc_enabled: false,
+            discord_client_id: String::new(),
+            appearance: AppearanceConfig::default(),
             auto_detect_games: true,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
@@ -629,6 +842,7 @@ pub fn load_config_from(path: &Path) -> AppConfig {
     if let Ok(text) = fs::read_to_string(path) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
             repair_config_mojibake(&mut cfg);
+            cfg.appearance.clamp_safe();
             return cfg;
         }
     }
@@ -637,6 +851,7 @@ pub fn load_config_from(path: &Path) -> AppConfig {
     if let Ok(text) = fs::read_to_string(&bak) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
             repair_config_mojibake(&mut cfg);
+            cfg.appearance.clamp_safe();
             return cfg;
         }
     }
@@ -1045,5 +1260,100 @@ mod tests {
         assert_ne!(sealed.as_slice(), secret, "ciphertext must differ from plaintext");
         let opened = crate::win_utils::dpapi_unprotect(&sealed).expect("dpapi_unprotect should work");
         assert_eq!(opened.as_slice(), secret);
+    }
+
+    #[test]
+    fn migrates_legacy_games_json_and_round_trips_general_entries() {
+        let tmp = TempDir::new("general_entries");
+        let cfg_path = tmp.0.join("games.json");
+        let legacy_json = r#"{
+  "entries": [
+    { "id": "g1", "title": "Legacy Game", "target": "C:\\Games\\a.exe", "category": "Game" },
+    { "id": "l1", "title": "Steam", "target": "C:\\Steam\\steam.exe", "category": "Launcher" },
+    { "id": "g2", "title": "Implicit Default", "target": "C:\\Games\\b.exe" },
+    { "id": "a1", "title": "VS Code", "target": "C:\\Code.exe", "category": "app" },
+    { "id": "f1", "title": "Projects", "target": "C:\\Projects", "category": "folder" },
+    { "id": "d1", "title": "Notes", "target": "C:\\notes.txt", "category": "file" },
+    { "id": "u1", "title": "Rustyard", "target": "https://rustyard.store", "category": "url", "is_uri": true },
+    { "id": "s1", "title": "Work", "target": "", "category": "separator" }
+  ]
+}"#;
+        fs::write(&cfg_path, legacy_json).expect("write legacy fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.entries.len(), 8);
+        assert_eq!(loaded.entries[0].category, EntryCategory::Game);
+        assert_eq!(loaded.entries[1].category, EntryCategory::Launcher);
+        assert_eq!(loaded.entries[2].category, EntryCategory::Game);
+        assert_eq!(loaded.entries[3].category, EntryCategory::App);
+        assert_eq!(loaded.entries[4].category, EntryCategory::Folder);
+        assert_eq!(loaded.entries[5].category, EntryCategory::File);
+        assert_eq!(loaded.entries[6].category, EntryCategory::Url);
+        assert_eq!(loaded.entries[7].category, EntryCategory::Separator);
+        assert!(loaded.entries[0].category.is_executable());
+        assert!(loaded.entries[3].category.is_executable());
+        assert!(!loaded.entries[4].category.is_executable());
+        assert!(!loaded.entries[5].category.is_executable());
+        assert!(!loaded.entries[6].category.is_executable());
+
+        save_config_to(&cfg_path, &loaded).expect("round-trip save");
+        let reloaded = load_config_from(&cfg_path);
+        assert_eq!(reloaded.entries.len(), 8);
+        assert_eq!(reloaded.entries[4].category, EntryCategory::Folder);
+        assert_eq!(reloaded.entries[6].category, EntryCategory::Url);
+        assert_eq!(reloaded.entries[7].category, EntryCategory::Separator);
+    }
+
+    #[test]
+    fn appearance_clamp_and_hex_parsing_stay_safe() {
+        let mut ap = AppearanceConfig {
+            icon_size: 2.0,
+            glass_opacity: 0.0,
+            hover_scale: 9.0,
+            label_scale: 0.1,
+            ..Default::default()
+        };
+        ap.clamp_safe();
+        assert_eq!(ap.icon_size, 32.0);
+        assert_eq!(ap.glass_opacity, 0.35);
+        assert_eq!(ap.hover_scale, 1.55);
+        assert_eq!(ap.label_scale, 0.75);
+
+        assert_eq!(parse_hex_rgb("#38BDF8"), Some([0x38, 0xBD, 0xF8]));
+        assert_eq!(parse_hex_rgb("ff00aa"), Some([0xFF, 0x00, 0xAA]));
+        assert_eq!(parse_hex_rgb("#12345"), None);
+        assert_eq!(parse_hex_rgb("zzzzzz"), None);
+
+        let mut cfg = AppConfig {
+            glass_tint: 0.99,
+            ..Default::default()
+        };
+        cfg.appearance.icon_size = 60.0;
+        cfg.reset_appearance_defaults();
+        assert_eq!(cfg.appearance.icon_size, 46.0);
+        assert_eq!(cfg.glass_theme, GlassTheme::Adaptive);
+
+        // Regression test: unsafe hand-edited values in games.json are clamped on load
+        let tmp = TempDir::new("appearance_clamp_load");
+        let cfg_path = tmp.0.join("games.json");
+        fs::write(
+            &cfg_path,
+            r#"{ "appearance": { "icon_size": 1.0, "glass_opacity": 0.0, "dock_edge_offset": 999.0 } }"#,
+        )
+        .expect("write unsafe appearance fixture");
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.appearance.icon_size, 32.0);
+        assert_eq!(loaded.appearance.glass_opacity, 0.35);
+        assert_eq!(loaded.appearance.dock_edge_offset, 48.0);
+        assert_eq!(loaded.appearance.scroll_anim, ScrollAnimStyle::SmoothGlide);
+
+        // ScrollAnimStyle round-trip persistence
+        let mut cfg_anim = AppConfig::default();
+        cfg_anim.appearance.scroll_anim = ScrollAnimStyle::SpringBounce;
+        save_config_to(&cfg_path, &cfg_anim).expect("save scroll anim");
+        let loaded_anim = load_config_from(&cfg_path);
+        assert_eq!(
+            loaded_anim.appearance.scroll_anim,
+            ScrollAnimStyle::SpringBounce
+        );
     }
 }

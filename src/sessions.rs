@@ -203,8 +203,12 @@ pub(crate) fn poll_tracked_sessions(
     *sessions = still_running;
 
     if let Ok(mut shared) = shared_arc.lock() {
+        let had_running = !shared.running_entry_ids.is_empty();
         if shared.running_entry_ids != running_ids {
             changed = true;
+        }
+        if had_running && running_ids.is_empty() && shared.discord_rpc_enabled {
+            crate::discord_ipc::clear_activity_async();
         }
         shared.running_entry_ids = running_ids;
         shared.session_started_unix = session_started;

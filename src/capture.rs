@@ -22,10 +22,12 @@
 use crate::app::SharedState;
 use crate::liquid_glass::{capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame};
 use crate::sessions::{poll_tracked_sessions, TrackedSession};
-use crate::ui::helpers::{VP_HORIZ_H, VP_HORIZ_W};
+use crate::storage::DockEdge;
+use crate::ui::helpers::{is_cursor_at_dock_edge, VP_HORIZ_H, VP_HORIZ_W};
 use crate::win_utils::{
-    cursor_pos, find_window_under_rect, foreground_exe_name, hide_window_for_capture,
-    is_window_visible, monitor_bounds_for_point, show_window_after_capture, window_rect_physical,
+    cursor_pos, find_window_under_rect, foreground_exe_name, foreground_hwnd_raw,
+    hide_window_for_capture, is_window_visible, monitor_bounds_for_point,
+    show_window_after_capture, window_rect_physical, ShellAction,
 };
 use egui::Context;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -50,31 +52,53 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
         .spawn(move || {
             let mut last_inside = true;
             let mut last_under_sig: Option<(isize, u64)> = None;
+            let mut last_fg_hwnd: isize = 0;
             let mut last_pw_tick: u32 = 0;
             let mut ticks: u32 = 0;
 
             loop {
+                if crate::win_utils::is_app_shutting_down() {
+                    break;
+                }
                 let (
                     is_open,
                     show_in_streams,
+                    auto_hide_edge,
+                    dock_edge,
+                    anchor_phys,
                     is_dragging,
+                    overlay_open,
+                    backdrop_dirty,
                     vp_log,
                     rect_opt,
                     pill_opt,
                     active_exes,
                 ) = match h.shared.lock() {
-                    Ok(s) => (
-                        s.is_open,
-                        s.show_in_streams,
-                        s.is_dragging,
-                        s.viewport_logical,
-                        s.interactive_rect_local,
-                        s.pill_rect_local,
-                        s.active_game_exes.clone(),
-                    ),
+                    Ok(mut s) => {
+                        let dirty = std::mem::take(&mut s.backdrop_dirty);
+                        (
+                            s.is_open,
+                            s.show_in_streams,
+                            s.auto_hide_edge,
+                            s.dock_edge,
+                            s.anchor_phys,
+                            s.is_dragging,
+                            s.overlay_open,
+                            dirty,
+                            s.viewport_logical,
+                            s.interactive_rect_local,
+                            s.pill_rect_local,
+                            s.active_game_exes.clone(),
+                        )
+                    }
                     Err(_) => (
                         false,
                         true,
+                        false,
+                        DockEdge::Bottom,
+                        (0, 0),
+                        false,
+                        false,
                         false,
                         [VP_HORIZ_W, VP_HORIZ_H],
                         None,
@@ -111,19 +135,26 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
                             // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
                             if ticks.is_multiple_of(6) {
-                                let pill_rc = compute_pill_capture_rect(
-                                    win_rc,
-                                    win_w_phys,
-                                    win_h_phys,
-                                    vp_log,
-                                    pill_opt,
-                                    32.0,
-                                );
-                                let pw = (pill_rc.2 - pill_rc.0).max(1);
-                                let ph = (pill_rc.3 - pill_rc.1).max(1);
+                                // When Settings / Context Menu / Picker is open, capture the full
+                                // viewport rect so panels above/beside the Dock never sample
+                                // out-of-bounds UVs or smear vertically.
+                                let cap_rc = if overlay_open {
+                                    win_rc
+                                } else {
+                                    compute_pill_capture_rect(
+                                        win_rc,
+                                        win_w_phys,
+                                        win_h_phys,
+                                        vp_log,
+                                        pill_opt,
+                                        32.0,
+                                    )
+                                };
+                                let pw = (cap_rc.2 - cap_rc.0).max(1);
+                                let ph = (cap_rc.3 - cap_rc.1).max(1);
                                 let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
                                 if let Some(frame) =
-                                    capture_screen_rect_rgba(pill_rc.0, pill_rc.1, pw, ph, v)
+                                    capture_screen_rect_rgba(cap_rc.0, cap_rc.1, pw, ph, v)
                                 {
                                     if let Ok(mut slot) = h.backdrop_slot.lock() {
                                         *slot = Some(frame);
@@ -132,30 +163,39 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                 }
                             }
                         } else if !is_dragging {
-                            // Stream-visible (WDA_NONE): capture underlying tab on switch/move
-                            // OR lazy 12s refresh so DWM isn't hammered with 1080p readbacks!
-                            if ticks.is_multiple_of(5) {
-                                let pill_rc = compute_pill_capture_rect(
-                                    win_rc,
-                                    win_w_phys,
-                                    win_h_phys,
-                                    vp_log,
-                                    pill_opt,
-                                    36.0,
-                                );
-                                let under = find_window_under_rect(hwnd, pill_rc);
+                            // Stream-visible (WDA_NONE): refresh on foreground/window change,
+                            // dock interaction (`backdrop_dirty`), or 1.0s periodic refresh while
+                            // open (throttled to <= 5 Hz; 0 captures while SW_HIDE).
+                            if backdrop_dirty || ticks.is_multiple_of(5) {
+                                let cap_rc = if overlay_open {
+                                    win_rc
+                                } else {
+                                    compute_pill_capture_rect(
+                                        win_rc,
+                                        win_w_phys,
+                                        win_h_phys,
+                                        vp_log,
+                                        pill_opt,
+                                        36.0,
+                                    )
+                                };
+                                let cur_fg = foreground_hwnd_raw();
+                                let fg_changed = cur_fg != 0 && cur_fg != hwnd && cur_fg != last_fg_hwnd;
+                                if cur_fg != 0 && cur_fg != hwnd {
+                                    last_fg_hwnd = cur_fg;
+                                }
+                                let under = find_window_under_rect(hwnd, cap_rc);
                                 let sig_changed = under != last_under_sig;
-                                let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 300;
+                                let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 25;
 
                                 if let Some((under_hwnd, _sig)) = under {
-                                    if sig_changed || periodic_due {
-                                        // Cheap Arc<[u8]> clone (refcount bump only, zero 8.3 MB copy!)
+                                    if sig_changed || fg_changed || backdrop_dirty || periodic_due {
                                         let base_copy =
                                             h.base_monitor_slot.lock().ok().and_then(|g| g.clone());
                                         let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
                                         if let Some(frame) = capture_window_region_rgba(
                                             under_hwnd,
-                                            pill_rc,
+                                            cap_rc,
                                             v,
                                             base_copy.as_ref(),
                                         ) {
@@ -167,7 +207,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                             wake = true;
                                         }
                                     }
-                                } else if sig_changed {
+                                } else if sig_changed || fg_changed || backdrop_dirty {
                                     // Desktop visible under pill: restore base monitor wallpaper via Arc clone.
                                     last_under_sig = None;
                                     let base_copy =
@@ -178,6 +218,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                         if let Ok(mut slot) = h.backdrop_slot.lock() {
                                             *slot = Some(b);
                                         }
+                                        last_pw_tick = ticks;
                                         wake = true;
                                     }
                                 }
@@ -207,6 +248,21 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);
                     }
+                    // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
+                    // when cursor touches the anchored monitor edge while hidden, reveal the dock.
+                    if auto_hide_edge {
+                        if let Some(pt) = cursor_pos() {
+                            let mon = monitor_bounds_for_point(anchor_phys.0, anchor_phys.1);
+                            if is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, 4) {
+                                if let Ok(mut s) = h.shared.lock() {
+                                    s.actions.push_back(ShellAction::EdgeReveal);
+                                }
+                                let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                                show_window_after_capture(hwnd);
+                                h.ctx.request_repaint();
+                            }
+                        }
+                    }
                 }
 
                 ticks = ticks.wrapping_add(1);
@@ -217,6 +273,8 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
 
                 if is_open {
                     std::thread::sleep(Duration::from_millis(40));
+                } else if auto_hide_edge {
+                    std::thread::sleep(Duration::from_millis(100));
                 } else {
                     std::thread::sleep(Duration::from_millis(500));
                 }

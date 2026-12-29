@@ -2,6 +2,33 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [Unreleased]
+
+## [1.4.0-beta.1] - 2026-12-30
+
+### Added
+- **Liquid Glass UI Overhaul (`src/ui/menus.rs`, `src/ui/settings.rs`, `src/liquid_glass.rs`, `src/capture.rs`):**
+  - Redesigned right-click Context Menu and `Options >` submenu with frosted obsidian Liquid Glass cards, Fresnel rim border, crisp vector icons, hover pills, and shortcut badges.
+  - Modern macOS/visionOS Liquid Glass Settings sliders with tabular value pills, full-spectrum HSV rainbow `Hue` track, glossy thumb, and live color-swatch dots inside hex inputs.
+  - Real-time non-stale Dock backdrop refresh/invalidation on `SW_SHOW`/`SW_HIDE`/DPI/foreground changes, plus optional Windows 11 DWM Acrylic mode and smearing/clipping-free Settings backdrop.
+- **Full Appearance Customization & Selectable Dock Motion (`src/storage.rs`, `src/ui/settings.rs`, `src/ui/dock.rs`, `src/ui/helpers.rs`):**
+  - Live-preview controls for icon size/spacing, padding, corner radius, dock edge offset, hover magnification, glass opacity/blur/tint, Fresnel rim glow/thickness, drop shadow, accent, typography, and one-click **Reset to Defaults** with safe DPI clamping.
+  - Removed bottom dock scrollbar line in favor of smooth mouse-wheel/drag scrolling with soft edge fades.
+  - Added 5 frame-rate-independent **Scroll & Switch Animations** (`Smooth Glide`, `Spring Bounce`, `Wave`, `Carousel`, `Instant`) that settle cleanly to `~0%` idle CPU/GPU.
+- **Hybrid Offline Game Scanner (`src/scanner.rs`, `assets/known_games.json`):**
+  - Installed-only Steam (`libraryfolders.vdf` + `StateFlags & 4`), Epic Games (`AppDataPath` fallback, `bIsIncompleteInstall == false`, skipping `UE_*`), Riot Games (`Metadata/*.product_settings.yaml` + Riot Uninstall keys, excluding Riot Client), Ubisoft, EA, GOG, Battle.net, and Xbox/Game Pass scanners.
+  - Embedded offline `assets/known_games.json` catalog (104 popular PC titles) for standalone games without pulling in regular desktop apps or utilities.
+  - Diagnostic `%LOCALAPPDATA%\PrismDeck\scanner.log` and clear "already pinned" review feedback.
+- **Configurable Discord Rich Presence (`src/discord_ipc.rs`, `src/sessions.rs`, `src/ui/settings.rs`):** Opt-in (Off by default) 100% local Windows Named Pipe (`\\.\pipe\discord-ipc-0`..`9`) worker thread with customizable Discord Application ID in Settings (validated 17–20 digit Snowflake + **Reset to Default**), exact little-endian framing, `HANDSHAKE`/`SET_ACTIVITY` response reads, clean `activity: null` clear on exit, and `%LOCALAPPDATA%\PrismDeck\discord_rpc.log`.
+- **CLI `--help` & `--version` (`src/main.rs`, `src/win_utils.rs`):** Prints version/usage cleanly to parent console (if attached) and exits immediately with zero network, zero disk writes, and zero GUI initialization.
+- **Pin Anything (`src/storage.rs`, `src/win_utils.rs`, `src/icons.rs`, `src/ui/settings.rs`, `src/ui/dock.rs`, `src/ui/menus.rs`):** General `EntryCategory` (`Game`, `Launcher`, `App`, `Folder`, `File`, `Url`, `Separator`) with lossless `games.json` migration, Explorer drag-and-drop for folders/files, Settings **+ App / File**, **+ Folder**, and **Paste path or URL** actions, type-appropriate launch behavior (no `runas` on folders/files/URLs), and clean vector fallback icons.
+- **Ambient Edge Auto-Hide & Dock Separators (`src/capture.rs`, `src/app.rs`, `src/ui/dock.rs`, `src/ui/helpers.rs`):** Optional edge-hover reveal (`10 Hz` low-frequency cursor check while `SW_HIDE`, zero global hooks, ~0% idle GPU), auto-hide after cursor leaves, glowing drag-reorder drop indicator, and insertable optional-label dock separators.
+- **Read-Only Winstep Nexus Importer (`src/nexus_import.rs`):** Detects Winstep Nexus (`HKCU\Software\WinSTEP2000\...`), reads dock items strictly read-only (`KEY_READ`), previews them in the review picker before importing, and reports plainly if Nexus is absent or uses an unreadable binary format.
+
+### Security & Fixes
+- **Clean Exit & Least-Privilege Force Kill (`src/win_utils.rs`, `src/app.rs`, `src/ui/hud.rs`, `src/ui/menus.rs`):** Guaranteed zero-zombie PrismDeck exit (signals all workers, removes tray icon, releases mutex), Job-Object-first `Force Kill` with least-privilege `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`, and clear elevation error feedback.
+- **Release Binary Verification:** `target\release\prismdeck.exe` SHA-256 `b028147b65bb0db072f2eac8d5513470ecbb844a2eca0c35938845f18f881885` (**`0/66` VirusTotal clean**, 38/38 tests passing, 0 compiler/clippy warnings, `RT_MANIFEST` embedded, System32-only `LoadLibraryExW`, zero shell spawns).
+
 ## [1.3.0-beta.10] - 2026-12-29
 
 ### Added

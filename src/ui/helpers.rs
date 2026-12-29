@@ -1,4 +1,4 @@
-use crate::storage::DockEdge;
+use crate::storage::{DockEdge, ScrollAnimStyle};
 
 pub(crate) const VP_HORIZ_W: f32 = 1160.0;
 pub(crate) const VP_HORIZ_H: f32 = 632.0;
@@ -12,7 +12,6 @@ pub(crate) const MAX_PILL_HORIZ_LEN: f32 = 580.0;
 pub(crate) const MAX_PILL_VERT_LEN: f32 = 520.0;
 pub(crate) const PILL_COLLAPSED_LEN: f32 = 170.0;
 pub(crate) const PILL_COLLAPSED_THICK: f32 = 30.0;
-pub(crate) const ICON_BASE: f32 = 46.0;
 pub(crate) const ICON_STEP: f32 = 60.0;
 pub(crate) const DIVIDER_SPAN: f32 = 22.0;
 pub(crate) const ACTION_BTN_SPAN: f32 = 42.0;
@@ -138,6 +137,75 @@ pub(crate) fn spring_step(
         true
     }
 }
+/// Frame-rate independent scroll/switch animation stepper.
+/// Returns `true` while motion is active and `false` once settled (preserving ~0% idle).
+pub(crate) fn step_scroll_anim(
+    offset: &mut f32,
+    vel: &mut f32,
+    target: f32,
+    style: ScrollAnimStyle,
+    dt: f32,
+) -> bool {
+    let dt = dt.clamp(0.001, 0.05);
+    match style {
+        ScrollAnimStyle::InstantSnap => {
+            *offset = target;
+            *vel = 0.0;
+            false
+        }
+        ScrollAnimStyle::SpringBounce => {
+            let moving = spring_step(offset, vel, target, 290.0, 17.5, dt);
+            if !moving {
+                *offset = target;
+                *vel = 0.0;
+            }
+            moving
+        }
+        ScrollAnimStyle::SmoothGlide
+        | ScrollAnimStyle::WaveMagnify
+        | ScrollAnimStyle::CarouselFocus => {
+            let diff = target - *offset;
+            if diff.abs() <= 0.25 {
+                *offset = target;
+                *vel = 0.0;
+                false
+            } else {
+                let k = 1.0 - (-13.5 * dt).exp();
+                let step = diff * k;
+                *offset += step;
+                *vel = step / dt;
+                true
+            }
+        }
+    }
+}
+
+/// Returns `true` when physical cursor `(pt_x, pt_y)` is within `trigger_px` of the
+/// anchored monitor edge `(mon_x, mon_y, mon_w, mon_h)` for Ambient Edge Auto-Hide.
+pub(crate) fn is_cursor_at_dock_edge(
+    pt_x: i32,
+    pt_y: i32,
+    mon: (i32, i32, i32, i32),
+    edge: DockEdge,
+    trigger_px: i32,
+) -> bool {
+    let (mx, my, mw, mh) = mon;
+    if mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let t = trigger_px.max(2);
+    let inside_x = pt_x >= mx && pt_x < mx + mw;
+    let inside_y = pt_y >= my && pt_y < my + mh;
+    if !inside_x || !inside_y {
+        return false;
+    }
+    match edge {
+        DockEdge::Bottom => pt_y >= (my + mh - t),
+        DockEdge::Left => pt_x < (mx + t),
+        DockEdge::Right => pt_x >= (mx + mw - t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +237,50 @@ mod tests {
         assert_eq!(vh, 672.0);
         let (vw, _) = viewport_logical_for_work_area(DockEdge::Bottom, 1080.0, 1880.0);
         assert_eq!(vw, 1072.0);
+    }
+
+    #[test]
+    fn auto_hide_edge_trigger_works_across_dpi_and_anchors() {
+        let monitors = [
+            // 1080p @ 100%, 125%, 150% physical bounds + trigger_px scaled by DPI
+            ((0, 0, 1920, 1080), 4),
+            ((0, 0, 1920, 1080), 5),
+            ((0, 0, 1920, 1080), 6),
+            // Secondary monitor to the right (1440p)
+            ((1920, 0, 2560, 1440), 5),
+        ];
+        for (mon, trig) in monitors {
+            let (mx, my, mw, mh) = mon;
+            assert!(is_cursor_at_dock_edge(mx + mw / 2, my + mh - 1, mon, DockEdge::Bottom, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw / 2, my + mh - trig - 4, mon, DockEdge::Bottom, trig));
+
+            assert!(is_cursor_at_dock_edge(mx, my + mh / 2, mon, DockEdge::Left, trig));
+            assert!(!is_cursor_at_dock_edge(mx + trig + 4, my + mh / 2, mon, DockEdge::Left, trig));
+
+            assert!(is_cursor_at_dock_edge(mx + mw - 1, my + mh / 2, mon, DockEdge::Right, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw - trig - 4, my + mh / 2, mon, DockEdge::Right, trig));
+
+            // Points outside this monitor never trigger
+            assert!(!is_cursor_at_dock_edge(mx - 1, my + mh / 2, mon, DockEdge::Left, trig));
+        }
+    }
+
+    #[test]
+    fn all_scroll_animations_settle_cleanly_to_zero_idle() {
+        for style in ScrollAnimStyle::ALL {
+            let mut offset = 0.0_f32;
+            let mut vel = 0.0_f32;
+            let target = 240.0_f32;
+            let mut settled = false;
+            for _ in 0..240 {
+                if !step_scroll_anim(&mut offset, &mut vel, target, style, 1.0 / 60.0) {
+                    settled = true;
+                    break;
+                }
+            }
+            assert!(settled, "{style:?} failed to settle within 4s");
+            assert!((offset - target).abs() < 0.01, "{style:?} offset mismatch");
+            assert_eq!(vel, 0.0, "{style:?} velocity should zero on settle");
+        }
     }
 }

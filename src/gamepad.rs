@@ -431,6 +431,9 @@ pub(crate) fn start_gamepad_thread(
             let mut was_recording = false;
 
             loop {
+                if crate::win_utils::is_app_shutting_down() {
+                    break;
+                }
                 let open = is_open_flag.load(Ordering::Relaxed);
                 let vertical = is_vertical_flag.load(Ordering::Relaxed);
                 let recording = bridge.recording_combo.load(Ordering::Relaxed);

@@ -2,7 +2,7 @@ use crate::app::PrismDeckApp;
 use crate::i18n::tr;
 use crate::storage::{format_session_timer, now_unix, DockEdge, EntryCategory};
 use crate::ui::helpers::{ease_out_cubic, is_vertical_edge};
-use crate::win_utils::{force_kill_by_exe_name, is_exe_muted, toggle_mute_by_exe_name};
+use crate::win_utils::{is_exe_muted, toggle_mute_by_exe_name};
 use egui::{
     Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
@@ -405,7 +405,7 @@ impl PrismDeckApp {
                     }
 
                     if let Some((ref id, ref title, ref exe_opt, elapsed)) = active_running.first() {
-                        Frame::new()
+                        let np_resp = Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 218))
                             .stroke(Stroke::new(
                                 1.0_f32,
@@ -517,7 +517,17 @@ impl PrismDeckApp {
                                         });
                                         if ui.add(btn).clicked() {
                                             if confirming {
-                                                let _ = force_kill_by_exe_name(exe);
+                                                let outcome = self.force_kill_entry(id, Some(exe));
+                                                if outcome == crate::win_utils::KillOutcome::AccessDenied {
+                                                    self.toast = Some((
+                                                        tr(
+                                                            lang,
+                                                            "Cannot terminate (game requires Administrator)",
+                                                            "تعذّر الإنهاء (اللعبة تعمل كمسؤول)",
+                                                        ),
+                                                        std::time::Instant::now(),
+                                                    ));
+                                                }
                                                 self.confirm_kill_id = None;
                                             } else {
                                                 self.confirm_kill_id = Some(id.clone());
@@ -526,6 +536,9 @@ impl PrismDeckApp {
                                     }
                                 });
                             });
+                        self.now_playing_rect = Some(np_resp.response.rect);
+                    } else {
+                        self.now_playing_rect = None;
                     }
                 });
             });
