@@ -21,14 +21,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl PrismDeckApp {
-    pub(crate) fn paint_glass_pill_shader(
+    pub(crate) fn build_glass_pill_callback(
         &self,
-        ui: &mut egui::Ui,
         pill: Rect,
         radius: f32,
         opacity: f32,
         local_ptr: Option<Pos2>,
-    ) {
+    ) -> PaintCallback {
         let (vp_w, vp_h) = self.vp_size();
         let (cursor_local, cursor_active) = match local_ptr {
             Some(p) if pill.expand(24.0).contains(p) => ([p.x, p.y], 1.0),
@@ -81,7 +80,7 @@ impl PrismDeckApp {
         };
         let renderer = Arc::clone(&self.glass_renderer);
         let backdrop = Arc::clone(&self.backdrop_slot);
-        let cb = PaintCallback {
+        PaintCallback {
             rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h)),
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
                 if let Ok(mut guard) = renderer.lock() {
@@ -90,7 +89,18 @@ impl PrismDeckApp {
                     }
                 }
             })),
-        };
+        }
+    }
+
+    pub(crate) fn paint_glass_pill_shader(
+        &self,
+        ui: &mut egui::Ui,
+        pill: Rect,
+        radius: f32,
+        opacity: f32,
+        local_ptr: Option<Pos2>,
+    ) {
+        let cb = self.build_glass_pill_callback(pill, radius, opacity, local_ptr);
         ui.painter().add(cb);
     }
 

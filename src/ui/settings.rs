@@ -14,8 +14,7 @@ use crate::storage::{
 };
 use crate::ui::helpers::{ease_out_cubic, egui_key_to_vk, truncate_str};
 use crate::ui::menus::{
-    align_label, color_swatch_dot, glass_divider, menu_row, paint_glass_menu_sheen, side_chip,
-    GlassMenuStyle,
+    align_label, color_swatch_dot, glass_divider, menu_row, side_chip, GlassMenuStyle,
 };
 use crate::win_utils::{
     apply_stream_visibility, focus_window, open_data_folder, open_releases_page,
@@ -61,7 +60,13 @@ impl PrismDeckApp {
         let anchor = base_anchor + self.menu_slide_offset(eased);
         let (vp_w, vp_h) = self.vp_size();
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
-        let style = self.glass_menu_style();
+        let mut style = self.glass_menu_style();
+        if self.config.glass_theme != GlassTheme::Frost {
+            // High-contrast crisp white typography over live translucent Liquid Glass
+            style.text = Color32::from_rgb(245, 247, 250); // #F5F7FA
+            style.title_accent = Color32::from_rgba_unmultiplied(255, 255, 255, 184); // 0.72
+            style.muted = Color32::from_rgba_unmultiplied(255, 255, 255, 148); // 0.58
+        }
 
         let accent_rgb_f = self.config.glass_theme.rgb(self.config.glass_custom_hue);
         let accent_col = if self.config.glass_theme == GlassTheme::Adaptive {
@@ -74,17 +79,18 @@ impl PrismDeckApp {
             )
         };
 
-        // Compact width fits cleanly inside both horizontal & vertical viewports
+        // Compact width & height proportional to the Dock (no empty dark void)
         let total_w = match self.dock_edge {
-            DockEdge::Bottom => (vp_w - 36.0).clamp(420.0, 520.0),
-            DockEdge::Left | DockEdge::Right => (vp_w - 110.0).clamp(320.0, 440.0),
+            DockEdge::Bottom => (vp_w - 36.0).clamp(420.0, 504.0),
+            DockEdge::Left | DockEdge::Right => (vp_w - 110.0).clamp(320.0, 430.0),
         };
-        let sidebar_w = if total_w >= 460.0 { 172.0 } else { 134.0 };
+        let sidebar_w = if total_w >= 450.0 { 164.0 } else { 132.0 };
         let content_w = (total_w - sidebar_w - 18.0).max(170.0);
         let max_body_h = match self.dock_edge {
-            DockEdge::Bottom => (base_anchor.y - 44.0).clamp(220.0, 356.0),
-            DockEdge::Left | DockEdge::Right => (vp_h - 80.0).clamp(260.0, 430.0),
+            DockEdge::Bottom => (base_anchor.y - 44.0).clamp(210.0, 308.0),
+            DockEdge::Left | DockEdge::Right => (vp_h - 80.0).clamp(240.0, 370.0),
         };
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos());
 
         let area_resp = egui::Area::new(egui::Id::new("prismdeck_dock_menu"))
             .pivot(pivot)
@@ -93,22 +99,20 @@ impl PrismDeckApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.multiply_opacity(eased);
-                Frame::new()
-                    .fill(style.fill)
-                    .stroke(Stroke::new(1.0_f32, style.border))
-                    .corner_radius(CornerRadius::same(18))
-                    .inner_margin(Margin::same(10))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 22,
-                        spread: 1,
-                        color: style.halo,
-                    })
+                ui.visuals_mut().override_text_color = Some(style.text);
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = style.text;
+                ui.visuals_mut().widgets.hovered.fg_stroke.color = Color32::WHITE;
+                ui.visuals_mut().widgets.active.fg_stroke.color = Color32::WHITE;
+
+                // Reserve slot underneath all Settings widgets for the GLSL 330 Liquid Glass SDF shader
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+
+                let frame_resp = Frame::NONE
+                    .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
                         ui.set_width(total_w);
-                        paint_glass_menu_sheen(ui, style.sheen);
 
-                        // Top Quick Actions Bar (preserves Add Game, Scan PC, Resume, Spin, Hide)
+                        // Minimal Clean Header: PrismDeck + version pill + close (x)
                         self.draw_settings_top_bar(ui, ctx, lang, is_rtl, &style, &mut act);
                         glass_divider(ui);
 
@@ -123,7 +127,7 @@ impl PrismDeckApp {
                                         recording_pad, &mut act,
                                     );
                                 });
-                                draw_vertical_glass_divider(ui, max_body_h);
+                                draw_vertical_glass_divider(ui, 212.0_f32.min(max_body_h));
                                 ui.vertical(|ui| {
                                     ui.set_width(sidebar_w);
                                     self.draw_settings_sidebar(
@@ -137,7 +141,7 @@ impl PrismDeckApp {
                                         ui, ctx, lang, is_rtl, &style, accent_col, &mut act,
                                     );
                                 });
-                                draw_vertical_glass_divider(ui, max_body_h);
+                                draw_vertical_glass_divider(ui, 212.0_f32.min(max_body_h));
                                 ui.vertical(|ui| {
                                     ui.set_width(content_w);
                                     self.draw_settings_content(
@@ -148,6 +152,16 @@ impl PrismDeckApp {
                             }
                         });
                     });
+
+                // Render the real GLSL 330 Liquid Glass SDF shader on the exact fitted panel_rect
+                let panel_rect = frame_resp.response.rect;
+                let cb = self.build_glass_pill_callback(
+                    panel_rect,
+                    24.0,
+                    eased * self.opacity,
+                    local_ptr,
+                );
+                ui.painter().set(bg_idx, egui::Shape::Callback(cb));
             });
 
         if let Some(theme) = act.new_theme {
@@ -207,39 +221,34 @@ impl PrismDeckApp {
         style: &GlassMenuStyle,
         act: &mut PanelActions,
     ) {
-        let games_count = self
-            .config
-            .entries
-            .iter()
-            .filter(|e| e.category == EntryCategory::Game)
-            .count();
-        let last_played = self
-            .config
-            .entries
-            .iter()
-            .filter(|e| e.category == EntryCategory::Game && e.last_played_unix.is_some())
-            .max_by_key(|e| e.last_played_unix.unwrap_or(0))
-            .map(|e| (e.id.clone(), e.title.clone()));
-
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(
                 egui::RichText::new("PrismDeck")
                     .strong()
-                    .size(13.5)
-                    .color(style.title_accent),
+                    .size(14.0)
+                    .color(style.text),
             );
-            ui.label(
-                egui::RichText::new("v1.3")
-                    .size(9.5)
-                    .color(style.muted),
-            );
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 20))
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+                ))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("v1.3")
+                            .size(9.5)
+                            .color(style.title_accent),
+                    );
+                });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if side_chip(ui, &tr(lang, "Hide", "إخفاء"), false, 44.0) {
-                    self.set_open(false, ctx);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if draw_close_icon_btn(ui, style.text) {
                     act.clicked_inside = true;
-                    act.instant_close = true;
                     act.keep_open = false;
                 }
                 let det_n = self.pending_detected_games.len();
@@ -256,36 +265,6 @@ impl PrismDeckApp {
                     act.instant_close = true;
                     act.keep_open = false;
                 }
-                if side_chip(ui, &tr(lang, "Scan PC", "فحص"), false, 58.0) {
-                    self.run_library_scan(ctx);
-                    act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
-                }
-                if side_chip(ui, &tr(lang, "+ Add", "+ إضافة"), false, 54.0) {
-                    self.pending_browse = true;
-                    act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
-                }
-                if games_count >= 2 && side_chip(ui, &tr(lang, "Spin", "عشوائي"), false, 46.0) {
-                    self.start_roulette();
-                    act.clicked_inside = true;
-                    act.keep_open = false;
-                }
-                if let Some((last_id, last_title)) = last_played {
-                    if side_chip(
-                        ui,
-                        &format!("> {}", truncate_str(&last_title, 10)),
-                        false,
-                        86.0,
-                    ) {
-                        self.launch_game(&last_id, self.current_pill_rect().center());
-                        act.clicked_inside = true;
-                        act.instant_close = true;
-                        act.keep_open = false;
-                    }
-                }
             });
         });
     }
@@ -300,39 +279,35 @@ impl PrismDeckApp {
         accent_col: Color32,
         act: &mut PanelActions,
     ) {
-        // Instant Settings Search Bar with clear (`x`) button
-        ui.horizontal(|ui| {
-            let search_w = (ui.available_width()
-                - if self.settings_search.is_empty() { 2.0 } else { 22.0 })
-            .max(80.0);
-            let te = ui.add(
-                egui::TextEdit::singleline(&mut self.settings_search)
-                    .hint_text(tr(lang, "Search settings...", "بحث في الإعدادات..."))
-                    .desired_width(search_w),
-            );
-            if te.clicked() || te.changed() {
-                act.clicked_inside = true;
-            }
-            if !self.settings_search.is_empty() && ui.small_button("×").clicked() {
-                self.settings_search.clear();
-                act.clicked_inside = true;
-            }
-        });
+        // Soft translucent glass pill Search Bar with vector clear (`x`) button
+        let (te, cleared) = glass_text_input(
+            ui,
+            &mut self.settings_search,
+            &tr(lang, "Search settings...", "بحث في الإعدادات..."),
+            ui.available_width(),
+            style.text,
+            style.muted,
+            false,
+            true,
+        );
+        if te.clicked() || te.changed() || cleared {
+            act.clicked_inside = true;
+        }
         ui.add_space(6.0);
 
         let tabs = [
-            (SettingsTab::Appearance, "◆", "Appearance", "المظهر"),
-            (SettingsTab::Performance, "⚡", "Performance", "الأداء والشاشة"),
-            (SettingsTab::Controls, "◈", "Controls", "التحكم"),
-            (SettingsTab::Data, "⬡", "Data & Sync", "البيانات والتكامل"),
-            (SettingsTab::About, "★", "About & Stats", "حول والإحصائيات"),
+            (SettingsTab::Appearance, "Appearance", "المظهر"),
+            (SettingsTab::Performance, "Performance", "الأداء والشاشة"),
+            (SettingsTab::Controls, "Controls", "التحكم"),
+            (SettingsTab::Data, "Data & Sync", "البيانات والتكامل"),
+            (SettingsTab::About, "About & Stats", "حول والإحصائيات"),
         ];
 
-        for (tab, icon, en, ar) in tabs {
+        for (tab, en, ar) in tabs {
             let active = self.settings_search.trim().is_empty() && self.settings_tab == tab;
             if sidebar_tab_btn(
                 ui,
-                icon,
+                tab,
                 &tr(lang, en, ar),
                 active,
                 accent_col,
@@ -583,10 +558,15 @@ impl PrismDeckApp {
         glass_card(ui, style, &tr(lang, "Glass Presets", "الإعدادات المحفوظة"), is_rtl, |ui| {
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 56.0).max(100.0);
-                let te = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_preset_buf)
-                        .hint_text(tr(lang, "Preset name...", "اسم الإعداد..."))
-                        .desired_width(w),
+                let (te, _) = glass_text_input(
+                    ui,
+                    &mut self.new_preset_buf,
+                    &tr(lang, "Preset name...", "اسم الإعداد..."),
+                    w,
+                    style.text,
+                    style.muted,
+                    false,
+                    false,
                 );
                 if te.clicked() {
                     act.clicked_inside = true;
@@ -834,14 +814,13 @@ impl PrismDeckApp {
         });
 
         ui.add_space(5.0);
-        let adv_arrow = if self.settings_adv_perf { "▾" } else { "▸" };
         glass_card(ui, style, &tr(lang, "Advanced Capture", "التقاط متقدم"), is_rtl, |ui| {
-            if menu_row(
+            if collapsible_row(
                 ui,
-                lang,
                 &tr(lang, "Capture Backend (BitBlt / WGC)", "محرك التقاط الخلفية (BitBlt / WGC)"),
-                adv_arrow,
+                self.settings_adv_perf,
                 style.text,
+                is_rtl,
             ) {
                 self.settings_adv_perf = !self.settings_adv_perf;
                 act.clicked_inside = true;
@@ -1089,10 +1068,15 @@ impl PrismDeckApp {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 56.0).max(100.0);
-                let te = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_collection_buf)
-                        .hint_text(tr(lang, "Add collection...", "إضافة مجموعة..."))
-                        .desired_width(w),
+                let (te, _) = glass_text_input(
+                    ui,
+                    &mut self.new_collection_buf,
+                    &tr(lang, "Add collection...", "إضافة مجموعة..."),
+                    w,
+                    style.text,
+                    style.muted,
+                    false,
+                    false,
                 );
                 if te.clicked() {
                     act.clicked_inside = true;
@@ -1237,14 +1221,13 @@ impl PrismDeckApp {
         });
 
         ui.add_space(5.0);
-        let adv_arrow = if self.settings_adv_data { "▾" } else { "▸" };
         glass_card(ui, style, &tr(lang, "Advanced (URI & SteamGridDB)", "متقدم (URI و SteamGridDB)"), is_rtl, |ui| {
-            if menu_row(
+            if collapsible_row(
                 ui,
-                lang,
                 &tr(lang, "URI Protocol & SteamGridDB Key", "بروتوكول URI ومفتاح SteamGridDB"),
-                adv_arrow,
+                self.settings_adv_data,
                 style.text,
+                is_rtl,
             ) {
                 self.settings_adv_data = !self.settings_adv_data;
                 act.clicked_inside = true;
@@ -1287,11 +1270,15 @@ impl PrismDeckApp {
                 align_label(ui, is_rtl, egui::RichText::new(key_status).size(10.0).color(style.muted));
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 104.0).max(90.0);
-                    let te = ui.add(
-                        egui::TextEdit::singleline(&mut self.sgdb_key_buf)
-                            .password(true)
-                            .hint_text("API Key...")
-                            .desired_width(w),
+                    let (te, _) = glass_text_input(
+                        ui,
+                        &mut self.sgdb_key_buf,
+                        "API Key...",
+                        w,
+                        style.text,
+                        style.muted,
+                        true,
+                        false,
                     );
                     if te.clicked() {
                         act.clicked_inside = true;
@@ -1570,11 +1557,11 @@ impl PrismDeckApp {
 // ============================================================================
 
 fn draw_vertical_glass_divider(ui: &mut egui::Ui, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height.max(180.0)), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height.max(160.0)), Sense::hover());
     ui.painter().rect_filled(
         rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 32),
     );
 }
 
@@ -1586,13 +1573,13 @@ fn glass_card(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 11))
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 15))
         .stroke(Stroke::new(
             1.0_f32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
         ))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(9, 7))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             align_label(
@@ -1608,10 +1595,178 @@ fn glass_card(
         });
 }
 
+/// Translucent glass pill text input (replaces dark opaque egui TextEdit rectangles).
+#[allow(clippy::too_many_arguments)]
+fn glass_text_input(
+    ui: &mut egui::Ui,
+    buf: &mut String,
+    hint: &str,
+    width: f32,
+    text_col: Color32,
+    muted_col: Color32,
+    password: bool,
+    show_clear: bool,
+) -> (egui::Response, bool) {
+    let mut cleared = false;
+    let mut te_resp: Option<egui::Response> = None;
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 20))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width((width - 16.0).max(60.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let has_clear = show_clear && !buf.is_empty();
+                let inner_w = (ui.available_width() - if has_clear { 18.0 } else { 0.0 }).max(44.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(buf)
+                        .frame(false)
+                        .password(password)
+                        .text_color(text_col)
+                        .hint_text(egui::RichText::new(hint).color(muted_col))
+                        .desired_width(inner_w),
+                );
+                te_resp = Some(resp);
+                if has_clear {
+                    let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                    let c = cr.center();
+                    let col = if cresp.hovered() { Color32::WHITE } else { muted_col };
+                    let s = Stroke::new(1.4_f32, col);
+                    ui.painter().line_segment([Pos2::new(c.x - 3.2, c.y - 3.2), Pos2::new(c.x + 3.2, c.y + 3.2)], s);
+                    ui.painter().line_segment([Pos2::new(c.x + 3.2, c.y - 3.2), Pos2::new(c.x - 3.2, c.y + 3.2)], s);
+                    if cresp.clicked() {
+                        buf.clear();
+                        cleared = true;
+                    }
+                }
+            });
+        });
+    (te_resp.expect("glass_text_input always creates TextEdit"), cleared)
+}
+
+/// Crisp vector-drawn circular close (`x`) button (never relies on font glyphs).
+fn draw_close_icon_btn(ui: &mut egui::Ui, text_col: Color32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let fill = if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+    };
+    ui.painter().circle_filled(rect.center(), 10.5, fill);
+    ui.painter().circle_stroke(
+        rect.center(),
+        10.5,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 38)),
+    );
+    let c = rect.center();
+    let d = 3.6;
+    let stroke = Stroke::new(1.5_f32, if resp.hovered() { Color32::WHITE } else { text_col });
+    ui.painter().line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], stroke);
+    ui.painter().line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)], stroke);
+    resp.clicked()
+}
+
+/// Collapsible section row with crisp vector chevron (`>` / `v`).
+fn collapsible_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    open: bool,
+    text_col: Color32,
+    is_rtl: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+        );
+    }
+    let (lbl_pos, lbl_align, chev_x) = if is_rtl {
+        (Pos2::new(rect.max.x - 6.0, rect.center().y), Align2::RIGHT_CENTER, rect.min.x + 12.0)
+    } else {
+        (Pos2::new(rect.min.x + 6.0, rect.center().y), Align2::LEFT_CENTER, rect.max.x - 12.0)
+    };
+    ui.painter().text(lbl_pos, lbl_align, label, FontId::proportional(11.0), text_col);
+    let cy = rect.center().y;
+    let st = Stroke::new(1.5_f32, text_col);
+    if open {
+        ui.painter().line_segment([Pos2::new(chev_x - 3.5, cy - 1.5), Pos2::new(chev_x, cy + 2.2)], st);
+        ui.painter().line_segment([Pos2::new(chev_x, cy + 2.2), Pos2::new(chev_x + 3.5, cy - 1.5)], st);
+    } else if is_rtl {
+        ui.painter().line_segment([Pos2::new(chev_x + 2.0, cy - 3.5), Pos2::new(chev_x - 2.0, cy)], st);
+        ui.painter().line_segment([Pos2::new(chev_x - 2.0, cy), Pos2::new(chev_x + 2.0, cy + 3.5)], st);
+    } else {
+        ui.painter().line_segment([Pos2::new(chev_x - 2.0, cy - 3.5), Pos2::new(chev_x + 2.0, cy)], st);
+        ui.painter().line_segment([Pos2::new(chev_x + 2.0, cy), Pos2::new(chev_x - 2.0, cy + 3.5)], st);
+    }
+    resp.clicked()
+}
+
+/// Custom vector-drawn sidebar icons using `egui::Painter` stroke paths (zero missing-glyph boxes).
+fn draw_sidebar_vector_icon(painter: &egui::Painter, c: Pos2, tab: SettingsTab, col: Color32) {
+    let st = Stroke::new(1.45_f32, col);
+    match tab {
+        SettingsTab::Appearance => {
+            // Faceted prism diamond
+            let pts = [
+                Pos2::new(c.x, c.y - 5.5),
+                Pos2::new(c.x + 5.2, c.y),
+                Pos2::new(c.x, c.y + 5.5),
+                Pos2::new(c.x - 5.2, c.y),
+            ];
+            painter.line_segment([pts[0], pts[1]], st);
+            painter.line_segment([pts[1], pts[2]], st);
+            painter.line_segment([pts[2], pts[3]], st);
+            painter.line_segment([pts[3], pts[0]], st);
+            painter.circle_filled(c, 1.3, col);
+        }
+        SettingsTab::Performance => {
+            // Crisp lightning bolt
+            let p0 = Pos2::new(c.x + 1.2, c.y - 5.8);
+            let p1 = Pos2::new(c.x - 3.2, c.y + 0.4);
+            let p2 = Pos2::new(c.x + 0.6, c.y + 0.4);
+            let p3 = Pos2::new(c.x - 1.2, c.y + 5.8);
+            painter.line_segment([p0, p1], st);
+            painter.line_segment([p1, p2], st);
+            painter.line_segment([p2, p3], st);
+        }
+        SettingsTab::Controls => {
+            // Mini gamepad outline + D-pad + buttons
+            let body = Rect::from_center_size(c, Vec2::new(11.6, 7.6));
+            painter.rect_stroke(body, CornerRadius::same(3), st, StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x - 3.8, c.y), Pos2::new(c.x - 1.2, c.y)], st);
+            painter.line_segment([Pos2::new(c.x - 2.5, c.y - 1.3), Pos2::new(c.x - 2.5, c.y + 1.3)], st);
+            painter.circle_filled(Pos2::new(c.x + 2.3, c.y - 1.0), 1.0, col);
+            painter.circle_filled(Pos2::new(c.x + 3.7, c.y + 1.0), 1.0, col);
+        }
+        SettingsTab::Data => {
+            // Stacked database / layers
+            let top = Rect::from_center_size(Pos2::new(c.x, c.y - 3.2), Vec2::new(10.0, 3.6));
+            painter.rect_stroke(top, CornerRadius::same(2), st, StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x - 5.0, c.y + 0.6), Pos2::new(c.x + 5.0, c.y + 0.6)], st);
+            painter.line_segment([Pos2::new(c.x - 4.4, c.y + 4.2), Pos2::new(c.x + 4.4, c.y + 4.2)], st);
+            painter.line_segment([Pos2::new(c.x - 5.0, c.y - 1.4), Pos2::new(c.x - 5.0, c.y + 3.6)], st);
+            painter.line_segment([Pos2::new(c.x + 5.0, c.y - 1.4), Pos2::new(c.x + 5.0, c.y + 3.6)], st);
+        }
+        SettingsTab::About => {
+            // Clean circle with 'i'
+            painter.circle_stroke(c, 5.4, st);
+            painter.circle_filled(Pos2::new(c.x, c.y - 2.2), 1.0, col);
+            painter.line_segment([Pos2::new(c.x, c.y - 0.2), Pos2::new(c.x, c.y + 3.0)], st);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sidebar_tab_btn(
     ui: &mut egui::Ui,
-    icon: &str,
+    tab: SettingsTab,
     label: &str,
     active: bool,
     accent: Color32,
@@ -1621,33 +1776,47 @@ fn sidebar_tab_btn(
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     let fill = if active {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64)
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 58)
     } else if resp.hovered() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 20)
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
     if active {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 175)),
+            CornerRadius::same(10),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 165),
+            ),
             StrokeKind::Inside,
         );
     }
-    let col = if active { Color32::WHITE } else if resp.hovered() { text_col } else { muted_col };
-    let txt = if is_rtl {
-        format!("{label}  {icon}")
+    let col = if active {
+        Color32::WHITE
+    } else if resp.hovered() {
+        text_col
     } else {
-        format!("{icon}  {label}")
+        muted_col
     };
-    let (pos, align) = if is_rtl {
-        (Pos2::new(rect.max.x - 10.0, rect.center().y), Align2::RIGHT_CENTER)
+    let (icon_center, text_pos, align) = if is_rtl {
+        (
+            Pos2::new(rect.max.x - 15.0, rect.center().y),
+            Pos2::new(rect.max.x - 28.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+        )
     } else {
-        (Pos2::new(rect.min.x + 10.0, rect.center().y), Align2::LEFT_CENTER)
+        (
+            Pos2::new(rect.min.x + 15.0, rect.center().y),
+            Pos2::new(rect.min.x + 28.0, rect.center().y),
+            Align2::LEFT_CENTER,
+        )
     };
-    ui.painter().text(pos, align, txt, FontId::proportional(11.3), col);
+    draw_sidebar_vector_icon(ui.painter(), icon_center, tab, col);
+    ui.painter()
+        .text(text_pos, align, label, FontId::proportional(11.3), col);
     resp.clicked()
 }
 

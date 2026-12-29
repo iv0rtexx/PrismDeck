@@ -2214,7 +2214,7 @@ impl PrismDeckApp {
                                         ctx.request_repaint();
                                     }
                                     if side_chip(ui, &tr(lang, "Reset", "إعادة"), false, 58.0) {
-                                        let extracted = icons::extract_icon_fresh(entry);
+                                        let extracted = icons::refresh_entry_icon(entry);
                                         entry.accent_rgb = extracted.accent;
                                         let tex =
                                             icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
