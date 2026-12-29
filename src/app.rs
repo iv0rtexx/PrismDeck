@@ -17,9 +17,11 @@ use crate::ui::helpers::{
 };
 use crate::win_utils::{
     apply_tool_window_style, browse_game_file, clamp_bottom_anchor, cursor_pos, focus_window,
-    hide_window_for_capture, is_autostart_enabled, launch_entry, monitor_bounds_for_point,
+    hide_window_for_capture, is_autostart_enabled, is_window_visible, launch_entry,
+    monitor_bounds_for_point,
     monitor_dpi_scale_for_point, primary_work_area, raise_topmost, resolve_dropped_path,
-    set_autostart_enabled, set_window_bounds_physical, set_window_pos_physical,
+    set_autostart_enabled, set_mouse_passthrough, set_window_bounds_physical,
+    set_window_pos_physical,
     show_window_after_capture, start_shell_thread, work_area_for_point,
     ScreenPoint, ShellAction,
 };
@@ -292,6 +294,7 @@ impl PrismDeckApp {
         {
             let shared_sh = Arc::clone(&shared);
             let hwnd_sh = Arc::clone(&hwnd_raw);
+            let hwnd_st = Arc::clone(&hwnd_raw);
             let ctx_sh = cc.egui_ctx.clone();
             let shared_st = Arc::clone(&shared);
             let ctx_st = cc.egui_ctx.clone();
@@ -311,20 +314,25 @@ impl PrismDeckApp {
                     // CRITICAL: winit/eframe stops pumping update() while SW_HIDE is set!
                     // Restore window visibility directly from the shell thread before request_repaint()
                     // so Alt+G / tray click / re-launch wake the dock instantly 100% of the time.
+                    // Never call request_repaint() while SW_HIDE (eframe 0.31 ControlFlow::Poll bug #5229).
+                    let hw = hwnd_sh.load(Ordering::Relaxed);
                     if wake_window {
-                        let hw = hwnd_sh.load(Ordering::Relaxed);
                         if hw != 0 {
                             show_window_after_capture(hw);
                         }
+                        ctx_sh.request_repaint();
+                    } else if is_window_visible(hw) {
+                        ctx_sh.request_repaint();
                     }
-                    ctx_sh.request_repaint();
                 }),
                 Arc::new(move |ok| {
                     if let Ok(mut s) = shared_st.lock() {
                         s.hotkey_ok = ok;
                         s.hotkey_ready = true;
                     }
-                    ctx_st.request_repaint();
+                    if is_window_visible(hwnd_st.load(Ordering::Relaxed)) {
+                        ctx_st.request_repaint();
+                    }
                 }),
             );
         }
@@ -594,6 +602,7 @@ impl PrismDeckApp {
         let Some(mut entry) = resolve_dropped_path(path) else {
             return false;
         };
+        crate::auto_categorize::categorize_new_entry(&mut entry);
         let extracted = icons::load_or_extract_icon(&entry);
         entry.accent_rgb = extracted.accent;
         let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
@@ -623,6 +632,7 @@ impl PrismDeckApp {
         let existing = self.config.entries.clone();
         let results_arc = Arc::clone(&self.scan_results);
         let scanning_flag = Arc::clone(&self.scanning_pc);
+        let hwnd_sc = Arc::clone(&self.hwnd_raw);
         let ctx_bg = ctx.clone();
 
         std::thread::Builder::new()
@@ -633,7 +643,9 @@ impl PrismDeckApp {
                     *r = Some(found);
                 }
                 scanning_flag.store(false, Ordering::SeqCst);
-                ctx_bg.request_repaint();
+                if is_window_visible(hwnd_sc.load(Ordering::Relaxed)) {
+                    ctx_bg.request_repaint();
+                }
             })
             .ok();
         ctx.request_repaint();
@@ -659,7 +671,9 @@ impl PrismDeckApp {
             self.toast = None;
             focus_window(self.hwnd_raw.load(Ordering::Relaxed));
         }
-        ctx.request_repaint();
+        if self.is_open || self.opacity > 0.015 {
+            ctx.request_repaint();
+        }
     }
 
     pub(crate) fn visible_games(&self) -> Vec<GameEntry> {
@@ -1158,7 +1172,7 @@ impl PrismDeckApp {
         w_m || h_m || a_m || s_m || aura_moving
     }
 
-    pub(crate) fn sync_passthrough(&mut self, ctx: &Context) {
+    pub(crate) fn sync_passthrough(&mut self, _ctx: &Context) {
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
         let active =
@@ -1199,7 +1213,8 @@ impl PrismDeckApp {
 
         if self.last_passthrough != Some(passthrough) {
             self.last_passthrough = Some(passthrough);
-            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(passthrough));
+            // Toggle WS_EX_TRANSPARENT directly so winit doesn't re-add WS_EX_APPWINDOW.
+            set_mouse_passthrough(self.hwnd_raw.load(Ordering::Relaxed), passthrough);
         }
     }
 
@@ -1386,7 +1401,9 @@ impl eframe::App for PrismDeckApp {
                     self.toast = Some((msg, Instant::now()));
                 }
             }
-            ctx.request_repaint();
+            if self.is_open || self.opacity > 0.015 {
+                ctx.request_repaint();
+            }
         }
 
         // Drain captured gamepad summon combo (from combo recorder)
@@ -1412,7 +1429,9 @@ impl eframe::App for PrismDeckApp {
                 format!("{} {combo_str}", i18n::tr(lang, "Gamepad combo:", "اختصار اليد:")),
                 Instant::now(),
             ));
-            ctx.request_repaint();
+            if self.is_open || self.opacity > 0.015 {
+                ctx.request_repaint();
+            }
         }
 
         // Drain multi-controller actions (XInput Xbox + HID PlayStation / Switch Pro / Generic)
@@ -1470,7 +1489,9 @@ impl eframe::App for PrismDeckApp {
                     _ => {}
                 }
             }
-            ctx.request_repaint();
+            if self.is_open || self.opacity > 0.015 {
+                ctx.request_repaint();
+            }
         }
 
         if self.pending_browse {
@@ -1608,6 +1629,7 @@ impl eframe::App for PrismDeckApp {
             if self.entry_menu_closing && self.entry_menu_anim <= 0.01 {
                 self.entry_menu = None;
                 self.entry_menu_closing = false;
+                self.confirm_kill_id = None;
             }
         } else {
             self.entry_menu_anim = 0.0;

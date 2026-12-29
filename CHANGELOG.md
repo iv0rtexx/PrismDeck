@@ -2,6 +2,27 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.9] - 2026-12-29
+
+### Added
+- **Ubisoft / URI Game Icon Resolver (`src/icons.rs`, `src/scanner.rs`, `src/ui/menus.rs`):** Added `is_launcher_or_helper_exe()`, `resolve_game_icon_source()`, and `refresh_entry_icon()` (cherry-picked from `feat/prismdeck-upgrades` by `J0EX9`). Resolves real game `.ico` / `.exe` icons for Ubisoft Connect (`uplay://`), Steam (`steam://`), Epic, EA, and `.url` shortcuts instead of falling back to `upc.exe` / launcher helpers. Wired into `scan_steam()`, `scan_ubisoft()`, `walk_shortcuts()`, and the per-game **Reset** icon button.
+- **Offline Auto-Categorizer (`src/auto_categorize.rs`, `src/app.rs`, `src/scanner.rs`):** Clean, zero-dependency, 100% offline Steam AppID + curated title/exe + keyword categorizer (cherry-picked from `feat/prismdeck-upgrades` by `J0EX9`, adapted directly to `entry.tag`). Automatically tags newly added or scanned games without overwriting existing tags.
+- **Expanded Scanner Helper Filter (`src/scanner.rs`):** Skips `upc.exe`, `ubisoftgamelauncher`, `ubisoftconnect`, `uplay`, `beservice`, `unins000`, `crashreporter`, and `vc_redist`.
+
+### Security
+- **System32-Only Dynamic DLL Loading (`src/win_utils.rs`, `src/cover_art.rs`, `src/gamepad.rs`):** Added `load_system_library()` using `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` and replaced all bare `LoadLibraryW` calls (`winhttp.dll`, `xinput*`, `hid.dll`, `setupapi.dll`, `crypt32.dll`, `shcore.dll`) to prevent DLL sideloading next to portable `PrismDeck.exe`.
+- **Icon Cache ID Sanitization (`src/storage.rs`):** Added `sanitize_icon_cache_id()` (ASCII alnum, `-`, `_`, max 64 chars, deterministic FNV-1a fallback) and applied it inside `icon_cache_path()` to prevent path traversal from an externally edited `games.json`.
+- **Two-Click `Force Kill` & Generic Sweeper Guard (`src/ui/menus.rs`, `src/sessions.rs`, `src/storage.rs`):** Added two-click confirmation (`Force Kill` -> `Confirm Kill?`) to the entry context menu matching the HUD strip, added `is_safe_sweeper_target()` rejecting generic/system exe names (`launcher.exe`, `explorer.exe`, `steam.exe`, paths) in `SweepCoordinator`, and stopped `guess_companion_launcher()` from suggesting generic `launcher.exe`.
+- **Least-Privilege & SHA-Pinned CI (`.github/workflows/release.yml`):** Set top-level `permissions: contents: read`, split tag attestation/publishing into a dedicated `release` job holding `contents: write`, `id-token: write`, and `attestations: write`, and pinned all 7 GitHub Actions to full 40-character commit SHAs.
+
+### Fixed
+- **100% Single-Core CPU Spin While Hidden (`src/win_utils.rs`, `src/capture.rs`, `src/gamepad.rs`, `src/app.rs`, `src/ui/menus.rs`):** Fixed the `eframe 0.31.1` `ControlFlow::Poll` spin bug (`egui#5229`) triggered whenever a repaint event fired while `SW_HIDE` was active. Gated every background `ctx.request_repaint()` call (`prismdeck-bg`, `prismdeck-gamepad`, `prismdeck-shell`, `prismdeck-scanner`, and SteamGridDB art fetch) behind `is_window_visible(hwnd)` (with wake actions calling `show_window_after_capture()` first) and guarded same-frame `ctx.request_repaint()` calls in `app.rs` right before `SW_HIDE`.
+- **Direct `WS_EX_TRANSPARENT` Passthrough & Tool-Window Style (`src/win_utils.rs`, `src/app.rs`):** Added `set_mouse_passthrough()` and `ensure_tool_window_exstyle()` to toggle click-through directly on the `HWND` without `winit-0.30` (`window_state.rs:274`) rebuilding `GWL_EXSTYLE` with `WS_EX_APPWINDOW`.
+
+### Intentionally Excluded from `feat/prismdeck-upgrades`
+- Skipped `Win-Key Lock (In-Game)` (`SetWindowsHookExW(WH_KEYBOARD_LL)`) and `Pre-Launch / Post-Exit Command` (hidden `cmd.exe /C`) to preserve clean VirusTotal `0/70` and Rustyard safety posture.
+- Skipped `zip = 2.2` backup crate (keeps `Cargo.lock` unchanged at the 38 audited crates), placeholder Discord IPC client ID, and `OpenProcess`/`AppCompatFlags`/`prismdeck://` registry writes.
+
 ## [1.3.0-beta.8] - 2026-12-29
 
 ### Added

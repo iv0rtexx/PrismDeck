@@ -1069,16 +1069,33 @@ impl PrismDeckApp {
                                         .clone()
                                         .or_else(|| entry.exe_name.clone());
                                     if let Some(exe) = kill_target {
+                                        let confirming = self.confirm_kill_id.as_deref()
+                                            == Some(entry.id.as_str());
+                                        let kill_lbl = if confirming {
+                                            tr(lang, "Confirm Kill?", "تأكيد الإنهاء؟")
+                                        } else {
+                                            tr(lang, "Force Kill", "إنهاء إجباري")
+                                        };
+                                        let kill_hint = if confirming {
+                                            tr(lang, "Click again", "انقر مجدداً")
+                                        } else {
+                                            tr(lang, "Running", "يعمل")
+                                        };
                                         if menu_row(
                                             ui,
                                             lang,
-                                            &tr(lang, "Force Kill", "إنهاء إجباري"),
-                                            &tr(lang, "Running", "يعمل"),
+                                            &kill_lbl,
+                                            &kill_hint,
                                             Color32::from_rgb(248, 113, 113),
                                         ) {
-                                            let _ = force_kill_by_exe_name(&exe);
+                                            if confirming {
+                                                let _ = force_kill_by_exe_name(&exe);
+                                                self.confirm_kill_id = None;
+                                                keep_open = false;
+                                            } else {
+                                                self.confirm_kill_id = Some(entry.id.clone());
+                                            }
                                             menu_btn_clicked = true;
-                                            keep_open = false;
                                         }
                                     }
                                 } else if menu_row(
@@ -1343,6 +1360,7 @@ impl PrismDeckApp {
                                             let eid = entry.id.clone();
                                             let title = entry.title.clone();
                                             let slot = Arc::clone(&self.cover_art_result);
+                                            let hwnd_bg = Arc::clone(&self.hwnd_raw);
                                             let ctx_bg = ctx.clone();
                                             self.toast = Some((
                                                 tr(
@@ -1357,14 +1375,16 @@ impl PrismDeckApp {
                                                 if let Ok(mut g) = slot.lock() {
                                                     *g = Some((eid, res));
                                                 }
-                                                ctx_bg.request_repaint();
+                                                if crate::win_utils::is_window_visible(hwnd_bg.load(Ordering::Relaxed)) {
+                                                    ctx_bg.request_repaint();
+                                                }
                                             });
                                         }
                                         menu_btn_clicked = true;
                                         ctx.request_repaint();
                                     }
                                     if side_chip(ui, &tr(lang, "Reset", "إعادة"), false, 58.0) {
-                                        let extracted = icons::extract_icon_fresh(entry);
+                                        let extracted = icons::refresh_entry_icon(entry);
                                         entry.accent_rgb = extracted.accent;
                                         let tex =
                                             icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);

@@ -228,7 +228,8 @@ pub fn guess_companion_launcher(entry: &GameEntry) -> Option<&'static str> {
     } else if hay.contains("origin://") || hay.contains("ea games") || hay.contains("ea desktop") {
         Some("eadesktop.exe")
     } else if hay.contains("rockstar") {
-        Some("launcher.exe")
+        // Skip generic "launcher.exe" so unrelated programs are never force-closed.
+        None
     } else if hay.contains("battlenet://") || hay.contains("battle.net") {
         Some("battle.net.exe")
     } else if hay.contains("goggalaxy://") || hay.contains("gog") {
@@ -359,8 +360,28 @@ pub fn icon_cache_dir() -> PathBuf {
     dir
 }
 
+/// Restricts an entry ID to a safe icon-cache filename stem (ASCII alnum, `-`, `_`, max 64 chars).
+/// Prevents path traversal (e.g. `../../evil`) if `games.json` is edited externally.
+pub fn sanitize_icon_cache_id(id: &str) -> String {
+    let cleaned: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in id.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("entry_{h:016x}")
+    } else {
+        cleaned
+    }
+}
+
 pub fn icon_cache_path(id: &str) -> PathBuf {
-    icon_cache_dir().join(format!("{id}.png"))
+    icon_cache_dir().join(format!("{}.png", sanitize_icon_cache_id(id)))
 }
 
 pub fn app_local_data_dir() -> PathBuf {
@@ -894,6 +915,18 @@ mod tests {
         assert_eq!(repair_mojibake("Cyberpunk 2077"), "Cyberpunk 2077");
         assert_eq!(repair_mojibake("لعبة عربية"), "لعبة عربية");
         assert_eq!(repair_mojibake("إضافة GoWR ®"), "إضافة GoWR ®");
+    }
+
+    #[test]
+    fn sanitizes_icon_cache_ids_against_path_traversal() {
+        assert_eq!(sanitize_icon_cache_id("a5827c1a17173aaf"), "a5827c1a17173aaf");
+        assert_eq!(sanitize_icon_cache_id("game-1_ok"), "game-1_ok");
+        let trav = sanitize_icon_cache_id("../../Windows/evil");
+        assert!(!trav.contains('.') && !trav.contains('/') && !trav.contains('\\'));
+        let empty = sanitize_icon_cache_id("...///");
+        assert!(empty.starts_with("entry_"));
+        let p = icon_cache_path("../../outside");
+        assert_eq!(p.parent(), Some(icon_cache_dir().as_path()));
     }
 
     #[test]

@@ -30,6 +30,39 @@ pub(crate) struct SweepCoordinator {
     generations: Arc<Mutex<HashMap<String, u64>>>,
 }
 
+/// Rejects generic or system executable names so the companion-launcher sweeper
+/// never force-closes an unrelated process (such as another app's `launcher.exe`).
+pub(crate) fn is_safe_sweeper_target(exe: &str) -> bool {
+    let name = exe.trim().to_ascii_lowercase();
+    if !name.ends_with(".exe") || name.contains('/') || name.contains('\\') || name.contains(':') {
+        return false;
+    }
+    !matches!(
+        name.as_str(),
+        "launcher.exe"
+            | "game.exe"
+            | "app.exe"
+            | "client.exe"
+            | "setup.exe"
+            | "updater.exe"
+            | "update.exe"
+            | "start.exe"
+            | "explorer.exe"
+            | "svchost.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "conhost.exe"
+            | "rundll32.exe"
+            | "winlogon.exe"
+            | "csrss.exe"
+            | "services.exe"
+            | "lsass.exe"
+            | "system"
+            | "steam.exe"
+    )
+}
+
 impl SweepCoordinator {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -50,7 +83,7 @@ impl SweepCoordinator {
         delay: Duration,
     ) {
         let clean = launcher_exe.trim().to_ascii_lowercase();
-        if clean.is_empty() {
+        if !is_safe_sweeper_target(&clean) {
             return;
         }
         let my_gen = match self.generations.lock() {
@@ -188,6 +221,18 @@ pub(crate) fn poll_tracked_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweeper_rejects_generic_and_system_executables() {
+        assert!(is_safe_sweeper_target("epicgameslauncher.exe"));
+        assert!(is_safe_sweeper_target("eadesktop.exe"));
+        assert!(is_safe_sweeper_target("upc.exe"));
+        assert!(!is_safe_sweeper_target("launcher.exe"));
+        assert!(!is_safe_sweeper_target("explorer.exe"));
+        assert!(!is_safe_sweeper_target("C:\\evil\\upc.exe"));
+        assert!(!is_safe_sweeper_target("steam.exe"));
+        assert!(!is_safe_sweeper_target("notanexe"));
+    }
 
     #[test]
     fn sweeper_cancel_invalidates_previous_generation() {

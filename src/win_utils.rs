@@ -63,7 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 const HOTKEY_ID: i32 = 0x5044;
@@ -253,13 +253,22 @@ pub fn system_dpi_scale() -> f32 {
     }
 }
 
+/// Loads a Windows system DLL strictly from `System32` (`LOAD_LIBRARY_SEARCH_SYSTEM32`)
+/// so a planted DLL beside portable `PrismDeck.exe` can never hijack it.
+pub(crate) fn load_system_library(
+    name: windows::core::PCWSTR,
+) -> Option<windows::Win32::Foundation::HMODULE> {
+    use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok() }
+}
+
 /// Queries the effective DPI scale for the monitor containing `(x, y)` via
 /// `shcore.dll!GetDpiForMonitor` (Windows 8.1+ / 10 / 11), falling back to
 /// [`system_dpi_scale`] if unavailable.
 pub fn monitor_dpi_scale_for_point(x: i32, y: i32) -> f32 {
     use windows::core::s;
     use windows::Win32::Graphics::Gdi::HMONITOR;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
 
     const MDT_EFFECTIVE_DPI: u32 = 0;
     type FarProc = unsafe extern "system" fn() -> isize;
@@ -271,7 +280,7 @@ pub fn monitor_dpi_scale_for_point(x: i32, y: i32) -> f32 {
         if mon.0.is_null() {
             return system_dpi_scale();
         }
-        if let Ok(shcore) = LoadLibraryW(w!("shcore.dll")) {
+        if let Some(shcore) = load_system_library(w!("shcore.dll")) {
             if let Some(proc) = GetProcAddress(shcore, s!("GetDpiForMonitor")) {
                 let func: GetDpiForMonitorFn =
                     std::mem::transmute::<FarProc, GetDpiForMonitorFn>(proc);
@@ -286,17 +295,58 @@ pub fn monitor_dpi_scale_for_point(x: i32, y: i32) -> f32 {
     system_dpi_scale()
 }
 
-pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
+pub fn is_window_visible(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    unsafe { IsWindowVisible(hwnd_from_isize(hwnd_raw)).as_bool() }
+}
+
+/// Ensures `WS_EX_TOOLWINDOW` is set and `WS_EX_APPWINDOW` is cleared so the overlay
+/// stays hidden from Alt+Tab and the Taskbar even after winit updates styles.
+pub fn ensure_tool_window_exstyle(hwnd_raw: isize) {
     if hwnd_raw == 0 {
         return;
     }
     unsafe {
         let hwnd = hwnd_from_isize(hwnd_raw);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let desired = ex_style | (WS_EX_TOOLWINDOW.0 as isize);
+        let desired = (ex_style | (WS_EX_TOOLWINDOW.0 as isize)) & !(WS_EX_APPWINDOW.0 as isize);
         if desired != ex_style {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
         }
+    }
+}
+
+/// Toggles click-through (`WS_EX_TRANSPARENT`) directly without letting winit
+/// rebuild `GWL_EXSTYLE` with `WS_EX_APPWINDOW` (`window_state.rs:274`).
+pub fn set_mouse_passthrough(hwnd_raw: isize, passthrough: bool) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_raw);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let mut desired =
+            (ex_style | (WS_EX_TOOLWINDOW.0 as isize)) & !(WS_EX_APPWINDOW.0 as isize);
+        if passthrough {
+            desired |= WS_EX_TRANSPARENT.0 as isize;
+        } else {
+            desired &= !(WS_EX_TRANSPARENT.0 as isize);
+        }
+        if desired != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+        }
+    }
+}
+
+pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    ensure_tool_window_exstyle(hwnd_raw);
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_raw);
         apply_stream_visibility(hwnd_raw, show_in_streams);
         let _ = SetWindowPos(
             hwnd,
@@ -328,6 +378,7 @@ pub fn raise_topmost(hwnd_raw: isize, activate: bool) {
     if hwnd_raw == 0 {
         return;
     }
+    ensure_tool_window_exstyle(hwnd_raw);
     unsafe {
         let hwnd = hwnd_from_isize(hwnd_raw);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1892,11 +1943,11 @@ type LocalFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std:
 /// Loaded dynamically so no extra crate dependencies or link flags are needed.
 pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
     use windows::core::s;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
 
     unsafe {
-        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
-        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let crypt = load_system_library(w!("crypt32.dll"))?;
+        let kern = load_system_library(w!("kernel32.dll"))?;
         let protect: CryptProtectDataFn =
             std::mem::transmute(GetProcAddress(crypt, s!("CryptProtectData"))?);
         let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
@@ -1932,14 +1983,14 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Option<Vec<u8>> {
 /// Decrypts DPAPI ciphertext created by [`dpapi_protect`] for the current Windows user.
 pub fn dpapi_unprotect(ciphertext: &[u8]) -> Option<Vec<u8>> {
     use windows::core::s;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
 
     if ciphertext.is_empty() {
         return None;
     }
     unsafe {
-        let crypt = LoadLibraryW(w!("crypt32.dll")).ok()?;
-        let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+        let crypt = load_system_library(w!("crypt32.dll"))?;
+        let kern = load_system_library(w!("kernel32.dll"))?;
         let unprotect: CryptUnprotectDataFn =
             std::mem::transmute(GetProcAddress(crypt, s!("CryptUnprotectData"))?);
         let local_free: LocalFreeFn = std::mem::transmute(GetProcAddress(kern, s!("LocalFree"))?);
@@ -1981,7 +2032,7 @@ pub(crate) mod hid_gamepad {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows::core::{s, w, GUID};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum HidKind {
@@ -2153,9 +2204,9 @@ pub(crate) mod hid_gamepad {
     impl HidApi {
         pub(crate) fn load() -> Option<Self> {
             unsafe {
-                let hid = LoadLibraryW(w!("hid.dll")).ok()?;
-                let setup = LoadLibraryW(w!("setupapi.dll")).ok()?;
-                let kern = LoadLibraryW(w!("kernel32.dll")).ok()?;
+                let hid = super::load_system_library(w!("hid.dll"))?;
+                let setup = super::load_system_library(w!("setupapi.dll"))?;
+                let kern = super::load_system_library(w!("kernel32.dll"))?;
                 Some(Self {
                     get_hid_guid: std::mem::transmute::<FarProc, HidDGetHidGuidFn>(GetProcAddress(
                         hid,

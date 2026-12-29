@@ -35,7 +35,7 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     scan_drives_for_games(&mut found);
 
     let mut out = Vec::new();
-    for (source, entry) in found {
+    for (source, mut entry) in found {
         let t_key = entry.target.to_ascii_lowercase();
         let n_key = normalize_title(&entry.title);
         if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
@@ -43,6 +43,7 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         }
         seen_targets.insert(t_key);
         seen_titles.insert(n_key);
+        crate::auto_categorize::categorize_new_entry(&mut entry);
         out.push(ScannedCandidate {
             entry,
             source,
@@ -148,6 +149,34 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>) {
             let icon_path = guessed_exe
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
+                .or_else(|| {
+                    game_dir.as_deref().and_then(|d| {
+                        let tmp = GameEntry {
+                            id: String::new(),
+                            title: title.clone(),
+                            target: target.clone(),
+                            args: String::new(),
+                            working_dir: Some(d.to_string_lossy().to_string()),
+                            icon_path: None,
+                            icon_index: 0,
+                            category: EntryCategory::Game,
+                            accent_rgb: [56, 189, 248],
+                            is_uri: true,
+                            exe_name: None,
+                            tracked_process: None,
+                            tag: None,
+                            run_as_admin: false,
+                            high_priority: false,
+                            save_dir: None,
+                            auto_close_launcher: None,
+                            total_play_secs: 0,
+                            last_played_unix: None,
+                            launch_count: 0,
+                        };
+                        crate::icons::resolve_game_icon_source(&tmp)
+                            .map(|p| p.to_string_lossy().to_string())
+                    })
+                })
                 .or_else(|| Some(steam_exe.to_string_lossy().to_string()));
             let working_dir = game_dir
                 .filter(|p| p.is_dir())
@@ -321,6 +350,11 @@ fn scan_ubisoft(out: &mut Vec<(&'static str, GameEntry)>) {
         }
         if let Some(mut entry) = detect_standalone_game_dir(dir) {
             entry.category = EntryCategory::Game;
+            entry.working_dir = Some(dir.to_string_lossy().to_string());
+            if let Some(best_icon) = crate::icons::resolve_game_icon_source(&entry) {
+                entry.icon_path = Some(best_icon.to_string_lossy().to_string());
+                entry.icon_index = 0;
+            }
             out.push(("Ubisoft", entry));
         }
     }
@@ -454,10 +488,23 @@ fn walk_shortcuts(dir: &Path, depth: u32, out: &mut Vec<(&'static str, GameEntry
         if !matches!(ext.as_deref(), Some("lnk" | "url")) {
             continue;
         }
-        let Some(entry) = resolve_dropped_path(&path) else {
+        let Some(mut entry) = resolve_dropped_path(&path) else {
             continue;
         };
         if looks_like_game_or_launcher(&entry) {
+            if entry.category == EntryCategory::Game
+                && (entry.icon_path.is_none()
+                    || entry
+                        .icon_path
+                        .as_deref()
+                        .map(crate::icons::is_launcher_or_helper_exe)
+                        .unwrap_or(false))
+            {
+                if let Some(best_icon) = crate::icons::resolve_game_icon_source(&entry) {
+                    entry.icon_path = Some(best_icon.to_string_lossy().to_string());
+                    entry.icon_index = 0;
+                }
+            }
             out.push(("Shortcut", entry));
         }
     }
@@ -666,9 +713,17 @@ fn is_candidate_exe(p: &Path) -> bool {
         .map(|x| x.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     const SKIP: &[&str] = &[
+        "upc.exe",
+        "ubisoftgamelauncher",
+        "ubisoftconnect",
+        "uplay",
+        "beservice",
+        "unins000",
         "unins",
+        "crashreporter",
         "crash",
         "redist",
+        "vc_redist",
         "setup",
         "helper",
         "ue4prereq",

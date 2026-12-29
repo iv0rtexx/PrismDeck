@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use windows::core::{s, w, PCWSTR};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::GetProcAddress;
 
 type HInternet = *mut c_void;
 
@@ -39,7 +39,7 @@ impl WinHttp {
     fn load() -> Option<Self> {
         unsafe {
             type FarProc = unsafe extern "system" fn() -> isize;
-            let lib = LoadLibraryW(w!("winhttp.dll")).ok()?;
+            let lib = crate::win_utils::load_system_library(w!("winhttp.dll"))?;
             Some(Self {
                 open: std::mem::transmute::<FarProc, WinHttpOpenFn>(GetProcAddress(lib, s!("WinHttpOpen"))?),
                 connect: std::mem::transmute::<FarProc, WinHttpConnectFn>(GetProcAddress(lib, s!("WinHttpConnect"))?),

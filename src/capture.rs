@@ -25,7 +25,7 @@ use crate::sessions::{poll_tracked_sessions, TrackedSession};
 use crate::ui::helpers::{VP_HORIZ_H, VP_HORIZ_W};
 use crate::win_utils::{
     cursor_pos, find_window_under_rect, foreground_exe_name, hide_window_for_capture,
-    monitor_bounds_for_point, show_window_after_capture, window_rect_physical,
+    is_window_visible, monitor_bounds_for_point, show_window_after_capture, window_rect_physical,
 };
 use egui::Context;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -210,7 +210,8 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
 
                 ticks = ticks.wrapping_add(1);
-                if wake {
+                // Avoid triggering eframe 0.31's ControlFlow::Poll spin bug (#5229) when SW_HIDE is set.
+                if wake && is_open && is_window_visible(h.hwnd_raw.load(Ordering::Relaxed)) {
                     h.ctx.request_repaint();
                 }
 

@@ -1,7 +1,9 @@
 use crate::storage::{icon_cache_path, GameEntry};
+use crate::win_utils::{list_hklm_subkeys, read_hklm_string};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -42,6 +44,25 @@ pub fn extract_icon_fresh(entry: &GameEntry) -> ExtractedIcon {
     ExtractedIcon { rgba, accent }
 }
 
+/// Clears stale launcher/helper `icon_path` (e.g. `upc.exe` or `.url` fallback),
+/// re-runs the game executable / `.ico` resolver, persists the resolved `icon_path`
+/// onto `entry`, and extracts a fresh icon.
+pub fn refresh_entry_icon(entry: &mut GameEntry) -> ExtractedIcon {
+    if let Some(best) = resolve_game_icon_source(entry) {
+        entry.icon_path = Some(best.to_string_lossy().to_string());
+        entry.icon_index = 0;
+    } else if entry
+        .icon_path
+        .as_deref()
+        .map(is_launcher_or_helper_exe)
+        .unwrap_or(false)
+    {
+        entry.icon_path = None;
+        entry.icon_index = 0;
+    }
+    extract_icon_fresh(entry)
+}
+
 pub fn apply_custom_icon(entry_id: &str, source_path: &Path) -> Option<ExtractedIcon> {
     let path_str = source_path.to_string_lossy();
     let raw = try_decode_image_file(&path_str)
@@ -69,9 +90,355 @@ pub fn rgba_to_texture(ctx: &Context, id: &str, rgba: &RgbaImage) -> TextureHand
     ctx.load_texture(format!("icon_{id}"), color_image, TextureOptions::LINEAR)
 }
 
+/// Returns true when `path` points to a store launcher, anti-cheat, crash reporter,
+/// redistributable, or uninstaller rather than the actual game executable.
+pub fn is_launcher_or_helper_exe(path: &str) -> bool {
+    let p = Path::new(path);
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| path.to_ascii_lowercase());
+    const SKIP_EXES: &[&str] = &[
+        "upc.exe",
+        "ubisoftgamelauncher",
+        "ubisoftconnect",
+        "uplay",
+        "beservice",
+        "battleye",
+        "easyanticheat",
+        "crashreporter",
+        "crashhandler",
+        "unitycrash",
+        "unins000",
+        "uninstall",
+        "redist",
+        "vc_redist",
+        "vcredist",
+        "dxsetup",
+        "ue4prereq",
+        "ueprereq",
+        "dotnet",
+        "helper",
+        "updater",
+        "setup",
+        "steam.exe",
+        "epicgameslauncher",
+        "eadesktop",
+        "eadownloader",
+        "origin.exe",
+        "galaxyclient",
+        "battle.net.exe",
+        "riotclientservices",
+        "riotclientux",
+    ];
+    SKIP_EXES.iter().any(|s| name.contains(s))
+}
+
+/// Resolves the best real game `.ico` or primary `.exe` inside a game's install directory
+/// (supporting Ubisoft Connect `uplay://`, Steam `steam://`, Epic, EA, and direct installs),
+/// filtering out launcher/helper/anti-cheat/crash-reporter executables.
+pub fn resolve_game_icon_source(entry: &GameEntry) -> Option<PathBuf> {
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    let push_dir = |dirs: &mut Vec<PathBuf>, p: PathBuf| {
+        if p.is_dir() {
+            let low = p.to_string_lossy().to_ascii_lowercase();
+            if !low.ends_with("\\ubisoft game launcher")
+                && !low.ends_with("\\steam")
+                && !low.ends_with("\\epic games\\launcher")
+                && !dirs.iter().any(|d| d.eq_ignore_ascii_case_path(&p))
+            {
+                dirs.push(p);
+            }
+        }
+    };
+
+    if let Some(wd) = entry.working_dir.as_deref() {
+        if !wd.trim().is_empty() {
+            push_dir(&mut candidate_dirs, PathBuf::from(wd));
+        }
+    }
+    if !entry.is_uri {
+        let tp = Path::new(&entry.target);
+        if let Some(parent) = tp.parent() {
+            push_dir(&mut candidate_dirs, parent.to_path_buf());
+        }
+    }
+
+    let target_l = entry.target.to_ascii_lowercase();
+
+    // Ubisoft Connect URI: uplay://launch/<id>/0
+    if let Some(rest) = target_l.strip_prefix("uplay://launch/") {
+        let id = rest.split('/').next().unwrap_or("").trim();
+        if !id.is_empty() {
+            for base in [
+                r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs",
+                r"SOFTWARE\Ubisoft\Launcher\Installs",
+            ] {
+                let key = format!(r"{base}\{id}");
+                if let Some(dir) = read_hklm_string(&key, "InstallDir") {
+                    push_dir(&mut candidate_dirs, PathBuf::from(dir));
+                }
+            }
+        }
+    }
+
+    // Fallback Ubisoft registry match by game title tokens (for .url / custom shortcuts)
+    if candidate_dirs.is_empty()
+        && (target_l.starts_with("uplay://")
+            || entry
+                .icon_path
+                .as_deref()
+                .map(|p| p.to_ascii_lowercase().contains("ubisoft"))
+                .unwrap_or(false))
+    {
+        let title_tokens = significant_tokens(&entry.title);
+        for base in [
+            r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs",
+            r"SOFTWARE\Ubisoft\Launcher\Installs",
+        ] {
+            for sub in list_hklm_subkeys(base) {
+                let key = format!(r"{base}\{sub}");
+                if let Some(dir) = read_hklm_string(&key, "InstallDir") {
+                    let dir_l = dir.to_ascii_lowercase();
+                    if !title_tokens.is_empty()
+                        && title_tokens.iter().any(|tok| dir_l.contains(tok))
+                    {
+                        push_dir(&mut candidate_dirs, PathBuf::from(dir));
+                    }
+                }
+            }
+        }
+    }
+
+    // Steam URI: steam://rungameid/<appid>
+    if let Some(id_raw) = target_l.strip_prefix("steam://rungameid/") {
+        let appid = id_raw.split(['/', '?', '&']).next().unwrap_or("").trim();
+        if !appid.is_empty() {
+            if let Some(dir) = resolve_steam_install_dir(appid) {
+                push_dir(&mut candidate_dirs, dir);
+            }
+        }
+    }
+
+    if let Some(ip) = entry.icon_path.as_deref() {
+        if !is_launcher_or_helper_exe(ip) {
+            if let Some(parent) = Path::new(ip).parent() {
+                push_dir(&mut candidate_dirs, parent.to_path_buf());
+            }
+        }
+    }
+
+    let title_tokens = significant_tokens(&entry.title);
+    for dir in &candidate_dirs {
+        if let Some(best) = find_best_icon_source_in_dir(dir, &title_tokens) {
+            return Some(best);
+        }
+    }
+    None
+}
+
+trait PathEqIgnoreCase {
+    fn eq_ignore_ascii_case_path(&self, other: &Path) -> bool;
+}
+impl PathEqIgnoreCase for PathBuf {
+    fn eq_ignore_ascii_case_path(&self, other: &Path) -> bool {
+        self.to_string_lossy()
+            .eq_ignore_ascii_case(&other.to_string_lossy())
+    }
+}
+
+fn significant_tokens(title: &str) -> Vec<String> {
+    const STOP: &[&str] = &["the", "and", "for", "edition", "game", "tom", "clancy", "clancys"];
+    title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s.len() >= 3 && !STOP.contains(&s.as_str()))
+        .collect()
+}
+
+fn resolve_steam_install_dir(appid: &str) -> Option<PathBuf> {
+    let mut roots = vec![PathBuf::from(r"C:\Program Files (x86)\Steam")];
+    if let Some(reg) = read_hklm_string(r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath") {
+        let p = PathBuf::from(reg);
+        if !roots.iter().any(|r| r.eq_ignore_ascii_case_path(&p)) {
+            roots.push(p);
+        }
+    }
+    let mut libraries: Vec<PathBuf> = Vec::new();
+    for root in &roots {
+        libraries.push(root.clone());
+        let vdf = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(&vdf) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("\"path\"") {
+                    if let Some(start) = rest.find('"') {
+                        let tail = &rest[start + 1..];
+                        if let Some(end) = tail.find('"') {
+                            let p = PathBuf::from(tail[..end].replace("\\\\", "\\"));
+                            if !libraries.iter().any(|r| r.eq_ignore_ascii_case_path(&p)) {
+                                libraries.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for lib in libraries {
+        let steamapps = lib.join("steamapps");
+        let acf = steamapps.join(format!("appmanifest_{appid}.acf"));
+        if let Ok(text) = fs::read_to_string(&acf) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("\"installdir\"") {
+                    if let Some(start) = rest.find('"') {
+                        let tail = &rest[start + 1..];
+                        if let Some(end) = tail.find('"') {
+                            let dir = steamapps.join("common").join(&tail[..end]);
+                            if dir.is_dir() {
+                                return Some(dir);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_best_icon_source_in_dir(dir: &Path, title_tokens: &[String]) -> Option<PathBuf> {
+    let mut best_ico: Option<(u64, PathBuf)> = None;
+    let mut exe_candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_file() {
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let fname = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext == "ico"
+                    && !fname.contains("unins")
+                    && !fname.contains("setup")
+                    && !fname.contains("crash")
+                    && !fname.contains("upc")
+                    && !fname.contains("uplay")
+                    && !fname.contains("battleye")
+                {
+                    let mut score = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    if title_tokens.iter().any(|tok| fname.contains(tok)) {
+                        score = score.saturating_add(500_000);
+                    }
+                    if best_ico.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                        best_ico = Some((score, p));
+                    }
+                } else if ext == "exe" && !is_launcher_or_helper_exe(&fname) {
+                    exe_candidates.push(p);
+                }
+            } else if p.is_dir() {
+                let dname = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if matches!(
+                    dname.as_str(),
+                    "support"
+                        | "redist"
+                        | "_commonredist"
+                        | "battleye"
+                        | "easyanticheat"
+                        | "directx"
+                        | "vcredist"
+                ) {
+                    continue;
+                }
+                if dname == "binaries" {
+                    let win64 = p.join("Win64");
+                    if win64.is_dir() {
+                        collect_game_exes(&win64, &mut exe_candidates);
+                    }
+                } else if matches!(dname.as_str(), "bin" | "x64" | "win64" | "game" | "release") {
+                    collect_game_exes(&p, &mut exe_candidates);
+                }
+            }
+        }
+    }
+
+    if let Some((_, ico_path)) = best_ico {
+        if try_decode_image_file(&ico_path.to_string_lossy()).is_some() {
+            return Some(ico_path);
+        }
+    }
+
+    exe_candidates.sort_by_key(|p| {
+        let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let path_l = p.to_string_lossy().to_ascii_lowercase();
+        let fname = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let shipping = if path_l.contains("win64-shipping") {
+            200_000_000
+        } else {
+            0
+        };
+        let token_hits = title_tokens
+            .iter()
+            .filter(|tok| fname.contains(tok.as_str()))
+            .count() as u64;
+        let title_bonus = token_hits.saturating_mul(120_000_000);
+        std::cmp::Reverse(sz.saturating_add(shipping).saturating_add(title_bonus))
+    });
+
+    for cand in &exe_candidates {
+        let s = cand.to_string_lossy();
+        if extract_hicon_from_binary(&s, 0).is_some() {
+            return Some(cand.clone());
+        }
+    }
+    exe_candidates.into_iter().next()
+}
+
+fn collect_game_exes(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("exe"))
+                    .unwrap_or(false)
+            {
+                let fname = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !is_launcher_or_helper_exe(&fname) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+}
+
 fn extract_icon_rgba(entry: &GameEntry) -> Option<RgbaImage> {
+    let icon_is_launcher = entry
+        .icon_path
+        .as_deref()
+        .map(is_launcher_or_helper_exe)
+        .unwrap_or(false);
+
+    // 1. Direct non-launcher icon_path (custom PNG/ICO or resolved game .exe)
     if let Some(icon_path) = entry.icon_path.as_deref() {
-        if !icon_path.is_empty() && Path::new(icon_path).exists() {
+        if !icon_path.is_empty() && !icon_is_launcher && Path::new(icon_path).exists() {
             if let Some(img) = try_decode_image_file(icon_path) {
                 return Some(img);
             }
@@ -81,6 +448,21 @@ fn extract_icon_rgba(entry: &GameEntry) -> Option<RgbaImage> {
         }
     }
 
+    // 2. Improved install_dir resolver (fixes Ubisoft Connect / Steam / Epic / EA URI games)
+    if let Some(resolved) = resolve_game_icon_source(entry) {
+        let s = resolved.to_string_lossy();
+        if let Some(img) = try_decode_image_file(&s) {
+            return Some(img);
+        }
+        if let Some(img) = extract_hicon_from_binary(&s, 0) {
+            return Some(img);
+        }
+        if let Some(img) = extract_via_shell_get_file_info(&s) {
+            return Some(img);
+        }
+    }
+
+    // 3. Non-URI target executable
     if !entry.is_uri && Path::new(&entry.target).exists() {
         if let Some(img) = try_decode_image_file(&entry.target) {
             return Some(img);
@@ -90,6 +472,15 @@ fn extract_icon_rgba(entry: &GameEntry) -> Option<RgbaImage> {
         }
         if let Some(img) = extract_via_shell_get_file_info(&entry.target) {
             return Some(img);
+        }
+    }
+
+    // 4. Last resort: original icon_path even if it was a launcher exe
+    if let Some(icon_path) = entry.icon_path.as_deref() {
+        if !icon_path.is_empty() && Path::new(icon_path).exists() {
+            if let Some(img) = extract_hicon_from_binary(icon_path, entry.icon_index) {
+                return Some(img);
+            }
         }
     }
 
