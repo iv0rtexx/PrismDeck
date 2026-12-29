@@ -26,7 +26,7 @@
 
 It combines a flicker-free transparent OpenGL overlay (`eframe`/`egui` + `glow`) with a custom **GLSL 330 core SDF liquid-glass refraction shader**, **`~0%` idle GPU/CPU** (true `SW_HIDE` when closed), single-instance protection, portable JSON storage, and deep Win32 integration.
 
-> **Beta Notice:** PrismDeck is currently in **public beta** (`v1.3.0-beta.1`). Core launching, liquid-glass rendering, multi-store scanning, and playtime tracking are stable and actively refined — please open an issue if you spot any edge-case bugs!
+> **Beta Notice:** PrismDeck is currently in **public beta** (`v1.3.0-beta.2`). Core launching, liquid-glass rendering, multi-store scanning, and playtime tracking are stable and actively refined — please open an issue if you spot any edge-case bugs!
 
 ---
 
@@ -115,7 +115,7 @@ PrismDeck is **100% local, offline, and open source** — zero network requests,
 | Version | Compiler | VirusTotal Result | Details |
 | --- | --- | --- | --- |
 | **`v1.2.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050)** | **Microsoft Defender: Clean** · **CrowdStrike: Clean** · Tags: `peexe`, `64bits` only *(2 low-confidence heuristics: Bkav Pro, SecureAge)* |
-| **`v1.3.0-beta.1`** | GitHub Actions MSVC | [Lookup SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/b9c681baf0f0c0d1cfc120690995a8650aa67e80ce02ea42b0cf4950af70e54e) | SHA-256: `b9c681baf0f0c0d1cfc120690995a8650aa67e80ce02ea42b0cf4950af70e54e` |
+| **`v1.3.0-beta.2`** | GitHub Actions MSVC | [Lookup SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31) | Native `rc.exe` 9-size icon + `VERSIONINFO` · SHA-256: `e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31` |
 
 Verify any download locally in PowerShell:
 ```powershell
