@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ziadar/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/ziadar/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
-  <a href="https://github.com/ziadar/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/ziadar/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
+  <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
+  <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust" />
   <img src="https://img.shields.io/badge/GPU%20shader-GLSL%20330-A855F7?style=flat-square" alt="GLSL 330" />
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ziadar/PrismDeck/releases/latest"><strong>Download PrismDeck.exe</strong></a> ·
+  <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><strong>Download PrismDeck.exe</strong></a> ·
   <a href="#highlights">Features</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#building-from-source">Build</a> ·
@@ -122,9 +122,20 @@ Push a tag like `v1.0.0` to trigger [`.github/workflows/release.yml`](.github/wo
 └── README.md
 ```
 
-## Privacy
+## Security & Verification
 
-PrismDeck is **100% local and offline**. It makes zero network requests, collects no telemetry, and stores everything beside the executable (`games.json`, `games.json.bak`, and `icon_cache/`).
+PrismDeck is **100% local, offline, and open source** — you can audit every line of Rust or compile it yourself from source. It makes zero network requests, collects no telemetry, and stores everything beside the executable (`games.json`, `games.json.bak`, and `icon_cache/`).
+
+To verify a downloaded `PrismDeck.exe`:
+
+```powershell
+Get-FileHash .\PrismDeck.exe -Algorithm SHA256
+```
+
+- **Current `v1.1.0` local build SHA-256:** `914d1aa661e641db38062b8b3c386f234ff4790765a3afedd513ff29e4245cfc`
+- **VirusTotal Lookup:** https://www.virustotal.com/gui/file/914d1aa661e641db38062b8b3c386f234ff4790765a3afedd513ff29e4245cfc
+
+*(Note: Unsigned Rust binaries can occasionally trigger heuristic false positives in some AV engines. If a future CI MSVC rebuild replaces the release asset, compare against the attached `SHA256SUMS.txt` on the release page.)*
 
 ## License
 
