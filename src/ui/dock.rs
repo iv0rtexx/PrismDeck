@@ -487,28 +487,45 @@ impl PrismDeckApp {
         // Smooth mouse-wheel + clickable chevron scroll overflow so large libraries
         // NEVER stretch or ruin the compact Dynamic Island pill shape!
         let max_len = if vertical { MAX_PILL_VERT_LEN } else { MAX_PILL_HORIZ_LEN };
-        let overflows = total_span > (max_len - dock_pad * 2.0);
+        let overflows = total_span > (max_len - dock_pad * 2.0)
+            || total_span > (if vertical { pill.height() } else { pill.width() } - dock_pad * 2.0 + 2.0);
         let side_pad = if overflows { 32.0_f32.max(dock_pad) } else { dock_pad };
         let inner_avail = (if vertical { pill.height() } else { pill.width() } - side_pad * 2.0).max(60.0);
         let max_scroll = if overflows { (total_span - inner_avail).max(0.0) } else { 0.0 };
 
         if max_scroll > 1.0 && !menu_open {
-            if let Some(p) = local_ptr {
-                if pill.expand(20.0).contains(p) {
-                    let (raw_sd, smooth_sd) =
-                        ui.input(|i| (i.raw_scroll_delta, i.smooth_scroll_delta));
-                    let sd = if raw_sd.length_sq() > 0.01 {
-                        raw_sd
-                    } else {
-                        smooth_sd
-                    };
-                    let delta = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
-                    if delta.abs() > 0.1 {
-                        self.scroll_target =
-                            (self.scroll_target - delta * 1.45).clamp(0.0, max_scroll);
-                        needs_anim = true;
-                        ctx.request_repaint();
+            let over_pill = local_ptr
+                .map(|p| pill.expand(24.0).contains(p))
+                .unwrap_or_else(|| self.cursor_inside_local.load(Ordering::Relaxed));
+            if over_pill {
+                let wheel_px: f32 = ui.input(|i| {
+                    let mut acc = 0.0_f32;
+                    for ev in &i.events {
+                        if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                            let d = if delta.y.abs() >= delta.x.abs() { delta.y } else { delta.x };
+                            acc += match unit {
+                                egui::MouseWheelUnit::Line => d * icon_step * 1.15,
+                                egui::MouseWheelUnit::Page => d * inner_avail * 0.75,
+                                egui::MouseWheelUnit::Point => d * 1.5,
+                            };
+                        }
                     }
+                    if acc.abs() > 0.1 {
+                        acc
+                    } else {
+                        let sd = if i.raw_scroll_delta.length_sq() > 0.01 {
+                            i.raw_scroll_delta
+                        } else {
+                            i.smooth_scroll_delta
+                        };
+                        let d = if sd.y.abs() >= sd.x.abs() { sd.y } else { sd.x };
+                        d * 1.5
+                    }
+                });
+                if wheel_px.abs() > 0.1 {
+                    self.scroll_target = (self.scroll_target - wheel_px).clamp(0.0, max_scroll);
+                    needs_anim = true;
+                    ctx.request_repaint();
                 }
             }
         }

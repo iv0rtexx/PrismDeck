@@ -248,6 +248,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) discord_app_id_buf: String,
     pub(crate) auto_hide_leave_since: Option<Instant>,
     pub(crate) was_focused: bool,
+    pub(crate) now_playing_rect: Option<Rect>,
 }
 
 impl PrismDeckApp {
@@ -561,6 +562,7 @@ impl PrismDeckApp {
             discord_app_id_buf,
             auto_hide_leave_since: None,
             was_focused: true,
+            now_playing_rect: None,
         }
     }
 
@@ -1211,12 +1213,15 @@ impl PrismDeckApp {
             };
         }
 
+        let icon_step = (self.config.appearance.icon_size + self.config.appearance.icon_gap)
+            .clamp(40.0, 84.0);
+        let dock_pad = self.config.appearance.dock_padding.clamp(8.0, 32.0);
         let games = self.visible_games().len();
         let launchers = self
             .config
             .entries
             .iter()
-            .filter(|e| e.category == EntryCategory::Launcher)
+            .filter(|e| e.category.is_utility())
             .count();
 
         if games == 0 && launchers == 0 {
@@ -1230,11 +1235,12 @@ impl PrismDeckApp {
         }
 
         let g_len = if games > 0 {
-            games as f32 * ICON_STEP
+            games as f32 * icon_step
         } else {
             34.0
         };
-        let l_len = launchers as f32 * ICON_STEP;
+        let l_len = launchers as f32 * icon_step;
+        let _ = dock_pad;
         let div_len = if launchers > 0 { DIVIDER_SPAN } else { 0.0 };
         let roulette_len = if games >= 2 { ACTION_BTN_SPAN } else { 0.0 };
         let add_len = ACTION_BTN_SPAN;
@@ -1592,7 +1598,7 @@ impl PrismDeckApp {
     pub(crate) fn sync_passthrough(&mut self, _ctx: &Context) {
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
-        let active = if self.entry_menu.is_some()
+        let mut active = if self.entry_menu.is_some()
             || self.dock_menu_pos.is_some()
             || self.scan_picker.is_some()
             || self.playtime_dashboard_open
@@ -1602,6 +1608,11 @@ impl PrismDeckApp {
         } else {
             pill.expand(18.0)
         };
+        if let Some(np_rect) = self.now_playing_rect {
+            if !self.running_ids_cache.is_empty() {
+                active = active.union(np_rect.expand(12.0));
+            }
+        }
 
         let visible_interactive = self.is_open || self.opacity > 0.02;
         if let Ok(mut s) = self.shared.lock() {

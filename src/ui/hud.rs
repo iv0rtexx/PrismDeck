@@ -405,7 +405,7 @@ impl PrismDeckApp {
                     }
 
                     if let Some((ref id, ref title, ref exe_opt, elapsed)) = active_running.first() {
-                        Frame::new()
+                        let np_resp = Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 218))
                             .stroke(Stroke::new(
                                 1.0_f32,
@@ -536,6 +536,9 @@ impl PrismDeckApp {
                                     }
                                 });
                             });
+                        self.now_playing_rect = Some(np_resp.response.rect);
+                    } else {
+                        self.now_playing_rect = None;
                     }
                 });
             });
