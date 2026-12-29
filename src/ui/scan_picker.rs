@@ -226,6 +226,7 @@ impl PrismDeckApp {
                     continue;
                 }
                 let mut entry = cand.entry;
+                crate::auto_categorize::categorize_new_entry(&mut entry);
                 let extracted = icons::load_or_extract_icon(&entry);
                 entry.accent_rgb = extracted.accent;
                 let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);

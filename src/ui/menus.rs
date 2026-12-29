@@ -247,20 +247,32 @@ impl PrismDeckApp {
                                             );
                                         });
                                     }
-                                    if let Some(rm) = remove_col {
-                                        self.config
-                                            .collections
-                                            .retain(|c| !c.eq_ignore_ascii_case(&rm));
-                                        if self
-                                            .active_tag
-                                            .as_deref()
-                                            .map(|a| a.eq_ignore_ascii_case(&rm))
-                                            .unwrap_or(false)
-                                        {
-                                            self.set_active_collection(None);
-                                        } else {
-                                            let _ = save_config(&self.config);
+                                        if let Some(rm) = remove_col {
+                                            self.config
+                                                .collections
+                                                .retain(|c| !c.eq_ignore_ascii_case(&rm));
+                                            if self
+                                                .active_tag
+                                                .as_deref()
+                                                .map(|a| a.eq_ignore_ascii_case(&rm))
+                                                .unwrap_or(false)
+                                            {
+                                                self.set_active_collection(None);
+                                            } else {
+                                                let _ = save_config(&self.config);
+                                            }
+                                            ctx.request_repaint();
                                         }
+                                    glass_divider(ui);
+                                    if menu_row(
+                                        ui,
+                                        lang,
+                                        &tr(lang, "Auto-Categorize Library", "تصنيف المكتبة تلقائياً"),
+                                        &tr(lang, "Offline", "محلي"),
+                                        style.scan_accent,
+                                    ) {
+                                        self.auto_categorize_library();
+                                        menu_btn_clicked = true;
                                         ctx.request_repaint();
                                     }
                                     return;
@@ -1900,16 +1912,19 @@ impl PrismDeckApp {
                                 if !quick_cols.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
                                         for col in &quick_cols {
-                                            let active = entry
-                                                .tag
-                                                .as_deref()
-                                                .map(|t| t.eq_ignore_ascii_case(col))
-                                                .unwrap_or(false);
-                                            if side_chip(ui, col, active, 96.0) {
-                                                entry.tag = if active { None } else { Some(col.clone()) };
+                                            let active = entry.matches_collection(col);
+                                            if side_chip(ui, col, active, 100.0) {
+                                                let mut next_tags = entry.effective_tags();
+                                                if active {
+                                                    next_tags.retain(|t| !t.eq_ignore_ascii_case(col));
+                                                } else {
+                                                    next_tags.push(col.clone());
+                                                }
+                                                entry.tag = next_tags.first().cloned();
+                                                entry.tags = next_tags;
+                                                entry.manual_tags = true;
                                                 dirty = true;
                                                 menu_btn_clicked = true;
-                                                keep_open = false;
                                             }
                                         }
                                     });
@@ -1926,30 +1941,37 @@ impl PrismDeckApp {
                                     te.request_focus();
                                 }
                                 ui.horizontal(|ui| {
-                                    if ui.button(tr(lang, "Save", "حفظ")).clicked()
+                                    if ui.button(tr(lang, "Add", "إضافة")).clicked()
                                         || ui.input(|i| i.key_pressed(egui::Key::Enter))
                                     {
                                         let val = menu.input_buf.trim();
-                                        entry.tag = if val.is_empty() {
-                                            None
-                                        } else {
+                                        if !val.is_empty() {
                                             let s = val.to_string();
+                                            let mut next_tags = entry.effective_tags();
+                                            if !next_tags.iter().any(|t| t.eq_ignore_ascii_case(&s)) {
+                                                next_tags.push(s.clone());
+                                            }
+                                            entry.tag = next_tags.first().cloned();
+                                            entry.tags = next_tags;
+                                            entry.manual_tags = true;
                                             if !self
                                                 .config
                                                 .collections
                                                 .iter()
                                                 .any(|c| c.eq_ignore_ascii_case(&s))
                                             {
-                                                self.config.collections.push(s.clone());
+                                                self.config.collections.push(s);
                                             }
-                                            Some(s)
-                                        };
-                                        dirty = true;
+                                            menu.input_buf.clear();
+                                            dirty = true;
+                                        }
                                         menu_btn_clicked = true;
                                         keep_open = false;
                                     }
                                     if ui.button(tr(lang, "Clear", "مسح")).clicked() {
                                         entry.tag = None;
+                                        entry.tags.clear();
+                                        entry.manual_tags = false;
                                         dirty = true;
                                         menu_btn_clicked = true;
                                         keep_open = false;

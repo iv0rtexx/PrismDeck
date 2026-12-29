@@ -148,6 +148,9 @@ pub(crate) struct PrismDeckApp {
     pub(crate) pending_export_backup: bool,
     pub(crate) pending_import_backup: bool,
     pub(crate) pending_cli_launch: Option<String>,
+    pub(crate) collections_pill_anim: f32,
+    pub(crate) collections_pill_reveal_until: Option<Instant>,
+    pub(crate) collections_pill_hovered: bool,
 
     // Toggle-only visibility state
     pub(crate) dock_edge: DockEdge,
@@ -428,6 +431,9 @@ impl PrismDeckApp {
             pending_export_backup: false,
             pending_import_backup: false,
             pending_cli_launch: initial_cli_launch,
+            collections_pill_anim: 0.0,
+            collections_pill_reveal_until: None,
+            collections_pill_hovered: false,
             dock_edge: edge,
             is_open: true,
             window_hidden: false,
@@ -629,6 +635,7 @@ impl PrismDeckApp {
         let Some(mut entry) = resolve_dropped_path(path) else {
             return false;
         };
+        crate::auto_categorize::categorize_new_entry(&mut entry);
         let extracted = icons::load_or_extract_icon(&entry);
         entry.accent_rgb = extracted.accent;
         let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
@@ -636,6 +643,28 @@ impl PrismDeckApp {
         self.config.entries.push(entry);
         let _ = save_config(&self.config);
         true
+    }
+
+    pub(crate) fn auto_categorize_library(&mut self) {
+        let updated = crate::auto_categorize::categorize_library(&mut self.config.entries);
+        if updated > 0 {
+            let _ = save_config(&self.config);
+        }
+        let lang = self.config.language;
+        let msg = if updated > 0 {
+            i18n::tr(
+                lang,
+                &format!("Auto-categorized {updated} game{}", if updated == 1 { "" } else { "s" }),
+                &format!("تم تصنيف {updated} لعبة تلقائياً"),
+            )
+        } else {
+            i18n::tr(
+                lang,
+                "All games already categorized",
+                "جميع الألعاب مصنّفة بالفعل",
+            )
+        };
+        self.toast = Some((msg, Instant::now()));
     }
 
     pub(crate) fn open_file_browser(&mut self, ctx: &Context) {
@@ -772,11 +801,7 @@ impl PrismDeckApp {
             .iter()
             .filter(|e| e.category == EntryCategory::Game)
             .filter(|e| match self.active_tag.as_deref() {
-                Some(t) => e
-                    .tag
-                    .as_deref()
-                    .map(|et| et.eq_ignore_ascii_case(t))
-                    .unwrap_or(false),
+                Some(t) => e.matches_collection(t),
                 None => true,
             })
             .filter(|e| q.is_empty() || e.title.to_ascii_lowercase().contains(&q))
@@ -794,15 +819,18 @@ impl PrismDeckApp {
         }
         for e in &self.config.entries {
             if e.category == EntryCategory::Game {
-                if let Some(ref t) = e.tag {
-                    let trimmed = t.trim();
-                    if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
-                        out.push(trimmed.to_string());
+                for t in e.effective_tags() {
+                    if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&t)) {
+                        out.push(t);
                     }
                 }
             }
         }
         out
+    }
+
+    pub(crate) fn reveal_collections_pill(&mut self) {
+        self.collections_pill_reveal_until = Some(Instant::now() + Duration::from_millis(2500));
     }
 
     pub(crate) fn set_active_collection(&mut self, tag: Option<String>) {
@@ -838,6 +866,7 @@ impl PrismDeckApp {
             Some(tags[next_idx - 1].clone())
         };
         self.set_active_collection(next_tag);
+        self.reveal_collections_pill();
     }
 
     pub(crate) fn start_roulette(&mut self) {
@@ -1241,6 +1270,9 @@ impl PrismDeckApp {
             self.aura_target_str = 0.0;
             self.search_query.clear();
             self.dragging_anchor = false;
+            self.collections_pill_anim = 0.0;
+            self.collections_pill_reveal_until = None;
+            self.collections_pill_hovered = false;
         }
     }
 
@@ -1382,8 +1414,16 @@ impl PrismDeckApp {
         let active =
             if self.entry_menu.is_some() || self.dock_menu_pos.is_some() || self.scan_picker.is_some() {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h))
+            } else if self.collections_pill_anim > 0.05 {
+                let mut r = pill.expand(22.0);
+                match self.dock_edge {
+                    DockEdge::Bottom => r.min.y = (r.min.y - 46.0).max(0.0),
+                    DockEdge::Left => r.max.x = (r.max.x + 150.0).min(vp_w),
+                    DockEdge::Right => r.min.x = (r.min.x - 150.0).max(0.0),
+                }
+                r
             } else {
-                pill.expand(18.0)
+                pill.expand(22.0)
             };
 
         let visible_interactive = self.is_open || self.opacity > 0.02;
@@ -1788,10 +1828,12 @@ impl eframe::App for PrismDeckApp {
             } else if let Some(slot) = ctrl_num_slot {
                 if slot == 0 {
                     self.set_active_collection(None);
+                    self.reveal_collections_pill();
                 } else {
                     let tags = self.unique_tags();
                     if let Some(tag) = tags.get(slot - 1) {
                         self.set_active_collection(Some(tag.clone()));
+                        self.reveal_collections_pill();
                     }
                 }
             } else if enter_launch {
@@ -1881,6 +1923,8 @@ impl eframe::App for PrismDeckApp {
         } else if self.dock_menu_pos.is_some() {
             self.draw_dock_menu(ctx);
         } else if self.is_open && self.opacity > 0.5 && self.launching.is_none() {
+            let pill_anim = self.draw_collections_pill(ctx, dt);
+            menu_anim |= pill_anim;
             self.draw_auxiliary_strips(ctx);
         }
 

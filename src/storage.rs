@@ -36,6 +36,10 @@ pub struct GameEntry {
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub manual_tags: bool,
+    #[serde(default)]
     pub run_as_admin: bool,
     #[serde(default)]
     pub high_priority: bool,
@@ -59,6 +63,41 @@ pub struct GameEntry {
     pub last_played_unix: Option<u64>,
     #[serde(default)]
     pub launch_count: u64,
+}
+
+impl GameEntry {
+    /// Returns all categories/tags associated with this entry (merges multi-tag `tags`
+    /// with the legacy single `tag` field for full backward compatibility).
+    pub fn effective_tags(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for t in &self.tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        if let Some(ref legacy) = self.tag {
+            let trimmed = legacy.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    /// Returns `true` if this entry belongs to `collection` (case-insensitive).
+    pub fn matches_collection(&self, collection: &str) -> bool {
+        let needle = collection.trim();
+        if needle.is_empty() {
+            return true;
+        }
+        self.tags.iter().any(|t| t.trim().eq_ignore_ascii_case(needle))
+            || self
+                .tag
+                .as_deref()
+                .map(|t| t.trim().eq_ignore_ascii_case(needle))
+                .unwrap_or(false)
+    }
 }
 
 fn default_accent() -> [u8; 3] {
@@ -302,9 +341,11 @@ pub struct AppConfig {
 
 fn default_collections() -> Vec<String> {
     vec![
-        "Competitive".to_string(),
+        "Shooter".to_string(),
         "Co-op".to_string(),
-        "Singleplayer".to_string(),
+        "Offline / Story".to_string(),
+        "Competitive".to_string(),
+        "Sports & Racing".to_string(),
     ]
 }
 

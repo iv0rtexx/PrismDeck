@@ -21,6 +21,79 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl PrismDeckApp {
+    pub(crate) fn paint_glass_pill_shader(
+        &self,
+        ui: &mut egui::Ui,
+        pill: Rect,
+        radius: f32,
+        opacity: f32,
+        local_ptr: Option<Pos2>,
+    ) {
+        let (vp_w, vp_h) = self.vp_size();
+        let (cursor_local, cursor_active) = match local_ptr {
+            Some(p) if pill.expand(24.0).contains(p) => ([p.x, p.y], 1.0),
+            Some(p) => ([p.x, p.y], 0.0),
+            None => ([pill.center().x, pill.center().y], 0.0),
+        };
+        let backdrop_subrect = {
+            let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+            match (
+                window_rect_physical(hwnd),
+                self.backdrop_slot.lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
+                }),
+            ) {
+                (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => [
+                    (wrc.0 - bx) as f32 / bw as f32,
+                    (wrc.1 - by) as f32 / bh as f32,
+                    (wrc.2 - wrc.0).max(1) as f32 / bw as f32,
+                    (wrc.3 - wrc.1).max(1) as f32 / bh as f32,
+                ],
+                _ => [0.0, 0.0, 1.0, 1.0],
+            }
+        };
+        let theme = self.config.glass_theme;
+        let tint_rgb = theme.rgb(self.config.glass_custom_hue);
+        let tint_amount = match theme {
+            GlassTheme::Adaptive => self.config.glass_tint * 0.25,
+            GlassTheme::Aurora => self.config.glass_tint.max(0.45),
+            _ => self.config.glass_tint,
+        };
+        let uniforms = GlassUniforms {
+            rect: pill,
+            radius: radius.min(pill.width().min(pill.height()) * 0.49),
+            opacity,
+            time: self.app_start.elapsed().as_secs_f32(),
+            cursor_local,
+            cursor_active,
+            accent_rgb: self.aura_rgb,
+            accent_strength: self.aura_strength * 0.4,
+            ripple_origin: [pill.center().x, pill.center().y],
+            ripple_progress: 0.0,
+            snapped_center: 0.0,
+            backdrop_subrect,
+            tint_rgb,
+            tint_amount,
+            frost: self.config.glass_frost,
+            is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
+            aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
+        };
+        let renderer = Arc::clone(&self.glass_renderer);
+        let backdrop = Arc::clone(&self.backdrop_slot);
+        let cb = PaintCallback {
+            rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h)),
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                if let Ok(mut guard) = renderer.lock() {
+                    if let Some(ref mut r) = *guard {
+                        r.paint(painter.gl(), &info, &uniforms, &backdrop);
+                    }
+                }
+            })),
+        };
+        ui.painter().add(cb);
+    }
+
     pub(crate) fn paint_liquid_glass_shader(&self, ui: &mut egui::Ui, pill: Rect, local_ptr: Option<Pos2>) {
         let (vp_w, vp_h) = self.vp_size();
         let (accent_rgb, accent_strength) = if let Some(ref info) = self.launching {
@@ -600,6 +673,21 @@ impl PrismDeckApp {
 
         if _clip_guard_used {
             ui.set_clip_rect(prev_clip);
+        }
+
+        // Tiny glowing active-filter indicator on the inward Dock edge when a collection
+        // filter other than "All" is active and the detached floating pill is hidden.
+        if self.active_tag.is_some() && self.collections_pill_anim < 0.35 && !menu_open {
+            let dot_fade = (1.0 - (self.collections_pill_anim / 0.35).clamp(0.0, 1.0)) * self.opacity;
+            let dot_pos = match self.dock_edge {
+                DockEdge::Bottom => Pos2::new(pill.center().x, pill.min.y + 4.5),
+                DockEdge::Left => Pos2::new(pill.max.x - 4.5, pill.center().y),
+                DockEdge::Right => Pos2::new(pill.min.x + 4.5, pill.center().y),
+            };
+            let glow_col = Color32::from_rgba_unmultiplied(125, 211, 252, (95.0 * dot_fade) as u8);
+            let core_col = Color32::from_rgba_unmultiplied(186, 230, 253, (235.0 * dot_fade) as u8);
+            ui.painter().circle_filled(dot_pos, 5.2, glow_col);
+            ui.painter().circle_filled(dot_pos, 2.2, core_col);
         }
 
         // Soft glass alpha fade mask on vertical dock overflow when menu hides chevrons
