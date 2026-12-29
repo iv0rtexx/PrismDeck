@@ -2476,7 +2476,7 @@ pub(crate) mod hid_gamepad {
 
                 let mut req_len: u32 = 0;
                 let _ = (api.di_detail)(dev_info, &if_data, std::ptr::null_mut(), 0, &mut req_len, std::ptr::null_mut());
-                if req_len < 6 || req_len > 2048 {
+                if !(6..=2048).contains(&req_len) {
                     continue;
                 }
                 let mut detail_buf = vec![0u8; req_len as usize];
