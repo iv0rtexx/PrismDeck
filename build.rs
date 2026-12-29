@@ -3,6 +3,45 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn find_rc_exe() -> Option<PathBuf> {
+    // 1. Check PATH first
+    if Command::new("rc.exe")
+        .arg("/?")
+        .output()
+        .map(|o| !o.stdout.is_empty() || !o.stderr.is_empty())
+        .unwrap_or(false)
+    {
+        return Some(PathBuf::from("rc.exe"));
+    }
+
+    // 2. Scan standard Windows 10/11 SDK locations (newest version first!)
+    //    (GitHub Actions `windows-latest` runners do NOT put rc.exe on PATH by default.)
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for base in [
+        r"C:\Program Files (x86)\Windows Kits\10\bin",
+        r"C:\Program Files\Windows Kits\10\bin",
+    ] {
+        let dir = PathBuf::from(base);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let ver_dir = ent.path();
+            if !ver_dir.is_dir() {
+                continue;
+            }
+            for arch in ["x64", "x86"] {
+                let rc = ver_dir.join(arch).join("rc.exe");
+                if rc.is_file() {
+                    candidates.push(rc);
+                }
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/prismdeck.ico");
     println!("cargo:rerun-if-changed=build.rs");
@@ -15,6 +54,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let ico = manifest_dir.join("assets").join("prismdeck.ico");
     if !ico.exists() {
+        println!("cargo:warning=assets/prismdeck.ico missing; skipping icon embedding");
         return;
     }
 
@@ -22,8 +62,8 @@ fn main() {
     let rc_content = format!(
         r#"1 ICON "{ico_escaped}"
 1 VERSIONINFO
-FILEVERSION 1,3,0,1
-PRODUCTVERSION 1,3,0,1
+FILEVERSION 1,3,0,2
+PRODUCTVERSION 1,3,0,2
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -33,12 +73,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "iv0rtexx / PrismDeck (MIT Open Source)"
       VALUE "FileDescription", "PrismDeck - Native Windows 10/11 Liquid-Glass Game Dock Launcher"
-      VALUE "FileVersion", "1.3.0-beta.1"
+      VALUE "FileVersion", "1.3.0-beta.2"
       VALUE "InternalName", "PrismDeck"
       VALUE "LegalCopyright", "Copyright (c) 2026 iv0rtexx - MIT License"
       VALUE "OriginalFilename", "PrismDeck.exe"
       VALUE "ProductName", "PrismDeck"
-      VALUE "ProductVersion", "1.3.0-beta.1"
+      VALUE "ProductVersion", "1.3.0-beta.2"
       VALUE "Comments", "https://github.com/iv0rtexx/PrismDeck"
     END
   END
@@ -51,22 +91,33 @@ END
     );
 
     let rc_path = out_dir.join("prismdeck.rc");
-    if fs::write(&rc_path, rc_content).is_err() {
+    if let Err(e) = fs::write(&rc_path, rc_content) {
+        println!("cargo:warning=Failed to write prismdeck.rc: {e}");
         return;
     }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env == "msvc" {
+        let Some(rc_exe) = find_rc_exe() else {
+            println!("cargo:warning=rc.exe not found in PATH or Windows Kits SDK; icon not embedded!");
+            return;
+        };
         let res_path = out_dir.join("prismdeck.res");
-        if Command::new("rc.exe")
+        let status = Command::new(&rc_exe)
             .args(["/nologo", "/fo"])
             .arg(&res_path)
             .arg(&rc_path)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            println!("cargo:rustc-link-arg-bins={}", res_path.display());
+            .status();
+        match status {
+            Ok(s) if s.success() => {
+                println!("cargo:rustc-link-arg-bins={}", res_path.display());
+            }
+            Ok(s) => {
+                println!("cargo:warning=rc.exe ({}) exited with {s}", rc_exe.display());
+            }
+            Err(e) => {
+                println!("cargo:warning=Failed to run rc.exe ({}): {e}", rc_exe.display());
+            }
         }
     } else if target_env == "gnu" {
         let obj_path = out_dir.join("prismdeck_res.o");

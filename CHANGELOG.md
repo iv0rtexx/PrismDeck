@@ -2,6 +2,14 @@
 
 All notable changes to **PrismDeck** are documented in this file.
 
+## [1.3.0-beta.2] - 2026-12-29
+
+### Fixed
+- **Missing EXE Icon & `VERSIONINFO` on GitHub MSVC Builds:** `build.rs` previously invoked bare `rc.exe` which is not on `PATH` on `windows-latest` runners, silently leaving CI release EXEs without icons or version metadata (`RT_GROUP_ICON=0`, `RT_VERSION=0`). `build.rs` now auto-scans `C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\rc.exe` (newest first), and `.github/workflows/release.yml` now hard-verifies both `RT_GROUP_ICON >= 1` and `RT_VERSION >= 1`.
+
+### Improved
+- **Razor-Sharp 9-Size Windows DPI Icon & Taskbar/Tray Quality:** Regenerated `assets/prismdeck.ico` with all 9 Windows DPI frames (`16, 20, 24, 32, 40, 48, 64, 128, 256`) and crisp sharpening on `16..48px`. Updated system tray icon creation to match the exact OS taskbar metric (`SM_CXSMICON`) with crisp edge sharpening, and upgraded the window/Alt-Tab icon to `256×256`.
+
 ## [1.3.0-beta.1] - 2026-12-29
 
 ### Fixed

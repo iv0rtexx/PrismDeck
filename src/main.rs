@@ -4490,7 +4490,7 @@ fn main() -> eframe::Result<()> {
         .with_taskbar(false)
         .with_resizable(false);
 
-    if let Some((w, h, rgba)) = load_brand_icon_rgba(64) {
+    if let Some((w, h, rgba)) = load_brand_icon_rgba(256) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: w, height: h });
     }
 

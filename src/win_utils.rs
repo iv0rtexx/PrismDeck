@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
     GWL_EXSTYLE, GW_HWNDNEXT, HICON, HWND_TOPMOST, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
@@ -1272,12 +1272,37 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
-/// Builds the 32x32 system tray icon from the embedded PrismDeck brand logo PNG.
+/// Builds a razor-sharp DPI-matched system tray icon from the embedded PrismDeck logo PNG,
+/// matching the exact Windows taskbar small-icon metric (`SM_CXSMICON`: 16, 20, 24, 32, ...)
+/// with subtle sharpening so the prism facets stay crisp instead of fuzzy-downscaled.
 unsafe fn create_prism_tray_icon() -> HICON {
-    let size: i32 = 32;
+    let sys_sz = GetSystemMetrics(SM_CXSMICON);
+    let size: i32 = sys_sz.clamp(16, 64);
     let mut bgra = vec![0u8; (size * size * 4) as usize];
 
-    if let Some((_, _, rgba)) = load_brand_icon_rgba(size as u32) {
+    if let Some((_, _, mut rgba)) = load_brand_icon_rgba(size as u32) {
+        if size <= 40 {
+            let w = size as usize;
+            let orig = rgba.clone();
+            let amt: f32 = if size <= 24 { 0.50 } else { 0.28 };
+            for y in 1..(w - 1) {
+                for x in 1..(w - 1) {
+                    let i = (y * w + x) * 4;
+                    if orig[i + 3] < 24 {
+                        continue;
+                    }
+                    for c in 0..3 {
+                        let avg = (orig[((y - 1) * w + x) * 4 + c] as f32
+                            + orig[((y + 1) * w + x) * 4 + c] as f32
+                            + orig[(y * w + x - 1) * 4 + c] as f32
+                            + orig[(y * w + x + 1) * 4 + c] as f32)
+                            * 0.25;
+                        let cur = orig[i + c] as f32;
+                        rgba[i + c] = (cur + (cur - avg) * amt).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
         for (i, chunk) in rgba.chunks_exact(4).enumerate() {
             let idx = i * 4;
             bgra[idx] = chunk[2];
@@ -1287,7 +1312,8 @@ unsafe fn create_prism_tray_icon() -> HICON {
         }
     }
 
-    let mask = vec![0u8; (size * size / 8) as usize];
+    let mask_stride = ((size + 31) / 32) * 4;
+    let mask = vec![0u8; (mask_stride * size) as usize];
     let hbm_color = CreateBitmap(size, size, 1, 32, Some(bgra.as_ptr().cast()));
     let hbm_mask = CreateBitmap(size, size, 1, 1, Some(mask.as_ptr().cast()));
 

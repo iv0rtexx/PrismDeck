@@ -30,6 +30,38 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Verify embedded EXE icon & VERSIONINFO
+        shell: pwsh
+        run: |
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class PeResCheck {
+              [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+              public static extern IntPtr LoadLibraryExW(string lpFileName, IntPtr hFile, uint dwFlags);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern bool FreeLibrary(IntPtr hModule);
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+              public static extern bool EnumResourceNamesW(IntPtr hModule, IntPtr lpszType, EnumProc cb, IntPtr lParam);
+              public delegate bool EnumProc(IntPtr m, IntPtr t, IntPtr n, IntPtr l);
+              public static int Count(string path, int typeId) {
+                  IntPtr h = LoadLibraryExW(path, IntPtr.Zero, 2);
+                  if (h == IntPtr.Zero) return -1;
+                  int c = 0;
+                  EnumResourceNamesW(h, (IntPtr)typeId, (m, t, n, l) => { c++; return true; }, IntPtr.Zero);
+                  FreeLibrary(h);
+                  return c;
+              }
+          }
+          "@
+          $exe = (Resolve-Path "target/release/prismdeck.exe").Path
+          $icons = [PeResCheck]::Count($exe, 14)   # RT_GROUP_ICON
+          $vers  = [PeResCheck]::Count($exe, 16)   # RT_VERSION
+          Write-Output "RT_GROUP_ICON=$icons RT_VERSION=$vers"
+          if ($icons -lt 1 -or $vers -lt 1) {
+              throw "Missing embedded PE icon or VERSIONINFO in $exe!"
+          }
+
       - name: Stage PrismDeck.exe, SHA-256 checksum, and release notes
         shell: pwsh
         run: |
