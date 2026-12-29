@@ -444,6 +444,42 @@ pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
     }
 }
 
+/// Applies or clears Windows 11 native real-time DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`)
+/// via System32 `dwmapi.dll` (`DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`).
+/// Safe no-op on Windows 10 or older builds; zero new crates, System32-only DLL load.
+pub fn apply_native_dwm_backdrop(hwnd_raw: isize, enabled: bool) {
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+    if hwnd_raw == 0 {
+        return;
+    }
+    let Some(hmod) = load_system_library(w!("dwmapi.dll")) else {
+        return;
+    };
+    unsafe {
+        if let Some(proc) = GetProcAddress(hmod, windows::core::s!("DwmSetWindowAttribute")) {
+            let set_attr: extern "system" fn(
+                HWND,
+                u32,
+                *const core::ffi::c_void,
+                u32,
+            ) -> i32 = std::mem::transmute(proc);
+            const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+            // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 1 = DWMSBT_NONE
+            let val: u32 = if enabled { 3 } else { 1 };
+            let _ = set_attr(
+                hwnd_from_isize(hwnd_raw),
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&val as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+pub fn foreground_hwnd_raw() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
 pub fn apply_stream_visibility(hwnd_raw: isize, show_in_streams: bool) {
     if hwnd_raw == 0 {
         return;
@@ -965,6 +1001,38 @@ pub fn open_releases_page() {
 }
 
 /// Lists immediate subkey names under `HKLM\<subkey_path>` (used for GOG & Ubisoft game scanners).
+pub fn read_hkcu_string(subkey_path: &str, value_name: &str) -> Option<String> {
+    unsafe {
+        let sk = HSTRING::from(subkey_path);
+        let vn = HSTRING::from(value_name);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sk.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut byte_len = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            key,
+            PCWSTR(vn.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut byte_len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(key);
+        if !ok || byte_len < 2 {
+            return None;
+        }
+        let s = utf16_z_to_string(&buf[..(byte_len as usize / 2).min(buf.len())]);
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+}
+
 pub fn hkcu_key_exists(subkey_path: &str) -> bool {
     unsafe {
         let sk = HSTRING::from(subkey_path);

@@ -492,6 +492,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_in_streams: bool,
     #[serde(default)]
+    pub native_dwm_backdrop: bool,
+    #[serde(default)]
     pub smart_monitor_summon: bool,
     #[serde(default)]
     pub auto_hide_edge: bool,
@@ -563,6 +565,7 @@ impl Default for AppConfig {
             dock_edge: DockEdge::Bottom,
             bottom_anchor: None,
             show_in_streams: true,
+            native_dwm_backdrop: false,
             smart_monitor_summon: false,
             auto_hide_edge: false,
             discord_rpc_enabled: false,

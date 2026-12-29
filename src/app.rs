@@ -77,6 +77,7 @@ pub(crate) struct SharedState {
     pub(crate) discord_rpc_enabled: bool,
     pub(crate) is_dragging: bool,
     pub(crate) overlay_open: bool,
+    pub(crate) backdrop_dirty: bool,
     pub(crate) viewport_logical: [f32; 2],
     pub(crate) interactive_rect_local: Option<[f32; 4]>,
     pub(crate) pill_rect_local: Option<[f32; 4]>,
@@ -312,6 +313,9 @@ impl PrismDeckApp {
 
         if hwnd_val != 0 {
             apply_tool_window_style(hwnd_val, config.show_in_streams);
+        if config.native_dwm_backdrop {
+            crate::win_utils::apply_native_dwm_backdrop(hwnd_val, true);
+        }
             set_window_bounds_physical(hwnd_val, wx, wy, win_w_phys, win_h_phys);
             raise_topmost(hwnd_val, false);
         }
@@ -1399,6 +1403,9 @@ impl PrismDeckApp {
         if let Ok(mut s) = self.shared.lock() {
             s.is_open = open;
             s.launched_game_focused = false;
+            if open {
+                s.backdrop_dirty = true;
+            }
         }
         if open {
             self.window_hidden = false;
@@ -2021,6 +2028,10 @@ impl eframe::App for PrismDeckApp {
                 self.ripple = None;
                 self.window_hidden = true;
                 hide_window_for_capture(self.hwnd_raw.load(Ordering::Relaxed));
+                // Invalidate cached backdrop on SW_HIDE so stale frames never reappear on next open.
+                if let Ok(mut slot) = self.backdrop_slot.lock() {
+                    *slot = None;
+                }
                 if let Ok(mut s) = self.shared.lock() {
                     s.interactive_rect_local = None;
                 }

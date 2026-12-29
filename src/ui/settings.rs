@@ -1076,6 +1076,27 @@ impl PrismDeckApp {
                 let _ = save_config(&self.config);
                 act.clicked_inside = true;
             }
+            let mut dwm_glass = self.config.native_dwm_backdrop;
+            if pill_toggle(
+                ui,
+                &mut dwm_glass,
+                &tr(
+                    lang,
+                    "Real-Time Native Glass (DWM Acrylic)",
+                    "زجاج فوري أصلي (DWM Acrylic)",
+                ),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.native_dwm_backdrop = dwm_glass;
+                crate::win_utils::apply_native_dwm_backdrop(
+                    self.hwnd_raw.load(Ordering::Relaxed),
+                    dwm_glass,
+                );
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+            }
             if self.config.auto_hide_edge {
                 align_label(
                     ui,
