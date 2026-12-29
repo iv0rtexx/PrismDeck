@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
 
-const DISCORD_CLIENT_ID: &str = "1345890123456789012";
+const DISCORD_CLIENT_ID: &str = "1587560500147781873";
 
 struct PipeState {
     pipe: Option<std::fs::File>,
