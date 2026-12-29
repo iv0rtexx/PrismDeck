@@ -115,7 +115,7 @@ PrismDeck is **100% local, offline, and open source** — zero network requests,
 | Version | Compiler | VirusTotal Result | Details |
 | --- | --- | --- | --- |
 | **`v1.2.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050)** | **Microsoft Defender: Clean** · **CrowdStrike: Clean** · Tags: `peexe`, `64bits` only *(2 low-confidence heuristics: Bkav Pro, SecureAge)* |
-| **`v1.3.0-beta.1`** | GitHub Actions MSVC | Check live SHA-256 in release notes | Auto-generated on every release tag |
+| **`v1.3.0-beta.1`** | GitHub Actions MSVC | [Lookup SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/b9c681baf0f0c0d1cfc120690995a8650aa67e80ce02ea42b0cf4950af70e54e) | SHA-256: `b9c681baf0f0c0d1cfc120690995a8650aa67e80ce02ea42b0cf4950af70e54e` |
 
 Verify any download locally in PowerShell:
 ```powershell
