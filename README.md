@@ -2,6 +2,7 @@
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
   <a href="https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf"><img src="https://img.shields.io/badge/VirusTotal-0%2F70%20(v1.3.0--beta.8%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
+  <a href="https://rustyard.store/apps/prismdeck/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Rust-GLSL%20330-orange?style=flat-square" alt="Rust + GLSL 330" />
@@ -107,6 +108,9 @@
 
 ### GitHub Release (Recommended)
 Download **`PrismDeck.exe`** from [Releases](https://github.com/iv0rtexx/PrismDeck/releases/latest) — compiled on `windows-latest` MSVC with embedded 9-size icon and `VERSIONINFO`.
+
+### Rustyard
+PrismDeck is verified and listed on [Rustyard](https://rustyard.store/apps/prismdeck/) (GitHub-attested build, `0/70` VirusTotal, checksum verification).
 
 ### Scoop
 ```powershell
