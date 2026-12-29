@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31"><img src="https://img.shields.io/badge/VirusTotal-2%2F70%20(v1.3.0--beta.2%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
+  <a href="https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428"><img src="https://img.shields.io/badge/VirusTotal-1%2F70%20(v1.3.0--beta.7%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Rust-GLSL%20330-orange?style=flat-square" alt="Rust + GLSL 330" />
@@ -129,7 +129,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **`v1.3.0-beta.7`** | GitHub Actions MSVC | [Pending scan (`5814a861...`)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428) | Fresh MSVC build (`4.75 MB`), all controllers + Arabic/RTL + GPU fixes |
+| **`v1.3.0-beta.7`** | GitHub Actions MSVC | **[`1/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428)** | Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Bkav Pro: Clean · Only `SecureAge` (`4.75 MB`) |
 | **`v1.3.0-beta.6`** | GitHub Actions MSVC | [Pending scan (`95c5d9c8...`)](https://www.virustotal.com/gui/file/95c5d9c8c284fc0499d1edfd5b573d726c2400ae1f77df8d3c85f6f52f43d497) | Fresh MSVC build (`4.71 MB`), blocking Clippy `-D warnings` green |
 | **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender: Clean · CrowdStrike: Clean · Bkav Pro: Clean · Tags: `peexe`, `64bits` |
 | **`v1.2.2`** | GitHub Actions MSVC | [`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050) | Defender: Clean · CrowdStrike: Clean · Tags: `peexe`, `64bits` |
