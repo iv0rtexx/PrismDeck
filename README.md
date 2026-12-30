@@ -229,4 +229,4 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 
 [GNU GPL-3.0](LICENSE) — modified versions distributed to others must remain open source under GPL-3.0.
 
-> Prior releases (up to `v1.4.0-beta.4`) and earlier third-party/contributor code remain available under their original [MIT License](LICENSE-MIT).
+> Prior releases (up to `v1.4.0-beta.4`) and earlier third-party/contributor code remain available under their original [MIT License](docs/LICENSE-MIT.txt).
