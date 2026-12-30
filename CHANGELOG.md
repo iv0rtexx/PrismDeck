@@ -14,6 +14,7 @@ All notable changes to **PrismDeck** are documented in this file.
 - **5 Curated Dark & Light Themes + Portable Theme Packs (`src/theme_pack.rs`):** Built-in `Obsidian Glass`, `Alabaster Light`, `Cyber Dusk`, `Nordic Slate`, and `Warm Daylight` themes plus strictly validated `<64 KB` `.prismtheme.json` Import, Export, and drag-and-drop onto the dock.
 - **Procedural In-Memory Sound Cues (`src/sound_cues.rs`):** Strictly opt-in (off by default) pure-Rust WAV cue synthesis (`Glass`, `Click`, `Chime`) with volume slider and zero external audio files.
 - **Offline Installed App Scanner (`src/scanner.rs`, `src/ui/scan_picker.rs`):** Scans Windows Start Menu shortcuts and Uninstall registry keys (strictly filtering uninstallers, runtimes, and helpers) into the Review Picker.
+- **Read-Only Playnite Importer (`src/playnite_import.rs`):** Pure-Rust, zero-dependency read-only importer for Playnite 8 (`library\games\*.json`) and Playnite 9/10/11 (`library\games.db` LiteDB BSON), supporting `{InstallDir}` expansion, Steam/Epic/Ubisoft plugin URIs, custom icons from `library\files\`, and playtime carry-over via the Review Picker.
 - **Configurable Edge Reveal Delay (`src/storage.rs`, `src/capture.rs`, `src/ui/settings.rs`):** Adjustable `0–1500 ms` hold timer (`50 ms` steps, default `250 ms`) right under Ambient Edge Auto-Hide.
 
 ### Improved & Fixed
