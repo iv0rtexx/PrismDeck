@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Rust-GLSL%20330-orange?style=flat-square" alt="Rust + GLSL 330" />
   <img src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" alt="MIT License" />
+  <a href="https://ko-fi.com/iv0rtexx"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
 </p>
 
 <h1 align="center">PrismDeck</h1>
@@ -224,6 +225,12 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
     ├── win_utils.rs                # Hotkey, tray, Jobs, mute, End Task, DPAPI & HID FFI
     └── ui/                         # dock.rs, settings.rs, menus.rs, scan_picker.rs, stats.rs, hud.rs, helpers.rs
 ```
+
+## Support
+
+PrismDeck is free and open source. If it makes your desktop cleaner, you can support development here:
+
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-ko--fi.com%2Fiv0rtexx-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/iv0rtexx)
 
 ## License
 
