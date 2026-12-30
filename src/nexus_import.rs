@@ -342,10 +342,8 @@ pub fn parse_nexus_key_values(values: &[(String, String)]) -> Vec<GameEntry> {
                             slot.icon = Some(v.as_str());
                         }
                     }
-                    "arguments" | "args" | "parameters" => {
-                        if slot.args.is_empty() {
-                            slot.args = v.as_str();
-                        }
+                    "arguments" | "args" | "parameters" if slot.args.is_empty() => {
+                        slot.args = v.as_str();
                     }
                     _ => {}
                 }
