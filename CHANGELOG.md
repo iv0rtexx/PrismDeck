@@ -4,6 +4,24 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0-beta.2] - 2026-12-30
+
+### Added
+- **Zero-Idle Glass Tiles (`src/tiles.rs`, `src/ui/hud.rs`, `src/ui/settings.rs`):** Pure Win32 `Clock & Date` (enabled by default) plus opt-in `CPU %`, `RAM %`, `GPU %`, and `Network Up/Down` pills integrated directly into the floating Liquid Glass strip, sampled strictly while the dock is visible (`0.00%` polling when hidden).
+- **Universal Running App Indicators, Live Windows DWM Hover Previews & Click-to-Focus (`src/dwm_preview.rs`, `src/ui/dock.rs`, `src/app.rs`):** 3-tier process-identity matcher tracking standard `.exe` apps, auto-updating Electron/Squirrel apps (e.g. Discord `phoenix-2.0` / `app-*`), Microsoft Store `WindowsApps` execution aliases, and UWP `ApplicationFrameHost` apps — displaying green running bars, hardware-composited Windows DWM hover thumbnails, and click-to-focus (with per-entry `allow_multi_instance` opt-out).
+- **Auto Game Mode — Eco Glass & Fullscreen Edge-Reveal Guard (`src/app.rs`, `src/liquid_glass.rs`, `src/win_utils.rs`):** Detects fullscreen 3D apps (`SHQueryUserNotificationState`), running pinned games, or heavy GPU workloads (`>70%`) and automatically switches to lightweight Eco Glass while optionally suppressing accidental screen-edge reveals mid-match (`Alt+G` and controller summon remain active).
+- **Dock Profiles & Liquid Glass Stacks (`src/storage.rs`, `src/ui/dock.rs`, `src/ui/settings.rs`, `src/ui/menus.rs`):** Lossless profile migration (`Gaming` default), instant loadout switching via Settings / `Ctrl+Alt+Left/Right` / `Ctrl+[/]` / controller `LB`/`RB`, and frosted 2×2 `EntryCategory::Stack` icon groups with floating popovers.
+- **5 Curated Dark & Light Themes + Portable Theme Packs (`src/theme_pack.rs`):** Built-in `Obsidian Glass`, `Alabaster Light`, `Cyber Dusk`, `Nordic Slate`, and `Warm Daylight` themes plus strictly validated `<64 KB` `.prismtheme.json` Import, Export, and drag-and-drop onto the dock.
+- **Procedural In-Memory Sound Cues (`src/sound_cues.rs`):** Strictly opt-in (off by default) pure-Rust WAV cue synthesis (`Glass`, `Click`, `Chime`) with volume slider and zero external audio files.
+- **Offline Installed App Scanner (`src/scanner.rs`, `src/ui/scan_picker.rs`):** Scans Windows Start Menu shortcuts and Uninstall registry keys (strictly filtering uninstallers, runtimes, and helpers) into the Review Picker.
+- **Configurable Edge Reveal Delay (`src/storage.rs`, `src/capture.rs`, `src/ui/settings.rs`):** Adjustable `0–1500 ms` hold timer (`50 ms` steps, default `250 ms`) right under Ambient Edge Auto-Hide.
+
+### Improved & Fixed
+- **Settings Menu Organization & Readability Overhaul (`src/ui/settings.rs`):** Clear muted uppercase section headers across all 5 tabs, removed top-bar `+N New` / `N Missing` noise (relocated cleanly into **Library → Scan & Auto-Detect**), stronger dark (`~84%`) & light (`~92%`) frosted scrims eliminating background text bleed, uniform `11×11` sidebar icons (`1.4px` stroke), quiet ghost secondary buttons, per-tab scroll positions, Light theme contrast fixes, and connected Arabic (`العربية`) RTL shaping.
+- **SDF-Clipped Fluent Acrylic & Zero-Idle Park Fix (`src/liquid_glass.rs`, `src/capture.rs`, `src/win_utils.rs`, `src/app.rs`):** Eliminated rectangular DWM backdrop bleed and edge streaking via `64px` capture padding + `DWMWA_EXTENDED_FRAME_BOUNDS` shadow crop + smooth `[0.002, 0.998]` UV clamping; fixed `eframe 0.31` hidden `ControlFlow::Poll` spin (`hidden_park_stage`) for true `0.000%` CPU / `0.00%` GPU hidden idle.
+- **Reliable End Task (Force Kill) & Scroll Animations (`src/win_utils.rs`, `src/ui/dock.rs`):** Fixed Force Kill across verified game subfolders and URI apps with clear feedback; upgraded all 5 `Scroll & Switch Animation` profiles with a live dock preview sweep.
+- **Startup & Parsing Robustness (`src/storage.rs`, `src/scanner.rs`, `src/main.rs`):** Fixed UTF-8 BOM parsing in `games.json`, removed startup `known_games_db` CPU spike, and fixed piped stdout panic on `--version` / `--help`.
+
 ## [1.4.0-beta.1] - 2026-12-30
 
 ### Added

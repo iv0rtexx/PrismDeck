@@ -5,6 +5,7 @@ mod auto_categorize;
 mod capture;
 mod cover_art;
 mod discord_ipc;
+mod dwm_preview;
 mod gamepad;
 mod i18n;
 mod icons;
@@ -12,7 +13,10 @@ mod liquid_glass;
 mod nexus_import;
 mod scanner;
 mod sessions;
+mod sound_cues;
 mod storage;
+mod theme_pack;
+mod tiles;
 mod ui;
 mod win_utils;
 
@@ -66,11 +70,18 @@ fn main() -> eframe::Result<()> {
     // Handle --help / --version immediately: zero network, zero disk writes, zero GUI.
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = parse_cli_action(&cli_args) {
+        use std::io::Write;
         attach_parent_console();
+        let mut out = std::io::stdout();
         match action {
-            CliAction::Version => println!("{}", version_text()),
-            CliAction::Help => println!("{}", help_text()),
+            CliAction::Version => {
+                let _ = writeln!(out, "{}", version_text());
+            }
+            CliAction::Help => {
+                let _ = writeln!(out, "{}", help_text());
+            }
         }
+        let _ = out.flush();
         return Ok(());
     }
 

@@ -242,9 +242,11 @@ impl PrismDeckApp {
                 crate::auto_categorize::categorize_new_entry(&mut entry);
                 let extracted = icons::load_or_extract_icon(&entry);
                 entry.accent_rgb = extracted.accent;
-                let tex = icons::rgba_to_texture(ctx, &entry.id, &extracted.rgba);
-                self.textures.insert(entry.id.clone(), tex);
+                let eid = entry.id.clone();
+                let tex = icons::rgba_to_texture(ctx, &eid, &extracted.rgba);
+                self.textures.insert(eid.clone(), tex);
                 self.config.entries.push(entry);
+                self.config.add_entry_to_active_profile(&eid);
                 added += 1;
             }
             let _ = save_config(&self.config);
@@ -253,8 +255,8 @@ impl PrismDeckApp {
                 self.toast = Some((
                     tr(
                         lang,
-                        &format!("Added {added} selected game{suffix}!"),
-                        &format!("تمت إضافة {added} لعبة!"),
+                        &format!("Added {added} selected item{suffix}!"),
+                        &format!("تمت إضافة {added} عنصر!"),
                     ),
                     Instant::now(),
                 ));

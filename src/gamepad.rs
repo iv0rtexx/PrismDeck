@@ -35,6 +35,8 @@ pub enum GamepadAction {
     Launch,
     Close,
     Roulette,
+    PrevProfile,
+    NextProfile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,6 +592,14 @@ pub(crate) fn start_gamepad_thread(
                     }
                     if (pressed & BTN_NORTH) != 0 {
                         emit.push(GamepadAction::Roulette);
+                    }
+                    // LB / RB switch Dock Profiles while open (only when not part of summon chord)
+                    if !chord {
+                        if (pressed & BTN_LB) != 0 && (btn & BTN_RB) == 0 {
+                            emit.push(GamepadAction::PrevProfile);
+                        } else if (pressed & BTN_RB) != 0 && (btn & BTN_LB) == 0 {
+                            emit.push(GamepadAction::NextProfile);
+                        }
                     }
                 }
 

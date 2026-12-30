@@ -88,7 +88,18 @@ impl PrismDeckApp {
 
         let mut remove_id: Option<String> = None;
         let mut reorder_dir: Option<isize> = None;
+        let mut move_to_stack_op: Option<(String, String)> = None;
+        let mut toggle_profile_id: Option<String> = None;
         let mut dirty = false;
+        let available_stacks: Vec<(String, String)> = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category.is_stack() && e.id != menu.entry_id)
+            .map(|e| (e.id.clone(), e.title.clone()))
+            .collect();
+        let multi_profile = self.config.profiles.len() > 1;
+        let active_profile_name = self.config.active_profile.clone();
 
         let eased = ease_out_cubic(self.entry_menu_anim.clamp(0.0, 1.0));
         let (pivot, base_anchor) = self.menu_anchor(menu.pos);
@@ -99,7 +110,8 @@ impl PrismDeckApp {
         let vertical = is_vertical_edge(self.dock_edge);
 
         let mut launch_now_id: Option<String> = None;
-        let is_running = self.running_ids_cache.contains(&menu.entry_id);
+        let is_running = self.running_ids_cache.contains(&menu.entry_id)
+            || self.running_windows.matched_by_entry.contains_key(&menu.entry_id);
         let hwnd_owner = self.hwnd_raw.load(Ordering::Relaxed);
         let local_ptr = ctx.input(|i| i.pointer.hover_pos());
         let is_frost = self.config.glass_theme == GlassTheme::Frost;
@@ -199,53 +211,79 @@ impl PrismDeckApp {
                                         .tracked_process
                                         .clone()
                                         .or_else(|| entry.exe_name.clone());
-                                    if let Some(exe) = kill_target {
-                                        let confirming = self.confirm_kill_id.as_deref()
-                                            == Some(entry.id.as_str());
-                                        let kill_lbl = if confirming {
-                                            tr(lang, "Confirm Kill?", "تأكيد الإنهاء؟")
-                                        } else {
-                                            tr(lang, "Force Kill", "إنهاء إجباري")
-                                        };
-                                        let kill_hint = if confirming {
-                                            tr(lang, "Click again", "انقر مجدداً")
-                                        } else {
-                                            tr(lang, "Running", "يعمل")
-                                        };
-                                        if menu_row_icon(
-                                            ui,
-                                            lang,
-                                            MenuIcon::Kill,
-                                            &kill_lbl,
-                                            &kill_hint,
-                                            Color32::from_rgb(248, 113, 113),
-                                            true,
-                                            false,
-                                        ) {
-                                            if confirming {
-                                                let outcome =
-                                                    crate::app::force_kill_entry_in_sessions(
-                                                        &self.sessions,
-                                                        &entry.id,
-                                                        Some(&exe),
-                                                    );
-                                                if outcome == crate::win_utils::KillOutcome::AccessDenied {
-                                                    self.toast = Some((
+                                    let confirming = self.confirm_kill_id.as_deref()
+                                        == Some(entry.id.as_str());
+                                    let kill_lbl = if confirming {
+                                        tr(lang, "Confirm End Task?", "تأكيد الإنهاء؟")
+                                    } else {
+                                        tr(lang, "Force Kill (End Task)", "إنهاء إجباري")
+                                    };
+                                    let kill_hint = if confirming {
+                                        tr(lang, "Click again", "انقر مجدداً")
+                                    } else {
+                                        tr(lang, "Running", "يعمل")
+                                    };
+                                    if menu_row_icon(
+                                        ui,
+                                        lang,
+                                        MenuIcon::Kill,
+                                        &kill_lbl,
+                                        &kill_hint,
+                                        Color32::from_rgb(248, 113, 113),
+                                        true,
+                                        false,
+                                    ) {
+                                        if confirming {
+                                            let outcome = crate::app::force_kill_entry_in_sessions(
+                                                &self.sessions,
+                                                &self.shared,
+                                                Some(entry),
+                                                &entry.id,
+                                                kill_target.as_deref(),
+                                            );
+                                            if matches!(
+                                                outcome,
+                                                crate::win_utils::KillOutcome::Killed(_)
+                                            ) {
+                                                self.running_ids_cache.remove(&entry.id);
+                                                self.session_unix_cache.remove(&entry.id);
+                                                self.muted_entry_ids.remove(&entry.id);
+                                            }
+                                            let toast_msg = match outcome {
+                                                crate::win_utils::KillOutcome::Killed(n) => {
+                                                    if n > 1 {
                                                         tr(
                                                             lang,
-                                                            "Cannot terminate (game requires Administrator)",
-                                                            "تعذّر الإنهاء (اللعبة تعمل كمسؤول)",
-                                                        ),
-                                                        Instant::now(),
-                                                    ));
+                                                            &format!("Ended {} ({n} processes)", entry.title),
+                                                            &format!("تم إنهاء {} ({n} عمليات)", entry.title),
+                                                        )
+                                                    } else {
+                                                        tr(
+                                                            lang,
+                                                            &format!("Ended {}", entry.title),
+                                                            &format!("تم إنهاء {}", entry.title),
+                                                        )
+                                                    }
                                                 }
-                                                self.confirm_kill_id = None;
-                                                keep_open = false;
-                                            } else {
-                                                self.confirm_kill_id = Some(entry.id.clone());
-                                            }
-                                            menu_btn_clicked = true;
+                                                crate::win_utils::KillOutcome::AccessDenied => tr(
+                                                    lang,
+                                                    "Cannot end task (running as Administrator or anti-cheat protected)",
+                                                    "تعذّر الإنهاء (اللعبة تعمل كمسؤول أو محمية بمضاد غش)",
+                                                ),
+                                                crate::win_utils::KillOutcome::NotFound => tr(
+                                                    lang,
+                                                    &format!("No matching process found for {} — set Process Name in Options", entry.title),
+                                                    &format!("لم يُعثر على عملية مطابقة لـ {} — حدّد اسم العملية في الخيارات", entry.title),
+                                                ),
+                                            };
+                                            self.toast = Some((toast_msg, Instant::now()));
+                                            self.confirm_kill_id = None;
+                                            keep_open = false;
+                                        } else {
+                                            self.confirm_kill_id = Some(entry.id.clone());
                                         }
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
                                     }
                                 } else if !entry.category.is_separator() {
                                     let open_lbl = match entry.category {
@@ -313,6 +351,46 @@ impl PrismDeckApp {
                                     dirty = true;
                                     menu_btn_clicked = true;
                                     keep_open = false;
+                                }
+                                if !entry.category.is_separator()
+                                    && !entry.category.is_stack()
+                                    && !available_stacks.is_empty()
+                                {
+                                    for (sid, sname) in &available_stacks {
+                                        if menu_row(
+                                            ui,
+                                            lang,
+                                            &tr(
+                                                lang,
+                                                &format!("Move to Stack: {sname}"),
+                                                &format!("نقل إلى المجموعة: {sname}"),
+                                            ),
+                                            "",
+                                            Color32::from_rgb(168, 218, 255),
+                                        ) {
+                                            move_to_stack_op =
+                                                Some((entry.id.clone(), sid.clone()));
+                                            menu_btn_clicked = true;
+                                            keep_open = false;
+                                        }
+                                    }
+                                }
+                                if multi_profile && !entry.category.is_separator() {
+                                    if menu_row(
+                                        ui,
+                                        lang,
+                                        &tr(
+                                            lang,
+                                            &format!("Hide from Profile ({active_profile_name})"),
+                                            &format!("إخفاء من الملف ({active_profile_name})"),
+                                        ),
+                                        "",
+                                        Color32::from_rgb(203, 213, 225),
+                                    ) {
+                                        toggle_profile_id = Some(entry.id.clone());
+                                        menu_btn_clicked = true;
+                                        keep_open = false;
+                                    }
                                 }
                                 if !entry.category.is_separator()
                                     && entry.category != EntryCategory::Url
@@ -465,6 +543,29 @@ impl PrismDeckApp {
                                     menu_btn_clicked = true;
                                     focus_window(hwnd_owner);
                                     ctx.request_repaint();
+                                }
+                                if entry.category.is_executable() {
+                                    let multi_hint = if entry.allow_multi_instance {
+                                        tr(lang, "On", "مفعّل")
+                                    } else {
+                                        tr(lang, "Focus", "تركيز")
+                                    };
+                                    if menu_row(
+                                        ui,
+                                        lang,
+                                        &tr(
+                                            lang,
+                                            "Always Launch New Copy",
+                                            "تشغيل نسخة جديدة دائماً",
+                                        ),
+                                        &multi_hint,
+                                        Color32::from_rgb(220, 230, 246),
+                                    ) {
+                                        entry.allow_multi_instance = !entry.allow_multi_instance;
+                                        dirty = true;
+                                        menu_btn_clicked = true;
+                                        ctx.request_repaint();
+                                    }
                                 }
                                 if menu_row(
                                     ui,
@@ -1077,6 +1178,17 @@ impl PrismDeckApp {
         if let Some(dir) = reorder_dir {
             let _ = self.move_entry_in_category(&menu.entry_id, dir);
         }
+        if let Some((eid, sid)) = move_to_stack_op {
+            if self.config.move_entry_into_stack(&eid, &sid) {
+                dirty = true;
+                instant_close = true;
+            }
+        }
+        if let Some(pid) = toggle_profile_id {
+            self.config.toggle_entry_in_active_profile(&pid);
+            dirty = true;
+            instant_close = true;
+        }
         if let Some(id) = remove_id {
             instant_close = true;
             self.config.entries.retain(|e| e.id != id);
@@ -1101,6 +1213,7 @@ impl PrismDeckApp {
 }
 
 pub(crate) struct GlassMenuStyle {
+    pub(crate) is_light: bool,
     pub(crate) fill: Color32,
     pub(crate) border: Color32,
     pub(crate) halo: Color32,
@@ -1134,13 +1247,14 @@ impl GlassMenuStyle {
 
         if is_light {
             Self {
-                fill: Color32::from_rgba_unmultiplied(54, 68, 92, 228),
-                border: Color32::from_rgba_unmultiplied(240, 248, 255, 168),
-                halo: Color32::from_rgba_unmultiplied(210, 228, 255, 82),
-                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 42),
-                text: Color32::from_rgb(246, 250, 255),
-                muted: Color32::from_rgb(198, 212, 236),
-                title_accent: Color32::from_rgb(218, 236, 255),
+                is_light: true,
+                fill: Color32::from_rgba_unmultiplied(238, 243, 250, 224),
+                border: Color32::from_rgba_unmultiplied(15, 23, 42, 46),
+                halo: Color32::from_rgba_unmultiplied(148, 163, 184, 58),
+                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 95),
+                text: Color32::from_rgb(15, 23, 42),
+                muted: Color32::from_rgb(71, 85, 105),
+                title_accent: Color32::from_rgb(29, 78, 216),
             }
         } else {
             let base = [0.055_f32, 0.075, 0.128];
@@ -1166,6 +1280,7 @@ impl GlassMenuStyle {
             let hg = to_u8(tint_rgb[1]);
             let hb = to_u8(tint_rgb[2]);
             Self {
+                is_light: false,
                 fill: Color32::from_rgba_unmultiplied(fr, fg, fb, 232),
                 border: Color32::from_rgba_unmultiplied(br, bg, bb, 108),
                 halo: Color32::from_rgba_unmultiplied(
@@ -1189,15 +1304,11 @@ impl GlassMenuStyle {
 
 pub(crate) fn align_label(ui: &mut egui::Ui, is_rtl: bool, text: egui::RichText) {
     if is_rtl {
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 13.5),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.label(text);
-            },
-        );
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.add(egui::Label::new(text).wrap());
+        });
     } else {
-        ui.label(text);
+        ui.add(egui::Label::new(text).wrap());
     }
 }
 
@@ -1230,11 +1341,17 @@ pub(crate) fn paint_glass_menu_sheen(ui: &egui::Ui, sheen: Color32) {
 pub(crate) fn glass_divider(ui: &mut egui::Ui) {
     ui.add_space(3.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 20), // rgba(255,255,255,0.08)
-    );
+    let is_light_ui = ui
+        .visuals()
+        .override_text_color
+        .map(|c| c.r() < 120)
+        .unwrap_or(false);
+    let col = if is_light_ui {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 32)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, col);
     ui.add_space(3.0);
 }
 
@@ -1491,19 +1608,49 @@ pub(crate) fn color_swatch_dot(
 
 pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-    let fill = if active {
-        Color32::from_rgba_unmultiplied(56, 189, 248, 86)
+    let is_light_ui = ui
+        .visuals()
+        .override_text_color
+        .map(|c| c.r() < 120)
+        .unwrap_or(false);
+    let (fill, stroke_col, txt_col) = if is_light_ui {
+        if active {
+            (
+                Color32::from_rgba_unmultiplied(37, 99, 235, 232),
+                Color32::from_rgba_unmultiplied(29, 78, 216, 255),
+                Color32::WHITE,
+            )
+        } else if resp.hovered() {
+            (
+                Color32::from_rgba_unmultiplied(226, 232, 240, 235),
+                Color32::from_rgba_unmultiplied(15, 23, 42, 68),
+                Color32::from_rgb(15, 23, 42),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(255, 255, 255, 196),
+                Color32::from_rgba_unmultiplied(15, 23, 42, 46),
+                Color32::from_rgb(15, 23, 42),
+            )
+        }
+    } else if active {
+        (
+            Color32::from_rgba_unmultiplied(56, 189, 248, 86),
+            Color32::from_rgba_unmultiplied(125, 211, 252, 195),
+            Color32::WHITE,
+        )
     } else if resp.hovered() {
-        Color32::from_rgba_unmultiplied(26, 33, 50, 198)
+        (
+            Color32::from_rgba_unmultiplied(26, 33, 50, 198),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 56),
+            Color32::from_rgba_unmultiplied(245, 247, 255, 245),
+        )
     } else {
-        Color32::from_rgba_unmultiplied(15, 18, 28, 158) // rich frosted obsidian (~0.62)
-    };
-    let stroke_col = if active {
-        Color32::from_rgba_unmultiplied(125, 211, 252, 195)
-    } else if resp.hovered() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 56)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 36) // rgba(255,255,255,0.14)
+        (
+            Color32::from_rgba_unmultiplied(15, 18, 28, 158),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            Color32::from_rgba_unmultiplied(245, 247, 255, 235),
+        )
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
     ui.painter().rect_stroke(
@@ -1517,11 +1664,7 @@ pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(11.0),
-        if active {
-            Color32::WHITE
-        } else {
-            Color32::from_rgba_unmultiplied(245, 247, 255, 235) // rgba(245,247,255,0.92)
-        },
+        txt_col,
     );
     resp.clicked()
 }

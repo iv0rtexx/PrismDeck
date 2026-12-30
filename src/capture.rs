@@ -27,7 +27,7 @@ use crate::ui::helpers::{is_cursor_at_dock_edge, VP_HORIZ_H, VP_HORIZ_W};
 use crate::win_utils::{
     cursor_pos, find_window_under_rect, foreground_exe_name, foreground_hwnd_raw,
     hide_window_for_capture, is_window_visible, monitor_bounds_for_point,
-    show_window_after_capture, window_rect_physical, ShellAction,
+    monitor_dpi_scale_for_point, show_window_after_capture, window_rect_physical, ShellAction,
 };
 use egui::Context;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -55,6 +55,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
             let mut last_fg_hwnd: isize = 0;
             let mut last_pw_tick: u32 = 0;
             let mut ticks: u32 = 0;
+            let mut edge_rearmed = true;
+            let mut edge_dwell_since: Option<std::time::Instant> = None;
+            let mut hidden_park_stage: u8 = 0;
 
             loop {
                 if crate::win_utils::is_app_shutting_down() {
@@ -62,8 +65,14 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
                 let (
                     is_open,
+                    window_hidden,
+                    hidden_at,
                     show_in_streams,
                     auto_hide_edge,
+                    auto_hide_delay_ms,
+                    auto_game_mode,
+                    suppress_edge_in_fullscreen,
+                    game_mode_active,
                     dock_edge,
                     anchor_phys,
                     is_dragging,
@@ -78,8 +87,14 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         let dirty = std::mem::take(&mut s.backdrop_dirty);
                         (
                             s.is_open,
+                            s.window_hidden,
+                            s.hidden_at,
                             s.show_in_streams,
                             s.auto_hide_edge,
+                            s.auto_hide_delay_ms,
+                            s.auto_game_mode,
+                            s.suppress_edge_in_fullscreen,
+                            s.game_mode_active,
                             s.dock_edge,
                             s.anchor_phys,
                             s.is_dragging,
@@ -93,6 +108,12 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     }
                     Err(_) => (
                         false,
+                        false,
+                        None,
+                        true,
+                        false,
+                        250,
+                        true,
                         true,
                         false,
                         DockEdge::Bottom,
@@ -126,12 +147,17 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 }
 
                 if is_open {
+                    edge_rearmed = false;
+                    edge_dwell_since = None;
+                    hidden_park_stage = 0;
                     let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
                     if let Some(win_rc) = window_rect_physical(hwnd) {
                         let win_w_phys = (win_rc.2 - win_rc.0).max(1);
                         let win_h_phys = (win_rc.3 - win_rc.1).max(1);
 
-                        if !show_in_streams {
+                        if game_mode_active {
+                            // Game Mode (Eco Glass): skip live BitBlt/PrintWindow captures & GPU texture uploads!
+                        } else if !show_in_streams {
                             // WDA_EXCLUDEFROMCAPTURE: live BitBlt strictly of the small pill rect
                             // at ~4 fps (6x smaller & 3x slower than full-viewport 12.5 fps!).
                             if ticks.is_multiple_of(6) {
@@ -147,7 +173,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                         win_h_phys,
                                         vp_log,
                                         pill_opt,
-                                        32.0,
+                                        64.0,
                                     )
                                 };
                                 let pw = (cap_rc.2 - cap_rc.0).max(1);
@@ -176,7 +202,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                         win_h_phys,
                                         vp_log,
                                         pill_opt,
-                                        36.0,
+                                        64.0,
                                     )
                                 };
                                 let cur_fg = foreground_hwnd_raw();
@@ -248,20 +274,69 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);
                     }
+                    // Workaround for eframe 0.31 / winit ControlFlow::Poll spin bug (#5229):
+                    // `ShowWindow(SW_HIDE)` delivers `WindowEvent::Focused(false)` -> `RepaintNext`
+                    // -> `ControlFlow::Poll` + `request_redraw()`, and Windows drops `WM_PAINT` on a
+                    // hidden HWND so `ControlFlow::Poll` spins the main thread at 100% of 1 CPU core.
+                    // Sending a far-future `request_repaint_after(1h)` once after `SW_HIDE` settles
+                    // forces `check_redraw_requests` back to `ControlFlow::WaitUntil(+1h)` -> 0.0% CPU,
+                    // while any subsequent `request_repaint()` still wakes the window instantaneously.
+                    if window_hidden {
+                        let elapsed = hidden_at.map(|t| t.elapsed()).unwrap_or_default();
+                        if hidden_park_stage == 0 && elapsed >= Duration::from_millis(120) {
+                            hidden_park_stage = 1;
+                            h.ctx.request_repaint_after(Duration::from_secs(3600));
+                        } else if hidden_park_stage == 1 && elapsed >= Duration::from_millis(500) {
+                            hidden_park_stage = 2;
+                            h.ctx.request_repaint_after(Duration::from_secs(3599));
+                        }
+                    } else {
+                        hidden_park_stage = 0;
+                    }
+
                     // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
-                    // when cursor touches the anchored monitor edge while hidden, reveal the dock.
-                    if auto_hide_edge {
+                    // Only arm/trigger after SW_HIDE completes + 400ms cooldown, require the cursor
+                    // to leave the edge once before re-triggering, and honor the user-configured
+                    // edge dwell delay (`auto_hide_delay_ms`) so accidental brushes never misfire.
+                    if auto_hide_edge && window_hidden {
+                        let cooldown_ok = hidden_at
+                            .map(|t| t.elapsed() >= Duration::from_millis(400))
+                            .unwrap_or(true);
                         if let Some(pt) = cursor_pos() {
                             let mon = monitor_bounds_for_point(anchor_phys.0, anchor_phys.1);
-                            if is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, 4) {
-                                if let Ok(mut s) = h.shared.lock() {
-                                    s.actions.push_back(ShellAction::EdgeReveal);
+                            let dpi = monitor_dpi_scale_for_point(anchor_phys.0, anchor_phys.1);
+                            let trigger_px = (6.0 * dpi).round() as i32;
+                            let at_edge = if auto_game_mode
+                                && suppress_edge_in_fullscreen
+                                && crate::win_utils::is_fullscreen_app_active()
+                            {
+                                false
+                            } else {
+                                is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, trigger_px)
+                            };
+                            if !at_edge {
+                                edge_rearmed = true;
+                                edge_dwell_since = None;
+                            } else if edge_rearmed && cooldown_ok {
+                                let dwell_req = Duration::from_millis(u64::from(auto_hide_delay_ms));
+                                let since = *edge_dwell_since.get_or_insert_with(std::time::Instant::now);
+                                if since.elapsed() >= dwell_req {
+                                    edge_rearmed = false;
+                                    edge_dwell_since = None;
+                                    if let Ok(mut s) = h.shared.lock() {
+                                        if !s.actions.iter().any(|a| matches!(a, ShellAction::EdgeReveal)) {
+                                            s.actions.push_back(ShellAction::EdgeReveal);
+                                        }
+                                    }
+                                    let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                                    show_window_after_capture(hwnd);
+                                    h.ctx.request_repaint();
                                 }
-                                let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
-                                show_window_after_capture(hwnd);
-                                h.ctx.request_repaint();
                             }
                         }
+                    } else if !window_hidden {
+                        edge_rearmed = false;
+                        edge_dwell_since = None;
                     }
                 }
 
@@ -274,7 +349,10 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 if is_open {
                     std::thread::sleep(Duration::from_millis(40));
                 } else if auto_hide_edge {
-                    std::thread::sleep(Duration::from_millis(100));
+                    // Poll briskly ONLY while the cursor is actively dwelling at the edge
+                    // so e.g. a 150ms–250ms reveal delay fires accurately; stay at 10 Hz elsewhere.
+                    let sleep_ms = if edge_dwell_since.is_some() { 30 } else { 100 };
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
                 } else {
                     std::thread::sleep(Duration::from_millis(500));
                 }

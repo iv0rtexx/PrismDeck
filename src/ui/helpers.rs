@@ -154,7 +154,8 @@ pub(crate) fn step_scroll_anim(
             false
         }
         ScrollAnimStyle::SpringBounce => {
-            let moving = spring_step(offset, vel, target, 290.0, 17.5, dt);
+            // Lively under-damped spring with unmistakable elastic bounce that still settles cleanly.
+            let moving = spring_step(offset, vel, target, 320.0, 12.5, dt);
             if !moving {
                 *offset = target;
                 *vel = 0.0;
@@ -181,7 +182,8 @@ pub(crate) fn step_scroll_anim(
 }
 
 /// Returns `true` when physical cursor `(pt_x, pt_y)` is within `trigger_px` of the
-/// anchored monitor edge `(mon_x, mon_y, mon_w, mon_h)` for Ambient Edge Auto-Hide.
+/// anchored monitor edge `(mon_x, mon_y, mon_w, mon_h)` for Ambient Edge Auto-Hide,
+/// excluding a small corner dead-zone so Start / Show Desktop / Close corner hits do not misfire.
 pub(crate) fn is_cursor_at_dock_edge(
     pt_x: i32,
     pt_y: i32,
@@ -194,15 +196,48 @@ pub(crate) fn is_cursor_at_dock_edge(
         return false;
     }
     let t = trigger_px.max(2);
+    let corner_x = (mw / 16).clamp(24, 64);
+    let corner_y = (mh / 16).clamp(24, 64);
     let inside_x = pt_x >= mx && pt_x < mx + mw;
     let inside_y = pt_y >= my && pt_y < my + mh;
     if !inside_x || !inside_y {
         return false;
     }
     match edge {
-        DockEdge::Bottom => pt_y >= (my + mh - t),
-        DockEdge::Left => pt_x < (mx + t),
-        DockEdge::Right => pt_x >= (mx + mw - t),
+        DockEdge::Bottom => {
+            pt_y >= (my + mh - t) && pt_x >= (mx + corner_x) && pt_x < (mx + mw - corner_x)
+        }
+        DockEdge::Left => {
+            pt_x < (mx + t) && pt_y >= (my + corner_y) && pt_y < (my + mh - corner_y)
+        }
+        DockEdge::Right => {
+            pt_x >= (mx + mw - t) && pt_y >= (my + corner_y) && pt_y < (my + mh - corner_y)
+        }
+    }
+}
+
+/// Returns `true` when physical cursor `(pt_x, pt_y)` is inside the dock pill (expanded by
+/// `margin_px`) OR inside the bridge corridor between the anchored monitor edge and the pill.
+/// Prevents Ambient Edge Auto-Hide from closing the dock while the user moves from the bottom
+/// taskbar edge up onto the pill (or from Left/Right monitor edges onto the vertical dock).
+pub(crate) fn is_cursor_in_auto_hide_keep_zone(
+    pt_x: i32,
+    pt_y: i32,
+    mon: (i32, i32, i32, i32),
+    pill_phys: (i32, i32, i32, i32),
+    edge: DockEdge,
+    margin_px: i32,
+) -> bool {
+    let (mx, my, mw, mh) = mon;
+    let (pl, pt, pr, pb) = pill_phys;
+    let m = margin_px.max(8);
+    if pt_x >= pl - m && pt_x <= pr + m && pt_y >= pt - m && pt_y <= pb + m {
+        return true;
+    }
+    match edge {
+        DockEdge::Bottom => pt_x >= pl - m && pt_x <= pr + m && pt_y >= pt - m && pt_y <= my + mh,
+        DockEdge::Left => pt_y >= pt - m && pt_y <= pb + m && pt_x >= mx && pt_x <= pr + m,
+        DockEdge::Right => pt_y >= pt - m && pt_y <= pb + m && pt_x >= pl - m && pt_x <= mx + mw,
     }
 }
 
@@ -262,7 +297,35 @@ mod tests {
 
             // Points outside this monitor never trigger
             assert!(!is_cursor_at_dock_edge(mx - 1, my + mh / 2, mon, DockEdge::Left, trig));
+            // Monitor corners should not misfire edge reveal (Start menu / Show Desktop / Close button)
+            assert!(!is_cursor_at_dock_edge(mx + 2, my + mh - 1, mon, DockEdge::Bottom, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw - 2, my + mh - 1, mon, DockEdge::Bottom, trig));
+            assert!(!is_cursor_at_dock_edge(mx, my + 2, mon, DockEdge::Left, trig));
+            assert!(!is_cursor_at_dock_edge(mx + mw - 1, my + 2, mon, DockEdge::Right, trig));
         }
+    }
+
+    #[test]
+    fn auto_hide_keep_zone_covers_corridor_between_edge_and_pill() {
+        let mon = (0, 0, 1920, 1080);
+        // Bottom pill hovering above 48px taskbar at 125% DPI
+        let bot_pill = (700, 910, 1220, 1010);
+        assert!(is_cursor_in_auto_hide_keep_zone(960, 1079, mon, bot_pill, DockEdge::Bottom, 24));
+        assert!(is_cursor_in_auto_hide_keep_zone(960, 960, mon, bot_pill, DockEdge::Bottom, 24));
+        assert!(!is_cursor_in_auto_hide_keep_zone(960, 700, mon, bot_pill, DockEdge::Bottom, 24));
+        assert!(!is_cursor_in_auto_hide_keep_zone(200, 1079, mon, bot_pill, DockEdge::Bottom, 24));
+
+        // Left pill anchored 18px off left monitor edge
+        let left_pill = (18, 300, 118, 780);
+        assert!(is_cursor_in_auto_hide_keep_zone(0, 540, mon, left_pill, DockEdge::Left, 24));
+        assert!(is_cursor_in_auto_hide_keep_zone(60, 540, mon, left_pill, DockEdge::Left, 24));
+        assert!(!is_cursor_in_auto_hide_keep_zone(300, 540, mon, left_pill, DockEdge::Left, 24));
+
+        // Right pill anchored 18px off right monitor edge
+        let right_pill = (1802, 300, 1902, 780);
+        assert!(is_cursor_in_auto_hide_keep_zone(1919, 540, mon, right_pill, DockEdge::Right, 24));
+        assert!(is_cursor_in_auto_hide_keep_zone(1850, 540, mon, right_pill, DockEdge::Right, 24));
+        assert!(!is_cursor_in_auto_hide_keep_zone(1500, 540, mon, right_pill, DockEdge::Right, 24));
     }
 
     #[test]
@@ -282,5 +345,18 @@ mod tests {
             assert!((offset - target).abs() < 0.01, "{style:?} offset mismatch");
             assert_eq!(vel, 0.0, "{style:?} velocity should zero on settle");
         }
+
+        // Verify SpringBounce actually exhibits visible elastic overshoot before settling
+        let mut off = 0.0_f32;
+        let mut vel = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for _ in 0..180 {
+            let moving = step_scroll_anim(&mut off, &mut vel, 200.0, ScrollAnimStyle::SpringBounce, 1.0 / 60.0);
+            peak = peak.max(off);
+            if !moving {
+                break;
+            }
+        }
+        assert!(peak > 205.0, "SpringBounce should visibly overshoot target (peak={peak})");
     }
 }

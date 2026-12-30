@@ -18,6 +18,8 @@ pub enum EntryCategory {
     File,
     #[serde(alias = "url")]
     Url,
+    #[serde(alias = "stack")]
+    Stack,
     #[serde(alias = "separator")]
     Separator,
 }
@@ -32,7 +34,14 @@ impl EntryCategory {
     }
 
     pub fn is_utility(self) -> bool {
-        matches!(self, Self::Launcher | Self::App | Self::Folder | Self::File | Self::Url)
+        matches!(
+            self,
+            Self::Launcher | Self::App | Self::Folder | Self::File | Self::Url | Self::Stack
+        )
+    }
+
+    pub fn is_stack(self) -> bool {
+        self == Self::Stack
     }
 
     pub fn is_separator(self) -> bool {
@@ -48,6 +57,7 @@ impl EntryCategory {
             Self::Folder => tr(lang, "Folder", "مجلد"),
             Self::File => tr(lang, "File", "ملف"),
             Self::Url => tr(lang, "URL", "رابط"),
+            Self::Stack => tr(lang, "Stack", "مجموعة"),
             Self::Separator => tr(lang, "Separator", "فاصل"),
         }
     }
@@ -91,6 +101,8 @@ pub struct GameEntry {
     #[serde(default)]
     pub high_priority: bool,
     #[serde(default)]
+    pub allow_multi_instance: bool,
+    #[serde(default)]
     pub save_dir: Option<String>,
     #[serde(default)]
     pub auto_close_launcher: Option<String>,
@@ -100,6 +112,8 @@ pub struct GameEntry {
     pub last_played_unix: Option<u64>,
     #[serde(default)]
     pub launch_count: u64,
+    #[serde(default)]
+    pub stack_items: Vec<GameEntry>,
 }
 
 impl GameEntry {
@@ -483,6 +497,13 @@ pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DockProfile {
+    pub name: String,
+    #[serde(default)]
+    pub entry_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -497,12 +518,22 @@ pub struct AppConfig {
     pub smart_monitor_summon: bool,
     #[serde(default)]
     pub auto_hide_edge: bool,
+    #[serde(default = "default_auto_hide_delay_ms")]
+    pub auto_hide_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub auto_game_mode: bool,
+    #[serde(default = "default_true")]
+    pub suppress_edge_in_fullscreen: bool,
     #[serde(default)]
     pub discord_rpc_enabled: bool,
     #[serde(default)]
     pub discord_client_id: String,
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub tiles: crate::tiles::GlassTilesConfig,
+    #[serde(default)]
+    pub sounds: crate::sound_cues::SoundCueConfig,
     #[serde(default = "default_true")]
     pub auto_detect_games: bool,
     #[serde(default)]
@@ -536,10 +567,230 @@ pub struct AppConfig {
     #[serde(default)]
     pub active_collection: Option<String>,
     #[serde(default)]
+    pub profiles: Vec<DockProfile>,
+    #[serde(default)]
+    pub active_profile: String,
+    #[serde(default)]
     pub entries: Vec<GameEntry>,
 }
 
 impl AppConfig {
+    pub fn ensure_profiles_initialized(&mut self) {
+        if self.profiles.is_empty() {
+            let ids: Vec<String> = self.entries.iter().map(|e| e.id.clone()).collect();
+            self.profiles.push(DockProfile {
+                name: "Gaming".to_string(),
+                entry_ids: ids,
+            });
+            self.active_profile = "Gaming".to_string();
+            return;
+        }
+        // Keep only IDs that still exist in entries
+        let valid: std::collections::HashSet<&str> =
+            self.entries.iter().map(|e| e.id.as_str()).collect();
+        for p in &mut self.profiles {
+            p.entry_ids.retain(|id| valid.contains(id.as_str()));
+        }
+        if !self
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&self.active_profile))
+        {
+            self.active_profile = self.profiles[0].name.clone();
+        }
+        // If only a single default profile exists, ensure any unreferenced entries appear in it
+        if self.profiles.len() == 1 {
+            let p = &mut self.profiles[0];
+            for e in &self.entries {
+                if !p.entry_ids.contains(&e.id) {
+                    p.entry_ids.push(e.id.clone());
+                }
+            }
+        }
+    }
+
+    pub fn active_profile_contains(&self, entry_id: &str) -> bool {
+        if self.profiles.len() <= 1 {
+            return true;
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(&self.active_profile))
+            .map(|p| p.entry_ids.iter().any(|id| id == entry_id))
+            .unwrap_or(true)
+    }
+
+    pub fn add_entry_to_active_profile(&mut self, entry_id: &str) {
+        self.ensure_profiles_initialized();
+        if let Some(p) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&self.active_profile))
+        {
+            if !p.entry_ids.iter().any(|id| id == entry_id) {
+                p.entry_ids.push(entry_id.to_string());
+            }
+        }
+    }
+
+    pub fn toggle_entry_in_active_profile(&mut self, entry_id: &str) {
+        self.ensure_profiles_initialized();
+        if let Some(p) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&self.active_profile))
+        {
+            if let Some(pos) = p.entry_ids.iter().position(|id| id == entry_id) {
+                p.entry_ids.remove(pos);
+            } else {
+                p.entry_ids.push(entry_id.to_string());
+            }
+        }
+    }
+
+    pub fn create_profile(&mut self, raw_name: &str, seed_all: bool) -> bool {
+        let name = raw_name.trim();
+        if name.is_empty() || name.len() > 28 {
+            return false;
+        }
+        self.ensure_profiles_initialized();
+        if self.profiles.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        let entry_ids = if seed_all {
+            self.entries.iter().map(|e| e.id.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        self.profiles.push(DockProfile {
+            name: name.to_string(),
+            entry_ids,
+        });
+        self.active_profile = name.to_string();
+        true
+    }
+
+    pub fn switch_profile(&mut self, name: &str) -> bool {
+        self.ensure_profiles_initialized();
+        if let Some(found) = self
+            .profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            self.active_profile = found.name.clone();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cycle_profile(&mut self, forward: bool) -> Option<String> {
+        self.ensure_profiles_initialized();
+        if self.profiles.len() < 2 {
+            return None;
+        }
+        let cur = self
+            .profiles
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(&self.active_profile))
+            .unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % self.profiles.len()
+        } else {
+            (cur + self.profiles.len() - 1) % self.profiles.len()
+        };
+        self.active_profile = self.profiles[next].name.clone();
+        Some(self.active_profile.clone())
+    }
+
+    pub fn delete_profile(&mut self, name: &str) -> bool {
+        self.ensure_profiles_initialized();
+        if self.profiles.len() <= 1 {
+            return false;
+        }
+        let before = self.profiles.len();
+        self.profiles.retain(|p| !p.name.eq_ignore_ascii_case(name));
+        if self.profiles.len() < before {
+            self.ensure_profiles_initialized();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn move_entry_into_stack(&mut self, entry_id: &str, stack_id: &str) -> bool {
+        if entry_id == stack_id {
+            return false;
+        }
+        let Some(src_idx) = self.entries.iter().position(|e| e.id == entry_id) else {
+            return false;
+        };
+        if self.entries[src_idx].category.is_stack() || self.entries[src_idx].category.is_separator()
+        {
+            return false;
+        }
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.id == stack_id && e.category.is_stack())
+        {
+            return false;
+        }
+        let item = self.entries.remove(src_idx);
+        for p in &mut self.profiles {
+            p.entry_ids.retain(|id| id != entry_id);
+        }
+        if let Some(stack) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == stack_id && e.category.is_stack())
+        {
+            stack.stack_items.push(item);
+            return true;
+        }
+        false
+    }
+
+    pub fn pop_entry_from_stack(&mut self, stack_id: &str, item_id: &str) -> bool {
+        let popped = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == stack_id && e.category.is_stack())
+            .and_then(|stack| {
+                stack
+                    .stack_items
+                    .iter()
+                    .position(|x| x.id == item_id)
+                    .map(|idx| stack.stack_items.remove(idx))
+            });
+        let Some(item) = popped else {
+            return false;
+        };
+        let id = item.id.clone();
+        self.entries.push(item);
+        self.add_entry_to_active_profile(&id);
+        true
+    }
+
+    pub fn reorder_stack_item(&mut self, stack_id: &str, item_id: &str, dir: isize) -> bool {
+        let Some(stack) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == stack_id && e.category.is_stack())
+        else {
+            return false;
+        };
+        let Some(pos) = stack.stack_items.iter().position(|x| x.id == item_id) else {
+            return false;
+        };
+        let target = pos as isize + dir;
+        if target < 0 || target >= stack.stack_items.len() as isize {
+            return false;
+        }
+        stack.stack_items.swap(pos, target as usize);
+        true
+    }
+
     pub fn reset_appearance_defaults(&mut self) {
         self.glass_theme = GlassTheme::Adaptive;
         self.glass_custom_hue = default_custom_hue();
@@ -568,9 +819,14 @@ impl Default for AppConfig {
             native_dwm_backdrop: false,
             smart_monitor_summon: false,
             auto_hide_edge: false,
+            auto_hide_delay_ms: default_auto_hide_delay_ms(),
+            auto_game_mode: true,
+            suppress_edge_in_fullscreen: true,
             discord_rpc_enabled: false,
             discord_client_id: String::new(),
             appearance: AppearanceConfig::default(),
+            tiles: crate::tiles::GlassTilesConfig::default(),
+            sounds: crate::sound_cues::SoundCueConfig::default(),
             auto_detect_games: true,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
@@ -587,6 +843,8 @@ impl Default for AppConfig {
             steamgriddb_api_key: String::new(),
             collections: default_collections(),
             active_collection: None,
+            profiles: Vec::new(),
+            active_profile: "Gaming".to_string(),
             entries: Vec::new(),
         }
     }
@@ -594,6 +852,10 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_auto_hide_delay_ms() -> u32 {
+    250
 }
 
 fn default_hold_reorder_secs() -> f32 {
@@ -840,18 +1102,26 @@ fn repair_config_mojibake(cfg: &mut AppConfig) {
 
 pub fn load_config_from(path: &Path) -> AppConfig {
     if let Ok(text) = fs::read_to_string(path) {
-        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
+        let trimmed = text.trim_start_matches('\u{feff}');
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(trimmed) {
             repair_config_mojibake(&mut cfg);
             cfg.appearance.clamp_safe();
+            cfg.sounds.clamp_safe();
+            cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
+            cfg.ensure_profiles_initialized();
             return cfg;
         }
     }
     // Auto-recover from the last good backup if games.json was corrupted or missing.
     let bak = path.with_extension("json.bak");
     if let Ok(text) = fs::read_to_string(&bak) {
-        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
+        let trimmed = text.trim_start_matches('\u{feff}');
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(trimmed) {
             repair_config_mojibake(&mut cfg);
             cfg.appearance.clamp_safe();
+            cfg.sounds.clamp_safe();
+            cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
+            cfg.ensure_profiles_initialized();
             return cfg;
         }
     }
@@ -1101,11 +1371,13 @@ mod tests {
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: true,
+                allow_multi_instance: false,
                 save_dir: None,
                 auto_close_launcher: None,
                 total_play_secs: 3600,
                 last_played_unix: Some(1_700_000_000),
                 launch_count: 3,
+                stack_items: Vec::new(),
             }],
             ..Default::default()
         }
@@ -1355,5 +1627,189 @@ mod tests {
             loaded_anim.appearance.scroll_anim,
             ScrollAnimStyle::SpringBounce
         );
+    }
+
+    #[test]
+    fn migrates_beta8_games_json_losslessly() {
+        let tmp = TempDir::new("beta8_migration");
+        let cfg_path = tmp.0.join("games.json");
+        // Exact v1.3.0-beta.8 schema (no v1.4 appearance/auto_hide/acrylic/collections/notes fields)
+        let beta8_json = r#"{
+  "dock_edge": "Bottom",
+  "bottom_anchor": { "center_x": 960, "bottom_y": 1020 },
+  "show_in_streams": true,
+  "hotkey": { "ctrl": false, "alt": true, "shift": false, "vk": 71 },
+  "gamepad_summon_mask": 800,
+  "glass_theme": "Aurora",
+  "glass_custom_hue": 205.0,
+  "glass_tint": 0.42,
+  "glass_frost": 0.80,
+  "language": "En",
+  "entries": [
+    {
+      "id": "steam_252950",
+      "title": "Rocket LeagueÂ®",
+      "target": "steam://rungameid/252950",
+      "args": "-novid",
+      "working_dir": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\rocketleague",
+      "icon_path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\rocketleague\\Binaries\\Win64\\RocketLeague.exe",
+      "icon_index": 0,
+      "category": "Game",
+      "accent_rgb": [56, 189, 248],
+      "is_uri": true,
+      "exe_name": "rocketleague.exe",
+      "tracked_process": "RocketLeague.exe",
+      "tag": "Competitive",
+      "run_as_admin": false,
+      "high_priority": true,
+      "save_dir": "C:\\Users\\Ziad\\Documents\\My Games\\Rocket League",
+      "auto_close_launcher": "epicgameslauncher.exe",
+      "total_play_secs": 153000,
+      "last_played_unix": 1735400000,
+      "launch_count": 47
+    },
+    {
+      "id": "launcher_steam",
+      "title": "Steam",
+      "target": "C:\\Program Files (x86)\\Steam\\steam.exe",
+      "category": "Launcher",
+      "total_play_secs": 0,
+      "launch_count": 12
+    }
+  ]
+}"#;
+        fs::write(&cfg_path, beta8_json).expect("write beta8 fixture");
+        let loaded = load_config_from(&cfg_path);
+
+        // Zero lost entries, repaired mojibake, and every beta.8 field preserved
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.dock_edge, DockEdge::Bottom);
+        assert_eq!(loaded.bottom_anchor.as_ref().map(|a| (a.center_x, a.bottom_y)), Some((960, 1020)));
+        assert!(loaded.show_in_streams);
+        assert_eq!(loaded.glass_theme, GlassTheme::Aurora);
+        assert_eq!(loaded.gamepad_summon_mask, 800);
+
+        let g = &loaded.entries[0];
+        assert_eq!(g.id, "steam_252950");
+        assert_eq!(g.title, "Rocket League®");
+        assert_eq!(g.args, "-novid");
+        assert!(g.high_priority);
+        assert_eq!(g.total_play_secs, 153000);
+        assert_eq!(g.last_played_unix, Some(1735400000));
+        assert_eq!(g.launch_count, 47);
+        assert_eq!(g.tag.as_deref(), Some("Competitive"));
+        assert!(g.matches_collection("Competitive"));
+        assert_eq!(g.auto_close_launcher.as_deref(), Some("epicgameslauncher.exe"));
+
+        let l = &loaded.entries[1];
+        assert_eq!(l.category, EntryCategory::Launcher);
+        assert_eq!(l.launch_count, 12);
+
+        // Safe v1.4 defaults
+        assert!(!loaded.native_dwm_backdrop);
+        assert!(!loaded.auto_hide_edge);
+        assert_eq!(loaded.auto_hide_delay_ms, 250);
+        assert!(loaded.auto_game_mode);
+        assert!(loaded.suppress_edge_in_fullscreen);
+        assert_eq!(loaded.hold_reorder_secs, 2.0);
+        assert_eq!(loaded.appearance.icon_size, 46.0);
+        assert_eq!(loaded.appearance.scroll_anim, ScrollAnimStyle::SmoothGlide);
+
+        // Round-trip save & reload stays lossless
+        save_config_to(&cfg_path, &loaded).expect("save migrated config");
+        let reloaded = load_config_from(&cfg_path);
+        assert_eq!(reloaded.entries.len(), 2);
+        assert_eq!(reloaded.entries[0].title, "Rocket League®");
+        assert_eq!(reloaded.entries[0].total_play_secs, 153000);
+
+        // UTF-8 BOM (e.g. edited in Notepad or PowerShell) still loads losslessly
+        let mut with_bom = String::from("\u{feff}");
+        with_bom.push_str(beta8_json);
+        fs::write(&cfg_path, with_bom.as_bytes()).expect("write BOM fixture");
+        let bom_loaded = load_config_from(&cfg_path);
+        assert_eq!(bom_loaded.entries.len(), 2);
+        assert_eq!(bom_loaded.entries[0].title, "Rocket League®");
+    }
+
+    #[test]
+    fn migrates_existing_config_to_default_profile_and_switches_loadouts() {
+        let mut cfg = sample_config();
+        let first_id = cfg.entries[0].id.clone();
+        assert!(cfg.profiles.is_empty());
+        cfg.ensure_profiles_initialized();
+        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(cfg.active_profile, "Gaming");
+        assert!(cfg.active_profile_contains(&first_id));
+
+        assert!(cfg.create_profile("Work", false));
+        assert_eq!(cfg.active_profile, "Work");
+        assert!(!cfg.active_profile_contains(&first_id));
+
+        assert_eq!(cfg.cycle_profile(true).as_deref(), Some("Gaming"));
+        assert!(cfg.active_profile_contains(&first_id));
+        assert_eq!(cfg.cycle_profile(false).as_deref(), Some("Work"));
+        assert!(cfg.delete_profile("Work"));
+        assert_eq!(cfg.profiles.len(), 1);
+        assert!(!cfg.delete_profile("Gaming"));
+    }
+
+    #[test]
+    fn stack_items_persist_order_and_move_in_out() {
+        let tmp = TempDir::new("stack_roundtrip");
+        let cfg_path = tmp.0.join("games.json");
+        let mut cfg = sample_config();
+        let first_id = cfg.entries[0].id.clone();
+        let mut second = cfg.entries[0].clone();
+        second.id = "game_2".to_string();
+        second.title = "Second".to_string();
+        cfg.entries.push(second);
+        let stack = GameEntry {
+            id: "stack_fps".to_string(),
+            title: "Shooters".to_string(),
+            target: String::new(),
+            args: String::new(),
+            working_dir: None,
+            icon_path: None,
+            icon_index: 0,
+            category: EntryCategory::Stack,
+            accent_rgb: [56, 189, 248],
+            is_uri: false,
+            exe_name: None,
+            tracked_process: None,
+            tag: None,
+            tags: Vec::new(),
+            manual_tags: false,
+            pinned: false,
+            notes: String::new(),
+            run_as_admin: false,
+            high_priority: false,
+            allow_multi_instance: false,
+            save_dir: None,
+            auto_close_launcher: None,
+            total_play_secs: 0,
+            last_played_unix: None,
+            launch_count: 0,
+            stack_items: Vec::new(),
+        };
+        cfg.entries.push(stack);
+        cfg.ensure_profiles_initialized();
+
+        assert!(cfg.move_entry_into_stack(&first_id, "stack_fps"));
+        assert!(cfg.move_entry_into_stack("game_2", "stack_fps"));
+        assert!(cfg.reorder_stack_item("stack_fps", "game_2", -1));
+
+        save_config_to(&cfg_path, &cfg).expect("save stack config");
+        let mut reloaded = load_config_from(&cfg_path);
+        let st = reloaded
+            .entries
+            .iter()
+            .find(|e| e.id == "stack_fps")
+            .expect("stack exists");
+        assert_eq!(st.stack_items.len(), 2);
+        assert_eq!(st.stack_items[0].id, "game_2");
+        assert_eq!(st.stack_items[1].id, first_id);
+
+        assert!(reloaded.pop_entry_from_stack("stack_fps", "game_2"));
+        assert!(reloaded.entries.iter().any(|e| e.id == "game_2"));
     }
 }

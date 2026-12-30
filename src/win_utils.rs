@@ -370,6 +370,30 @@ pub fn is_window_visible(hwnd_raw: isize) -> bool {
     unsafe { IsWindowVisible(hwnd_from_isize(hwnd_raw)).as_bool() }
 }
 
+/// Detects whether a fullscreen Direct3D/Vulkan game or fullscreen busy app is currently
+/// active via `shell32.dll!SHQueryUserNotificationState` (loaded strictly from System32).
+/// Zero admin rights, zero global hooks, < 5 microseconds per call.
+pub fn is_fullscreen_app_active() -> bool {
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+
+    const QUNS_BUSY: i32 = 2;
+    const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
+    type FarProc = unsafe extern "system" fn() -> isize;
+    type QueryNotifFn = unsafe extern "system" fn(*mut i32) -> i32;
+
+    let Some(lib) = load_system_library(w!("shell32.dll")) else {
+        return false;
+    };
+    let Some(proc) = (unsafe { GetProcAddress(lib, s!("SHQueryUserNotificationState")) }) else {
+        return false;
+    };
+    let query: QueryNotifFn = unsafe { std::mem::transmute::<FarProc, QueryNotifFn>(proc) };
+    let mut state: i32 = 0;
+    let hr = unsafe { query(&mut state) };
+    hr >= 0 && (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
 /// Ensures `WS_EX_TOOLWINDOW` is set and `WS_EX_APPWINDOW` is cleared so the overlay
 /// stays hidden from Alt+Tab and the Taskbar even after winit updates styles.
 pub fn ensure_tool_window_exstyle(hwnd_raw: isize) {
@@ -439,30 +463,25 @@ pub fn apply_tool_window_style(hwnd_raw: isize, show_in_streams: bool) {
     }
 }
 
-/// Applies or clears Windows 11 native real-time DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`)
-/// via `dwmapi.dll!DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`.
-/// Safe no-op on Windows 10 or older builds (returns an ignored HRESULT).
-pub fn apply_native_dwm_backdrop(hwnd_raw: isize, enabled: bool) {
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: HWND,
-            dwAttribute: u32,
-            pvAttribute: *const core::ffi::c_void,
-            cbAttribute: u32,
-        ) -> i32;
-    }
+/// Clears Windows 11 OS-level DWM system backdrop (`DWMSBT_NONE`) on our fixed-viewport
+/// transparent OpenGL overlay HWND.
+///
+/// Windows DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) applies to the entire rectangular HWND
+/// (`1160x632`) and conflicts with `WS_EX_LAYERED | WS_EX_TRANSPARENT` pass-through toggling,
+/// producing rectangular/left-edge artifacts outside the animated rounded SDF pill.
+/// Acrylic Frosted Glass mode is instead rendered cleanly inside the GLSL 330 SDF shader
+/// (`u_acrylic`), clipped to the exact rounded pill geometry at every DPI and anchor.
+pub fn apply_native_dwm_backdrop(hwnd_raw: isize, _enabled: bool) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE};
     if hwnd_raw == 0 {
         return;
     }
-    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-    // 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 1 = DWMSBT_NONE
-    let val: u32 = if enabled { 3 } else { 1 };
+    const DWMSBT_NONE: u32 = 1;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd_from_isize(hwnd_raw),
             DWMWA_SYSTEMBACKDROP_TYPE,
-            (&val as *const u32).cast(),
+            (&DWMSBT_NONE as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
     }
@@ -968,6 +987,70 @@ pub fn browse_icon_file(owner_hwnd: isize) -> Option<PathBuf> {
         };
 
         if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+pub fn browse_theme_json_file(owner_hwnd: isize) -> Option<PathBuf> {
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let filter: Vec<u16> =
+            "PrismDeck Themes (*.prismtheme.json;*.json)\0*.prismtheme.json;*.json\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title = HSTRING::from("Import PrismDeck Theme (.json)");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path_str = utf16_z_to_string(&file_buf);
+            if !path_str.is_empty() {
+                return Some(PathBuf::from(path_str));
+            }
+        }
+        None
+    }
+}
+
+pub fn save_theme_json_file(owner_hwnd: isize, default_file_name: &str) -> Option<PathBuf> {
+    use windows::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_OVERWRITEPROMPT};
+    unsafe {
+        let mut file_buf = vec![0u16; 1024];
+        let def_u16: Vec<u16> = default_file_name.encode_utf16().collect();
+        let copy_n = def_u16.len().min(file_buf.len() - 1);
+        file_buf[..copy_n].copy_from_slice(&def_u16[..copy_n]);
+        let filter: Vec<u16> =
+            "PrismDeck Theme (*.prismtheme.json)\0*.prismtheme.json\0JSON Files (*.json)\0*.json\0\0"
+                .encode_utf16()
+                .collect();
+        let title = HSTRING::from("Export PrismDeck Theme (.json)");
+        let def_ext = HSTRING::from("json");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_from_isize(owner_hwnd),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+            Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if GetSaveFileNameW(&mut ofn).as_bool() {
             let path_str = utf16_z_to_string(&file_buf);
             if !path_str.is_empty() {
                 return Some(PathBuf::from(path_str));
@@ -1687,11 +1770,13 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
             notes: String::new(),
             run_as_admin: false,
             high_priority: false,
+            allow_multi_instance: false,
             save_dir: None,
             auto_close_launcher: None,
             total_play_secs: 0,
             last_played_unix: None,
             launch_count: 0,
+            stack_items: Vec::new(),
         });
     }
 
@@ -1734,11 +1819,13 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
+            allow_multi_instance: false,
                 save_dir: None,
                 auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
+            stack_items: Vec::new(),
             })
         }
         "lnk" => resolve_lnk(path, stem),
@@ -1767,11 +1854,13 @@ pub fn resolve_dropped_path(path: &Path) -> Option<GameEntry> {
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
+            allow_multi_instance: false,
                 save_dir: None,
                 auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
+            stack_items: Vec::new(),
             })
         }
         _ => None,
@@ -1824,11 +1913,13 @@ pub fn resolve_pasted_input(raw: &str) -> Option<GameEntry> {
             notes: String::new(),
             run_as_admin: false,
             high_priority: false,
+            allow_multi_instance: false,
             save_dir: None,
             auto_close_launcher: None,
             total_play_secs: 0,
             last_played_unix: None,
             launch_count: 0,
+            stack_items: Vec::new(),
         });
     }
     if is_uri_target(trimmed) {
@@ -1857,11 +1948,13 @@ pub fn resolve_pasted_input(raw: &str) -> Option<GameEntry> {
             notes: String::new(),
             run_as_admin: false,
             high_priority: false,
+            allow_multi_instance: false,
             save_dir: None,
             auto_close_launcher: None,
             total_play_secs: 0,
             last_played_unix: None,
             launch_count: 0,
+            stack_items: Vec::new(),
         });
     }
     resolve_dropped_path(Path::new(trimmed))
@@ -1942,11 +2035,13 @@ fn resolve_lnk(path: &Path, file_name: &str) -> Option<GameEntry> {
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
+            allow_multi_instance: false,
                 save_dir: None,
                 auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
+            stack_items: Vec::new(),
             })
         })();
 
@@ -2012,11 +2107,13 @@ fn resolve_url(path: &Path, file_name: &str) -> Option<GameEntry> {
         notes: String::new(),
         run_as_admin: false,
         high_priority: false,
+            allow_multi_instance: false,
         save_dir: None,
         auto_close_launcher: None,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,
+            stack_items: Vec::new(),
     })
 }
 
@@ -2259,6 +2356,214 @@ pub fn force_kill_by_exe_name(exe_name: &str) -> u32 {
     match force_kill_by_exe_name_checked(exe_name) {
         KillOutcome::Killed(n) => n,
         _ => 0,
+    }
+}
+
+/// Returns `true` only when `dir` is a specific, dedicated game/app subfolder
+/// (never a drive root, Windows/Program Files, Users, Store root, or PrismDeck's own folder)
+/// so End-Task directory matching can catch detached child binaries (e.g. `*-Win64-Shipping.exe`)
+/// without ever touching unrelated apps.
+pub fn is_safe_game_install_dir(dir: &Path) -> bool {
+    let raw = dir.to_string_lossy().trim().trim_end_matches(['\\', '/']).to_string();
+    if raw.len() < 6 {
+        return false;
+    }
+    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    // Must have at least 2 path components after the drive root (e.g. `f:\games\foo` or `f:\mygame\bin`)
+    // OR 1 non-generic folder directly on a non-C drive (e.g. `d:\forever ago`).
+    let parts: Vec<&str> = norm.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return false;
+    }
+    let is_c_drive = parts[0] == "c:";
+    if is_c_drive && parts.len() < 3 {
+        return false;
+    }
+    // Never match PrismDeck's own directory
+    let self_dir = crate::storage::exe_dir()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if !self_dir.is_empty() && (norm == self_dir || self_dir.starts_with(&format!("{norm}\\"))) {
+        return false;
+    }
+    // Never match system, user-profile, store-root, or generic container directories
+    let last = *parts.last().unwrap_or(&"");
+    const BLOCKED_LEAF_OR_PREFIX: &[&str] = &[
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "users",
+        "desktop",
+        "downloads",
+        "documents",
+        "appdata",
+        "local",
+        "roaming",
+        "temp",
+        "tmp",
+        "steam",
+        "steamapps",
+        "common",
+        "epic games",
+        "launcher",
+        "riot games",
+        "ubisoft",
+        "ea games",
+        "origin games",
+        "xboxgames",
+        "games",
+        "my games",
+        "pc games",
+        "installed games",
+        "bitlab",
+    ];
+    if BLOCKED_LEAF_OR_PREFIX.contains(&last) {
+        return false;
+    }
+    if norm.starts_with("c:\\windows") || norm.starts_with("c:\\programdata") {
+        return false;
+    }
+    true
+}
+
+/// Task-Manager-style End Task for a tracked entry: enumerates running processes once
+/// with least-privilege flags (`PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`)
+/// and terminates any process matching either one of `exe_names` OR residing inside a
+/// verified game-specific `install_dir` (catching Unreal/Unity/bootstrapper child binaries
+/// that escape Job Objects). Never terminates PrismDeck itself or OS system processes.
+pub fn force_kill_entry_processes(exe_names: &[String], install_dir: Option<&str>) -> KillOutcome {
+    let needles: Vec<String> = exe_names
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let dir_prefix: Option<String> = install_dir
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .and_then(|d| {
+            let p = Path::new(d);
+            if is_safe_game_install_dir(p) {
+                let mut norm = d.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+                norm.push('\\');
+                Some(norm)
+            } else {
+                None
+            }
+        });
+
+    if needles.is_empty() && dir_prefix.is_none() {
+        return KillOutcome::NotFound;
+    }
+
+    const PROTECTED_OS_EXES: &[&str] = &[
+        "system",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "services.exe",
+        "lsass.exe",
+        "winlogon.exe",
+        "dwm.exe",
+        "explorer.exe",
+        "svchost.exe",
+        "conhost.exe",
+        "taskmgr.exe",
+        "prismdeck.exe",
+    ];
+
+    let self_pid = std::process::id();
+    let mut killed = 0u32;
+    let mut found_any = false;
+    let mut saw_denied = false;
+
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return KillOutcome::NotFound;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                let name = utf16_z_to_string(&entry.szExeFile).to_ascii_lowercase();
+                if pid != 0 && pid != self_pid && !PROTECTED_OS_EXES.contains(&name.as_str()) {
+                    let name_matched = needles.iter().any(|n| n == &name);
+                    if name_matched || dir_prefix.is_some() {
+                        match OpenProcess(
+                            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                            false,
+                            pid,
+                        ) {
+                            Ok(proc_h) => {
+                                let mut path_buf = [0u16; 1024];
+                                let mut path_len = path_buf.len() as u32;
+                                let full_path = if QueryFullProcessImageNameW(
+                                    proc_h,
+                                    PROCESS_NAME_WIN32,
+                                    PWSTR(path_buf.as_mut_ptr()),
+                                    &mut path_len,
+                                )
+                                .is_ok()
+                                {
+                                    Some(
+                                        String::from_utf16_lossy(&path_buf[..path_len as usize])
+                                            .replace('/', "\\")
+                                            .to_ascii_lowercase(),
+                                    )
+                                } else {
+                                    None
+                                };
+
+                                let should_kill = if name_matched {
+                                    full_path
+                                        .as_deref()
+                                        .map(|fp| needles.iter().any(|n| image_path_matches_exe(fp, n)))
+                                        .unwrap_or(true)
+                                } else if let (Some(ref prefix), Some(ref fp)) = (&dir_prefix, &full_path) {
+                                    fp.starts_with(prefix)
+                                } else {
+                                    false
+                                };
+
+                                if should_kill {
+                                    found_any = true;
+                                    if TerminateProcess(proc_h, 1).is_ok() {
+                                        killed += 1;
+                                    } else {
+                                        saw_denied = true;
+                                    }
+                                }
+                                let _ = CloseHandle(proc_h);
+                            }
+                            Err(_) if name_matched => {
+                                found_any = true;
+                                saw_denied = true;
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+
+    if killed > 0 {
+        KillOutcome::Killed(killed)
+    } else if found_any && saw_denied {
+        KillOutcome::AccessDenied
+    } else {
+        KillOutcome::NotFound
     }
 }
 
@@ -3184,5 +3489,19 @@ mod tests {
         assert!(!image_path_matches_exe(r"C:\Games\game.exe", ""));
         assert_eq!(force_kill_by_exe_name_checked(""), KillOutcome::NotFound);
         assert!(!is_app_shutting_down());
+        let _ = is_fullscreen_app_active();
+    }
+
+    #[test]
+    fn safe_game_install_dir_rejects_system_and_generic_roots() {
+        assert!(is_safe_game_install_dir(Path::new(r"F:\God of War Ragnarok-28\God of War Ragnarok")));
+        assert!(is_safe_game_install_dir(Path::new(r"D:\Forever Ago")));
+        assert!(is_safe_game_install_dir(Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Elden Ring")));
+        assert!(!is_safe_game_install_dir(Path::new(r"C:\")));
+        assert!(!is_safe_game_install_dir(Path::new(r"C:\Windows\System32")));
+        assert!(!is_safe_game_install_dir(Path::new(r"C:\Program Files")));
+        assert!(!is_safe_game_install_dir(Path::new(r"C:\Program Files (x86)\Steam")));
+        assert!(!is_safe_game_install_dir(Path::new(r"C:\Users\Ziad\Desktop")));
+        assert!(!is_safe_game_install_dir(Path::new(r"F:\Games")));
     }
 }

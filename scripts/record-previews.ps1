@@ -1,14 +1,16 @@
-﻿# Reusable studio preview generator for PrismDeck
-# Captures real v1.3.0-beta.5+ footage against a vibrant refraction backdrop:
-#   - docs/preview-demo.gif   (~9s infinite loop, Median-Cut 256-color + LZW, < 10 MB)
-#   - docs/preview-bottom.png (horizontal Aurora dock)
-#   - docs/preview-menu.png   (unclipped beta.5 liquid-glass right-click menu)
-#   - docs/preview-side.png   (auto-morphed Left vertical column, Violet theme)
-# Preserves release\games.json byte-for-byte via backup/restore.
+﻿# Reusable studio preview generator for PrismDeck (v1.4.0-beta.2+)
+# Captures 100% real-app footage against a vibrant refraction studio backdrop:
+#   - docs/preview-demo.gif   (~9.5s infinite loop, Median-Cut 256-color + LZW, < 9 MB)
+#   - docs/preview-bottom.png (Bottom Acrylic dock + Zero-Idle Glass Tiles)
+#   - docs/preview-menu.png   (Organized Dark Theme Settings — Obsidian Glass)
+#   - docs/preview-light.png  (Organized Light Theme Settings — Alabaster Light)
+#   - docs/preview-arabic.png (Arabic / RTL Settings — العربية)
+#   - docs/preview-side.png   (Vertical Left Edge Morph + Organized Settings)
+# Preserves games.json byte-for-byte via backup/restore.
 
 param(
-    [string]$ExePath = "f:\BitLab\game-island\release\PrismDeck.exe",
-    [string]$GamesJson = "f:\BitLab\game-island\release\games.json",
+    [string]$ExePath = "f:\BitLab\PrismDeck-v1.4.0-beta.2-rc\PrismDeck.exe",
+    [string]$GamesJson = "f:\BitLab\PrismDeck-v1.4.0-beta.2-rc\games.json",
     [string]$LogoPath = "f:\BitLab\game-island\assets\prismdeck-logo.png",
     [string]$OutDir = "f:\BitLab\game-island\docs"
 )
@@ -18,12 +20,21 @@ if (-not (Test-Path $ExePath)) { throw "Missing EXE: $ExePath" }
 if (-not (Test-Path $GamesJson)) { throw "Missing games.json: $GamesJson" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$backupPath = Join-Path $env:TEMP "prismdeck_preview_games_backup.json"
+$workDir = Split-Path -Parent $ExePath
+$backupPath = Join-Path $env:TEMP "prismdeck_preview_games_backup_v142.json"
 Copy-Item $GamesJson $backupPath -Force
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 Get-Process PrismDeck -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 350
+
+function Set-JsonProp($obj, [string]$name, $val) {
+    if ($null -eq $obj.PSObject.Properties[$name]) {
+        $obj | Add-Member -NotePropertyName $name -NotePropertyValue $val -Force
+    } else {
+        $obj.$name = $val
+    }
+}
 
 try {
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
@@ -38,20 +49,31 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-public static class PdPreviewStudio {
+public static class PdStudioV142 {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
 
     public static void LeftClick(int x, int y) {
-        SetCursorPos(x, y); Application.DoEvents(); Thread.Sleep(45);
+        SetCursorPos(x, y); Application.DoEvents(); Thread.Sleep(55);
         mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(40);
         mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
     }
     public static void RightClick(int x, int y) {
-        SetCursorPos(x, y); Application.DoEvents(); Thread.Sleep(55);
+        SetCursorPos(x, y); Application.DoEvents(); Thread.Sleep(60);
         mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(45);
         mouse_event(0x0010, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void Wheel(int x, int y, int delta) {
+        SetCursorPos(x, y); Application.DoEvents(); Thread.Sleep(45);
+        mouse_event(0x0800, 0, 0, delta, UIntPtr.Zero);
+    }
+    public static void PressEsc() {
+        keybd_event(0x1B, 0, 0, UIntPtr.Zero); Thread.Sleep(35);
+        keybd_event(0x1B, 0, 2, UIntPtr.Zero);
     }
 
     static GraphicsPath RoundedRect(RectangleF r, float rad) {
@@ -65,7 +87,7 @@ public static class PdPreviewStudio {
         return p;
     }
 
-    public static Form CreateBackdrop(string logoPath) {
+    public static Form CreateBackdrop(string logoPath, int badgeX, int badgeY) {
         var f = new Form();
         f.FormBorderStyle = FormBorderStyle.None;
         f.StartPosition = FormStartPosition.Manual;
@@ -80,7 +102,7 @@ public static class PdPreviewStudio {
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
             using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 1920, 1080),
-                Color.FromArgb(7, 10, 24), Color.FromArgb(18, 10, 32), 32f)) {
+                Color.FromArgb(7, 11, 26), Color.FromArgb(20, 10, 36), 30f)) {
                 g.FillRectangle(bg, 0, 0, 1920, 1080);
             }
 
@@ -94,45 +116,44 @@ public static class PdPreviewStudio {
                     }
                 }
             };
-            // Rich colorful bokeh + aurora behind bottom & left edge for unmistakable SDF refraction
-            orb(630, 885, 450, 290, Color.FromArgb(6, 182, 212), 230);
-            orb(985, 915, 430, 270, Color.FromArgb(124, 58, 237), 215);
-            orb(1295, 870, 430, 285, Color.FromArgb(244, 63, 94), 210);
+            // Rich colorful aurora orbs behind bottom & left docks for vivid SDF refraction
+            orb(620, 900, 460, 290, Color.FromArgb(6, 182, 212), 235);
+            orb(980, 920, 450, 280, Color.FromArgb(124, 58, 237), 220);
+            orb(1320, 880, 440, 290, Color.FromArgb(244, 63, 94), 210);
             orb(860, 560, 540, 320, Color.FromArgb(56, 189, 248), 95);
-            orb(1210, 530, 410, 270, Color.FromArgb(168, 85, 247), 95);
-            orb(620, 1010, 300, 160, Color.FromArgb(245, 158, 11), 140);
-            orb(90, 460, 260, 360, Color.FromArgb(139, 92, 246), 195);
-            orb(110, 740, 240, 260, Color.FromArgb(6, 182, 212), 185);
+            orb(1220, 540, 420, 280, Color.FromArgb(168, 85, 247), 95);
+            orb(600, 1015, 310, 160, Color.FromArgb(245, 158, 11), 145);
+            orb(90, 470, 270, 360, Color.FromArgb(139, 92, 246), 205);
+            orb(120, 750, 250, 260, Color.FromArgb(6, 182, 212), 190);
 
-            // Crisp diagonal refraction proof lines
+            // Crisp diagonal refraction lines
             for (int i = -6; i < 16; i++) {
-                using (var pen = new Pen(Color.FromArgb(i % 3 == 0 ? 44 : 16, 210, 230, 255), i % 3 == 0 ? 2.1f : 1f)) {
-                    int x0 = i * 112 + 150;
-                    g.DrawLine(pen, x0, 1080, x0 + 480, 280);
+                using (var pen = new Pen(Color.FromArgb(i % 3 == 0 ? 44 : 16, 210, 230, 255), i % 3 == 0 ? 2.0f : 1f)) {
+                    int x0 = i * 112 + 140;
+                    g.DrawLine(pen, x0, 1080, x0 + 480, 260);
                 }
             }
 
-            // Rounded colorful refraction ribbons directly behind the bottom pill
             Action<float, float, float, float, Color, int> softPill = (x, y, w, h, col, a) => {
-                using (var p = RoundedRect(new RectangleF(x, y, w, h), w * 0.45f))
+                using (var p = RoundedRect(new RectangleF(x, y, w, h), Math.Min(w, h) * 0.45f))
                 using (var br = new LinearGradientBrush(new RectangleF(x, y, w, h),
                     Color.FromArgb(a, col), Color.FromArgb(a / 3, col), 90f)) {
                     g.FillPath(br, p);
                 }
             };
-            softPill(626, 868, 56, 160, Color.FromArgb(56, 189, 248), 128);
-            softPill(872, 880, 48, 150, Color.FromArgb(250, 204, 21), 112);
-            softPill(1096, 862, 58, 170, Color.FromArgb(244, 114, 182), 122);
-            softPill(1214, 882, 46, 144, Color.FromArgb(52, 211, 153), 108);
+            softPill(620, 880, 56, 165, Color.FromArgb(56, 189, 248), 132);
+            softPill(870, 890, 48, 155, Color.FromArgb(250, 204, 21), 116);
+            softPill(1100, 875, 58, 175, Color.FromArgb(244, 114, 182), 125);
+            softPill(1225, 890, 46, 150, Color.FromArgb(52, 211, 153), 112);
 
-            // Subtle ribbon behind left vertical dock too
-            softPill(18, 390, 112, 46, Color.FromArgb(56, 189, 248), 120);
-            softPill(18, 520, 112, 46, Color.FromArgb(244, 114, 182), 115);
-            softPill(18, 650, 112, 46, Color.FromArgb(250, 204, 21), 105);
+            // Subtle ribbons behind left vertical dock
+            softPill(18, 390, 120, 46, Color.FromArgb(56, 189, 248), 125);
+            softPill(18, 520, 120, 46, Color.FromArgb(244, 114, 182), 120);
+            softPill(18, 650, 120, 46, Color.FromArgb(250, 204, 21), 110);
 
             // Vignette
             using (var path = new GraphicsPath()) {
-                path.AddEllipse(240, 140, 1440, 1140);
+                path.AddEllipse(220, 120, 1480, 1160);
                 using (var pgb = new PathGradientBrush(path)) {
                     pgb.CenterColor = Color.FromArgb(0, 4, 6, 14);
                     pgb.SurroundColors = new Color[] { Color.FromArgb(180, 4, 6, 14) };
@@ -140,18 +161,17 @@ public static class PdPreviewStudio {
                 }
             }
 
-            // New evolved diamond brand badge top-left inside bottom-crop frame
             if (File.Exists(logoPath)) {
                 using (var logo = Image.FromFile(logoPath)) {
-                    g.DrawImage(logo, 594, 482, 30, 30);
+                    g.DrawImage(logo, badgeX, badgeY, 28, 28);
                 }
             }
-            using (var tf = new Font("Segoe UI", 13.5f, FontStyle.Bold))
-            using (var sf = new Font("Segoe UI", 9.5f, FontStyle.Regular))
-            using (var wb = new SolidBrush(Color.FromArgb(225, 244, 248, 255)))
-            using (var mb = new SolidBrush(Color.FromArgb(155, 195, 215, 245))) {
-                g.DrawString("PRISMDECK  v1.3.0-beta.5", tf, wb, 632, 482);
-                g.DrawString("Rust  ·  GLSL 330 Liquid Glass  ·  ~0% Idle GPU  ·  Offline", sf, mb, 633, 504);
+            using (var tf = new Font("Segoe UI", 13.0f, FontStyle.Bold))
+            using (var sf = new Font("Segoe UI", 9.0f, FontStyle.Regular))
+            using (var wb = new SolidBrush(Color.FromArgb(232, 244, 248, 255)))
+            using (var mb = new SolidBrush(Color.FromArgb(165, 195, 218, 248))) {
+                g.DrawString("PRISMDECK  v1.4.0-beta.2", tf, wb, badgeX + 36, badgeY - 1);
+                g.DrawString("Rust · GLSL 330 Liquid Glass · 0% Idle CPU/GPU · Offline", sf, mb, badgeX + 37, badgeY + 20);
             }
         }
         f.BackgroundImage = bmp;
@@ -172,13 +192,13 @@ public static class PdPreviewStudio {
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
             if (!string.IsNullOrEmpty(caption)) {
-                using (var f = new Font("Segoe UI", 11.5f, FontStyle.Bold)) {
+                using (var f = new Font("Segoe UI", 10.5f, FontStyle.Bold)) {
                     var sz = g.MeasureString(caption, f);
-                    float px = cw - sz.Width - 26f;
+                    float px = cw - sz.Width - 24f;
                     float py = 14f;
-                    using (var pr = RoundedRect(new RectangleF(px - 10f, py - 3f, sz.Width + 20f, sz.Height + 6f), 11f)) {
-                        using (var br = new SolidBrush(Color.FromArgb(175, 14, 20, 38))) g.FillPath(br, pr);
-                        using (var pen = new Pen(Color.FromArgb(135, 56, 189, 248), 1.3f)) g.DrawPath(pen, pr);
+                    using (var pr = RoundedRect(new RectangleF(px - 10f, py - 3f, sz.Width + 20f, sz.Height + 6f), 10f)) {
+                        using (var br = new SolidBrush(Color.FromArgb(190, 12, 18, 34))) g.FillPath(br, pr);
+                        using (var pen = new Pen(Color.FromArgb(145, 56, 189, 248), 1.2f)) g.DrawPath(pen, pr);
                     }
                     using (var tb = new SolidBrush(Color.FromArgb(245, 242, 248, 255)))
                         g.DrawString(caption, f, tb, px, py);
@@ -188,10 +208,10 @@ public static class PdPreviewStudio {
             if (showRing) {
                 int lx = curX - cx; int ly = curY - cy;
                 if (lx >= 0 && ly >= 0 && lx < cw && ly < ch) {
-                    float r = clicking ? 8f : 11f;
-                    using (var fill = new SolidBrush(Color.FromArgb(clicking ? 145 : 40, 255, 255, 255)))
+                    float r = clicking ? 7.5f : 10.5f;
+                    using (var fill = new SolidBrush(Color.FromArgb(clicking ? 150 : 38, 255, 255, 255)))
                         g.FillEllipse(fill, lx - r, ly - r, r * 2, r * 2);
-                    using (var pen = new Pen(Color.FromArgb(clicking ? 255 : 210, 240, 248, 255), clicking ? 2.4f : 1.6f))
+                    using (var pen = new Pen(Color.FromArgb(clicking ? 255 : 215, 240, 248, 255), clicking ? 2.2f : 1.5f))
                         g.DrawEllipse(pen, lx - r, ly - r, r * 2, r * 2);
                 }
             }
@@ -199,33 +219,12 @@ public static class PdPreviewStudio {
         return b;
     }
 
-    public static Point FindFrostDot(Bitmap frame, int cropX, int cropY) {
-        int sumX = 0, sumY = 0, cnt = 0;
-        for (int ly = 120; ly < 320; ly++) {
-            int run = 0, sx = 0;
-            for (int lx = 260; lx < frame.Width - 15; lx++) {
-                Color c = frame.GetPixel(lx, ly);
-                if (c.R > 210 && c.G > 215 && c.B > 230) {
-                    if (run == 0) sx = lx;
-                    run++;
-                } else {
-                    if (run >= 10 && run <= 22) {
-                        sumX += sx + run / 2; sumY += ly; cnt++;
-                    }
-                    run = 0;
-                }
-            }
-        }
-        if (cnt == 0) return Point.Empty;
-        return new Point(cropX + sumX / cnt, cropY + sumY / cnt);
-    }
-
     struct Pix { public byte R, G, B; }
     struct Box { public int Start, End; }
 
     static byte[] BuildMedianCutPalette(List<Bitmap> frames, int step) {
         var samples = new List<Pix>(220000);
-        int strideFrames = Math.Max(1, frames.Count / 28);
+        int strideFrames = Math.Max(1, frames.Count / 30);
         for (int fi = 0; fi < frames.Count; fi += strideFrames) {
             var bmp = frames[fi];
             var bd = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
@@ -359,7 +358,7 @@ public static class PdPreviewStudio {
             fs.Write(new byte[] { 0x21,0xFF,0x0B,(byte)'N',(byte)'E',(byte)'T',(byte)'S',(byte)'C',(byte)'A',(byte)'P',(byte)'E',(byte)'2',(byte)'.',(byte)'0',0x03,0x01,0x00,0x00,0x00 }, 0, 19);
             for (int i = 0; i < frames.Count; i++) {
                 var idx = QuantizeFrame(frames[i], lut);
-                int d = (i == frames.Count - 1) ? delayCs + 8 : delayCs;
+                int d = (i == frames.Count - 1) ? delayCs + 10 : delayCs;
                 fs.Write(new byte[] { 0x21,0xF9,0x04,0x04,(byte)(d & 0xFF),(byte)(d >> 8),0x00,0x00 }, 0, 8);
                 fs.WriteByte(0x2C); fs.WriteByte(0); fs.WriteByte(0); fs.WriteByte(0); fs.WriteByte(0);
                 fs.WriteByte((byte)(w & 0xFF)); fs.WriteByte((byte)(w >> 8));
@@ -373,143 +372,215 @@ public static class PdPreviewStudio {
 }
 "@
 
-    [PdPreviewStudio]::SetProcessDPIAware() | Out-Null
-    $backdrop = [PdPreviewStudio]::CreateBackdrop($LogoPath)
+    [PdStudioV142]::SetProcessDPIAware() | Out-Null
 
-    # 1. BOTTOM DOCK + DEMO GIF + MENU PNG
+    $cw = 836; $ch = 570
+    $cropX = 574; $cropY = 455
+    $backdrop = [PdStudioV142]::CreateBackdrop($LogoPath, $cropX + 18, $cropY + 14)
+
+    # 1. BOTTOM DOCK (Acrylic + Glass Tiles + Wave Magnify + Organized Settings)
     $cfg = Get-Content $backupPath -Raw | ConvertFrom-Json
-    $cfg.dock_edge = "Bottom"
-    $cfg.bottom_anchor = @{ center_x = 960; bottom_y = 1005 }
-    $cfg.glass_theme = "Aurora"
-    $cfg.glass_tint = 0.34
-    $cfg.glass_frost = 0.86
-    $cfg.show_in_streams = $true
-    $cfg | Add-Member -NotePropertyName language -NotePropertyValue "En" -Force
-    [System.IO.File]::WriteAllText($GamesJson, ($cfg | ConvertTo-Json -Depth 10), $utf8NoBom)
+    Set-JsonProp $cfg "dock_edge" "Bottom"
+    Set-JsonProp $cfg "bottom_anchor" @{ center_x = 960; bottom_y = 1020 }
+    Set-JsonProp $cfg "auto_hide_edge" $false
+    Set-JsonProp $cfg "native_dwm_backdrop" $true
+    Set-JsonProp $cfg "auto_game_mode" $true
+    Set-JsonProp $cfg "glass_theme" "Adaptive"
+    Set-JsonProp $cfg "glass_tint" 0.28
+    Set-JsonProp $cfg "glass_frost" 0.78
+    Set-JsonProp $cfg "show_in_streams" $true
+    Set-JsonProp $cfg "language" "En"
+    Set-JsonProp $cfg "tiles" ([PSCustomObject]@{
+        show_clock = $true; show_cpu = $true; show_ram = $true; show_gpu = $false; show_net = $false
+    })
+    Set-JsonProp $cfg "appearance" ([PSCustomObject]@{
+        scroll_anim = "WaveMagnify"; glass_tint_hex = ""; accent_hex = ""; label_color_hex = ""
+    })
+    [System.IO.File]::WriteAllText($GamesJson, ($cfg | ConvertTo-Json -Depth 12), $utf8NoBom)
 
-    $proc = Start-Process -FilePath $ExePath -PassThru
+    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $workDir -PassThru
     Start-Sleep -Milliseconds 2200
     if ($proc.HasExited) { throw "PrismDeck exited early" }
 
-    # Re-pin backdrop directly behind topmost PrismDeck
+    # Pin studio backdrop cleanly behind topmost PrismDeck
     $backdrop.TopMost = $true; [System.Windows.Forms.Application]::DoEvents()
     $backdrop.TopMost = $false; [System.Windows.Forms.Application]::DoEvents()
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 300
 
-    # Save crisp static preview-bottom.png
-    [PdPreviewStudio]::SetCursorPos(700, 680) | Out-Null
-    Start-Sleep -Milliseconds 200
-    $botPng = [PdPreviewStudio]::CaptureRaw(590, 815, 740, 200, 0, 0, $false, $false, "")
+    $wr = New-Object PdStudioV142+R
+    [PdStudioV142]::GetWindowRect($proc.MainWindowHandle, [ref]$wr) | Out-Null
+    $cx = [int](($wr.L + $wr.Ri) / 2)
+    $pillY = $wr.B - 50
+    $divX = $cx + 152
+    $cropX = $cx - 386
+    $cropY = $wr.B - 565
+    Write-Host "LIVE_RECT=$($wr.L),$($wr.T),$($wr.Ri),$($wr.B) CX=$cx PILLY=$pillY CROP=$cropX,$cropY"
+
+    # Save crisp static preview-bottom.png (Bottom Acrylic dock + Clock/CPU/RAM Glass Tiles)
+    [PdStudioV142]::SetCursorPos($cx - 260, $wr.B - 280) | Out-Null
+    Start-Sleep -Milliseconds 250
+    $botPng = [PdStudioV142]::CaptureRaw($cx - 390, $wr.B - 215, 780, 215, 0, 0, $false, $false, "")
     $botPng.Save((Join-Path $OutDir "preview-bottom.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $botPng.Dispose()
 
-    # Choreographed 9s studio GIF (760x555 -> 684x500)
-    $cw = 760; $ch = 555; $cropX = 580; $cropY = 460
-    $pillY = 941; $nextChevX = 1237; $prevChevX = 683; $divX = 1134
+    # Choreographed ~9.5s showcase GIF (780x570 -> 702x513)
     $rawFrames = New-Object System.Collections.Generic.List[System.Drawing.Bitmap]
     function Grab([int]$x, [int]$y, [bool]$ring, [bool]$clk, [string]$cap) {
-        $rawFrames.Add([PdPreviewStudio]::CaptureRaw($cropX, $cropY, $cw, $ch, $x, $y, $ring, $clk, $cap))
+        $rawFrames.Add([PdStudioV142]::CaptureRaw($cropX, $cropY, $cw, $ch, $x, $y, $ring, $clk, $cap))
     }
     function Glide([int]$x0, [int]$y0, [int]$x1, [int]$y1, [int]$steps, [int]$ms, [string]$cap) {
         for ($s = 1; $s -le $steps; $s++) {
             $t = $s / [double]$steps; $e = $t * $t * (3.0 - 2.0 * $t)
             $x = [int][Math]::Round($x0 + ($x1 - $x0) * $e)
             $y = [int][Math]::Round($y0 + ($y1 - $y0) * $e)
-            [PdPreviewStudio]::SetCursorPos($x, $y) | Out-Null
+            [PdStudioV142]::SetCursorPos($x, $y) | Out-Null
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds $ms
             Grab $x $y $true $false $cap
         }
     }
 
-    for ($i = 0; $i -lt 4; $i++) { Start-Sleep -Milliseconds 42; Grab 700 680 $false $false "HOVER & AURA" }
-    Glide 700 680 760 $pillY 5 32 "HOVER & AURA"
-    Glide 760 $pillY 975 $pillY 9 36 "HOVER & AURA"
-    for ($i = 0; $i -lt 3; $i++) { Start-Sleep -Milliseconds 40; Grab 975 $pillY $true $false "HOVER & AURA" }
-    Glide 975 $pillY 1100 $pillY 5 34 "HOVER & AURA"
+    # Act 1: Glass Tiles + Wave Magnify hover sweep
+    for ($i = 0; $i -lt 5; $i++) { Start-Sleep -Milliseconds 42; Grab ($cx - 260) ($wr.B - 280) $false $false "ACRYLIC GLASS + ZERO-IDLE TILES" }
+    Glide ($cx - 260) ($wr.B - 280) ($cx - 210) $pillY 5 30 "WAVE MAGNIFY MOTION"
+    Glide ($cx - 210) $pillY ($cx + 80) $pillY 11 34 "WAVE MAGNIFY MOTION"
+    Glide ($cx + 80) $pillY $divX $pillY 5 30 "ORGANIZED SETTINGS"
 
-    Glide 1100 $pillY $nextChevX $pillY 4 32 "CAPPED-PILL SCROLL"
-    [PdPreviewStudio]::LeftClick($nextChevX, $pillY)
-    Grab $nextChevX $pillY $true $true "CAPPED-PILL SCROLL"
-    for ($i = 0; $i -lt 6; $i++) { Start-Sleep -Milliseconds 38; Grab $nextChevX $pillY $true $false "CAPPED-PILL SCROLL" }
-    [PdPreviewStudio]::LeftClick($nextChevX, $pillY)
-    Grab $nextChevX $pillY $true $true "CAPPED-PILL SCROLL"
-    for ($i = 0; $i -lt 6; $i++) { Start-Sleep -Milliseconds 38; Grab $nextChevX $pillY $true $false "CAPPED-PILL SCROLL" }
+    # Act 2: Right-click empty divider -> open brand-new organized Settings
+    [PdStudioV142]::RightClick($divX, $pillY)
+    Grab $divX $pillY $true $true "ORGANIZED SETTINGS"
+    for ($i = 0; $i -lt 8; $i++) { Start-Sleep -Milliseconds 45; Grab $divX $pillY $false $false "ORGANIZED SETTINGS" }
 
-    # Return to start divider cleanly & open full unclipped beta.5 menu
-    [PdPreviewStudio]::LeftClick($prevChevX, $pillY); Start-Sleep -Milliseconds 250
-    [PdPreviewStudio]::LeftClick($prevChevX, $pillY); Start-Sleep -Milliseconds 260
-    [PdPreviewStudio]::RightClick($divX, $pillY)
-    Grab $divX $pillY $true $true "LIVE GLASS THEMES"
-    for ($i = 0; $i -lt 6; $i++) { Start-Sleep -Milliseconds 44; Grab $divX $pillY $false $false "LIVE GLASS THEMES" }
-
-    # Save crisp static preview-menu.png straight from the live unclipped beta.5 menu!
-    $menuPng = [PdPreviewStudio]::CaptureRaw($cropX, $cropY, $cw, $ch, 0, 0, $false, $false, "")
+    # Capture crisp static docs/preview-menu.png (Dark Obsidian/Adaptive organized Settings, cursor parked cleanly)
+    [PdStudioV142]::SetCursorPos($cx - 320, $wr.B - 300) | Out-Null
+    Start-Sleep -Milliseconds 220
+    $menuPng = [PdStudioV142]::CaptureRaw($cropX, $cropY, $cw, $ch, 0, 0, $false, $false, "")
     $menuPng.Save((Join-Path $OutDir "preview-menu.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-
-    $frost = [PdPreviewStudio]::FindFrostDot($menuPng, $cropX, $cropY)
     $menuPng.Dispose()
-    $fx = if ($frost.IsEmpty) { 1218 } else { $frost.X }
-    $fy = if ($frost.IsEmpty) { 640 } else { $frost.Y }
-    Write-Host "Detected Frost dot at ($fx, $fy)"
 
-    $lx = $divX; $ly = $pillY; $prevCap = "LIVE GLASS THEMES"
-    foreach ($step in @(
-        @{ name = "ROSE THEME";   dx = -80;  dy = 0 },
-        @{ name = "MINT THEME";   dx = -53;  dy = 0 },
-        @{ name = "CYAN THEME";   dx = -132; dy = 0 },
-        @{ name = "AURORA THEME"; dx = -159; dy = 0 }
-    )) {
-        $tx = $fx + $step.dx; $ty = $fy + $step.dy
-        Glide $lx $ly $tx $ty 4 28 $prevCap
-        [PdPreviewStudio]::LeftClick($tx, $ty)
-        Start-Sleep -Milliseconds 90
-        Grab $tx $ty $true $true $step.name
-        for ($h = 0; $h -lt 7; $h++) { Start-Sleep -Milliseconds 42; Grab $tx $ty $false $false $step.name }
-        $lx = $tx; $ly = $ty; $prevCap = $step.name
-    }
-    [PdPreviewStudio]::LeftClick(660, 660)
-    for ($h = 0; $h -lt 6; $h++) { Start-Sleep -Milliseconds 44; Grab 660 660 $false $false "PRISMDECK BETA.5" }
+    # Exact Curated Theme button centers inside Settings (anchored around cx + 145)
+    # Row 1: Obsidian Glass (cx+138, r.B-362) | Alabaster Light (cx+295, r.B-362)
+    # Row 2: Cyber Dusk     (cx+138, r.B-334) | Nordic Slate    (cx+295, r.B-334)
+    $tObsX = $cx + 138; $tObsY = $wr.B - 362
+    $tAlaX = $cx + 295; $tAlaY = $wr.B - 362
+    $tCybX = $cx + 138; $tCybY = $wr.B - 334
+
+    # Act 3: Instant Curated Themes (Cyber Dusk -> Alabaster Light -> Obsidian Glass)
+    Glide $divX $pillY $tCybX $tCybY 6 30 "CURATED THEMES"
+    [PdStudioV142]::LeftClick($tCybX, $tCybY)
+    Start-Sleep -Milliseconds 90
+    Grab $tCybX $tCybY $true $true "CYBER DUSK THEME"
+    for ($h = 0; $h -lt 8; $h++) { Start-Sleep -Milliseconds 42; Grab $tCybX $tCybY $false $false "CYBER DUSK THEME" }
+
+    Glide $tCybX $tCybY $tAlaX $tAlaY 6 30 "DARK <-> LIGHT GLASS"
+    [PdStudioV142]::LeftClick($tAlaX, $tAlaY)
+    Start-Sleep -Milliseconds 120
+    Grab $tAlaX $tAlaY $true $true "ALABASTER LIGHT THEME"
+    for ($h = 0; $h -lt 9; $h++) { Start-Sleep -Milliseconds 44; Grab $tAlaX $tAlaY $false $false "ALABASTER LIGHT THEME" }
+
+    # Capture crisp static docs/preview-light.png while Alabaster Light is active!
+    [PdStudioV142]::SetCursorPos($cx - 320, $wr.B - 300) | Out-Null
+    Start-Sleep -Milliseconds 180
+    $lightPng = [PdStudioV142]::CaptureRaw($cropX, $cropY, $cw, $ch, 0, 0, $false, $false, "")
+    $lightPng.Save((Join-Path $OutDir "preview-light.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $lightPng.Dispose()
+
+    Glide ($cx - 320) ($wr.B - 300) $tObsX $tObsY 6 28 "OBSIDIAN GLASS THEME"
+    [PdStudioV142]::LeftClick($tObsX, $tObsY)
+    Start-Sleep -Milliseconds 100
+    Grab $tObsX $tObsY $true $true "OBSIDIAN GLASS THEME"
+    for ($h = 0; $h -lt 6; $h++) { Start-Sleep -Milliseconds 40; Grab $tObsX $tObsY $false $false "OBSIDIAN GLASS THEME" }
+
+    # Act 4: Sidebar Tour (Display -> scroll to Game Mode & Glass Tiles -> Library)
+    $sideX = $cx - 40
+    $dispY = $wr.B - 342
+    $libY  = $wr.B - 278
+
+    Glide $tObsX $tObsY $sideX $dispY 6 28 "DISPLAY & GAME MODE"
+    [PdStudioV142]::LeftClick($sideX, $dispY)
+    Start-Sleep -Milliseconds 100
+    Grab $sideX $dispY $true $true "DISPLAY & AUTO-HIDE"
+    for ($h = 0; $h -lt 7; $h++) { Start-Sleep -Milliseconds 42; Grab $sideX $dispY $false $false "DISPLAY & AUTO-HIDE" }
+
+    # Smooth scroll inside Display to show Auto Game Mode + Glass Tiles
+    [PdStudioV142]::Wheel($cx + 210, $wr.B - 280, -340)
+    Start-Sleep -Milliseconds 80
+    for ($h = 0; $h -lt 4; $h++) { Start-Sleep -Milliseconds 40; Grab ($cx + 210) ($wr.B - 280) $false $false "AUTO GAME MODE + TILES" }
+    [PdStudioV142]::Wheel($cx + 210, $wr.B - 280, -340)
+    Start-Sleep -Milliseconds 80
+    for ($h = 0; $h -lt 6; $h++) { Start-Sleep -Milliseconds 42; Grab ($cx + 210) ($wr.B - 280) $false $false "AUTO GAME MODE + TILES" }
+
+    Glide ($cx + 210) ($wr.B - 280) $sideX $libY 5 28 "GAMES, APPS & PROFILES"
+    [PdStudioV142]::LeftClick($sideX, $libY)
+    Start-Sleep -Milliseconds 100
+    Grab $sideX $libY $true $true "GAMES, APPS & PROFILES"
+    for ($h = 0; $h -lt 8; $h++) { Start-Sleep -Milliseconds 44; Grab $sideX $libY $false $false "GAMES, APPS & PROFILES" }
+
+    # Act 5: Close cleanly with Esc -> calm dock outro
+    [PdStudioV142]::PressEsc()
+    for ($h = 0; $h -lt 7; $h++) { Start-Sleep -Milliseconds 45; Grab ($cx - 260) ($wr.B - 280) $false $false "PRISMDECK v1.4.0-BETA.2" }
 
     $proc | Stop-Process -Force; Start-Sleep -Milliseconds 250
 
-    # Downscale to 684x500 & encode clean Median-Cut GIF (< 10 MB, ~9.5s loop)
+    # Downscale to 720x491 & encode clean Median-Cut GIF
     $encFrames = New-Object System.Collections.Generic.List[System.Drawing.Bitmap]
     foreach ($rf in $rawFrames) {
-        $sb = New-Object System.Drawing.Bitmap(684, 500, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $sb = New-Object System.Drawing.Bitmap(720, 491, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $gg = [System.Drawing.Graphics]::FromImage($sb)
         $gg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $gg.DrawImage($rf, 0, 0, 684, 500); $gg.Dispose()
+        $gg.DrawImage($rf, 0, 0, 720, 491); $gg.Dispose()
         $encFrames.Add($sb); $rf.Dispose()
     }
     $gifPath = Join-Path $OutDir "preview-demo.gif"
-    [PdPreviewStudio]::SaveCleanGif($encFrames, 9, $gifPath)
+    [PdStudioV142]::SaveCleanGif($encFrames, 8, $gifPath)
     foreach ($b in $encFrames) { $b.Dispose() }
     Write-Host "GIF saved: $gifPath ($((Get-Item $gifPath).Length) bytes, $($rawFrames.Count) frames)"
 
-    # 2. LEFT VERTICAL COLUMN (Violet theme) -> docs/preview-side.png
-    $cfg.dock_edge = "Left"
-    $cfg.bottom_anchor = @{ center_x = 14; bottom_y = 540 }
-    $cfg.glass_theme = "Violet"
-    $cfg.glass_tint = 0.42
-    $cfg.glass_frost = 0.86
-    [System.IO.File]::WriteAllText($GamesJson, ($cfg | ConvertTo-Json -Depth 10), $utf8NoBom)
-    $proc = Start-Process -FilePath $ExePath -PassThru
-    Start-Sleep -Milliseconds 2000
-    [PdPreviewStudio]::RightClick(114, 540)
-    Start-Sleep -Milliseconds 480
-    $sidePng = [PdPreviewStudio]::CaptureRaw(0, 240, 440, 600, 0, 0, $false, $false, "")
+    # 2. ARABIC / RTL SETTINGS -> docs/preview-arabic.png
+    Set-JsonProp $cfg "language" "Ar"
+    Set-JsonProp $cfg "glass_theme" "Adaptive"
+    Set-JsonProp $cfg "appearance" ([PSCustomObject]@{ scroll_anim = "WaveMagnify"; glass_tint_hex = ""; accent_hex = ""; label_color_hex = "" })
+    [System.IO.File]::WriteAllText($GamesJson, ($cfg | ConvertTo-Json -Depth 12), $utf8NoBom)
+    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $workDir -PassThru
+    Start-Sleep -Milliseconds 1800
+    [PdStudioV142]::RightClick($divX, $pillY)
+    Start-Sleep -Milliseconds 500
+    [PdStudioV142]::SetCursorPos($cx - 320, $wr.B - 300) | Out-Null
+    Start-Sleep -Milliseconds 150
+    $arPng = [PdStudioV142]::CaptureRaw($cropX, $cropY, $cw, $ch, 0, 0, $false, $false, "")
+    $arPng.Save((Join-Path $OutDir "preview-arabic.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $arPng.Dispose()
+    $proc | Stop-Process -Force; Start-Sleep -Milliseconds 250
+
+    # 3. LEFT VERTICAL COLUMN + ORGANIZED SETTINGS -> docs/preview-side.png
+    Set-JsonProp $cfg "language" "En"
+    Set-JsonProp $cfg "dock_edge" "Left"
+    Set-JsonProp $cfg "bottom_anchor" @{ center_x = 14; bottom_y = 540 }
+    Set-JsonProp $cfg "glass_theme" "Violet"
+    Set-JsonProp $cfg "glass_tint" 0.36
+    Set-JsonProp $cfg "glass_frost" 0.82
+    [System.IO.File]::WriteAllText($GamesJson, ($cfg | ConvertTo-Json -Depth 12), $utf8NoBom)
+    $proc = Start-Process -FilePath $ExePath -WorkingDirectory $workDir -PassThru
+    Start-Sleep -Milliseconds 1900
+    $wrSide = New-Object PdStudioV142+R
+    [PdStudioV142]::GetWindowRect($proc.MainWindowHandle, [ref]$wrSide) | Out-Null
+    $sideClickY = [int](($wrSide.T + $wrSide.B) / 2) + 150
+    [PdStudioV142]::RightClick($wrSide.L + 50, $sideClickY)
+    Start-Sleep -Milliseconds 550
+    [PdStudioV142]::SetCursorPos(960, 200) | Out-Null
+    Start-Sleep -Milliseconds 180
+    $sidePng = [PdStudioV142]::CaptureRaw(0, 210, 420, 620, 0, 0, $false, $false, "")
     $sidePng.Save((Join-Path $OutDir "preview-side.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $sidePng.Dispose()
-    $proc | Stop-Process -Force; Start-Sleep -Milliseconds 200
+    $proc | Stop-Process -Force; Start-Sleep -Milliseconds 250
 
     $backdrop.Close(); $backdrop.Dispose()
-    Write-Host "ALL 4 PREVIEW ASSETS GENERATED CLEANLY"
+    Write-Host "ALL 6 V1.4.0-BETA.2 PREVIEW ASSETS GENERATED CLEANLY"
 }
 finally {
     Get-Process PrismDeck -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 300
     Copy-Item $backupPath $GamesJson -Force
     Remove-Item $backupPath -Force -ErrorAction SilentlyContinue
-    Start-Process -FilePath $ExePath
+    Start-Process -FilePath $ExePath -WorkingDirectory $workDir
 }

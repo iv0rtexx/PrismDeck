@@ -108,6 +108,227 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     out
 }
 
+/// Returns `true` when an application shortcut title or executable looks like an
+/// uninstaller, runtime, SDK, driver, documentation link, or OS administrative tool
+/// rather than a user-facing desktop app.
+pub fn is_blocked_app_shortcut(title: &str, exe_path: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    let p = exe_path.trim().to_ascii_lowercase();
+    if t.is_empty() || p.is_empty() {
+        return true;
+    }
+    if !p.ends_with(".exe") {
+        return true;
+    }
+    if t.contains("prismdeck") || p.ends_with("\\prismdeck.exe") {
+        return true;
+    }
+    const BLOCKED_TITLE_SUBSTRS: &[&str] = &[
+        "uninstall",
+        "uninst",
+        "remove ",
+        "setup",
+        "installer",
+        "updater",
+        "update ",
+        "readme",
+        "release notes",
+        "changelog",
+        "license",
+        "documentation",
+        "manual",
+        "help",
+        "website",
+        "visit ",
+        "register ",
+        "crash report",
+        "bug report",
+        "redistributable",
+        "visual c++",
+        "runtime",
+        "command prompt",
+        "developer powershell",
+        "developer command",
+        "x64 native tools",
+        "x86 native tools",
+        "administrative tools",
+        "windows security",
+        "registry editor",
+        "task scheduler",
+        "event viewer",
+        "component services",
+        "defragment",
+        "disk cleanup",
+        "character map",
+        "steps recorder",
+        "quick assist",
+        "narrator",
+        "magnifier",
+        "on-screen keyboard",
+        "live captions",
+        "speech recognition",
+        "recovery drive",
+        "system configuration",
+        "system information",
+        "resource monitor",
+        "performance monitor",
+        "odbc data sources",
+        "iscsi initiator",
+        "windows memory diagnostic",
+        "safe mode",
+        "repair ",
+        "configure ",
+    ];
+    if BLOCKED_TITLE_SUBSTRS.iter().any(|b| t.contains(b)) {
+        return true;
+    }
+    let fname = Path::new(&p)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    const BLOCKED_EXE_SUBSTRS: &[&str] = &[
+        "unins",
+        "uninst",
+        "uninstall",
+        "setup",
+        "install",
+        "updater",
+        "update.exe",
+        "crashreport",
+        "crashhandler",
+        "helper",
+        "vc_redist",
+        "dxsetup",
+        "msiexec",
+        "cmd.exe",
+        "powershell.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "hh.exe",
+        "mmc.exe",
+        "rundll32.exe",
+        "control.exe",
+        "explorer.exe",
+    ];
+    if BLOCKED_EXE_SUBSTRS.iter().any(|b| fname.contains(b)) {
+        return true;
+    }
+    if p.starts_with("c:\\windows\\") {
+        return true;
+    }
+    false
+}
+
+fn collect_lnk_files_bounded(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth == 0 || out.len() >= 450 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        if out.len() >= 450 {
+            break;
+        }
+        let p = ent.path();
+        if p.is_dir() {
+            let dname = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(
+                dname.as_str(),
+                "startup"
+                    | "administrative tools"
+                    | "windows administrative tools"
+                    | "accessibility"
+                    | "windows accessories"
+                    | "windows system"
+                    | "maintenance"
+            ) {
+                continue;
+            }
+            collect_lnk_files_bounded(&p, depth - 1, out);
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+}
+
+/// Offline desktop app scanner reading standard Windows Start Menu shortcuts
+/// (All Users + Current User, max depth 3). Filters out uninstallers, updaters,
+/// runtimes, OS system tools, and entries already pinned. Never auto-adds to `games.json`.
+pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
+    let mut log = ScanLog::new("apps");
+    let mut seen_targets: HashSet<String> = existing
+        .iter()
+        .map(|e| e.target.to_ascii_lowercase())
+        .collect();
+    let mut seen_titles: HashSet<String> = existing
+        .iter()
+        .map(|e| normalize_title(&e.title))
+        .collect();
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(ad) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+
+    let mut lnk_files: Vec<PathBuf> = Vec::new();
+    for root in &roots {
+        collect_lnk_files_bounded(root, 3, &mut lnk_files);
+    }
+    log.push(format!("start menu shortcuts discovered: {}", lnk_files.len()));
+
+    let mut out: Vec<ScannedCandidate> = Vec::new();
+    for lnk in lnk_files {
+        let Some(mut entry) = resolve_dropped_path(&lnk) else {
+            continue;
+        };
+        if entry.is_uri || is_blocked_app_shortcut(&entry.title, &entry.target) {
+            continue;
+        }
+        let target_path = Path::new(&entry.target);
+        if !target_path.is_file() {
+            continue;
+        }
+        // Keep launchers as Launcher; classify all other desktop software as App
+        if entry.category != EntryCategory::Launcher {
+            entry.category = EntryCategory::App;
+        }
+        let t_key = entry.target.to_ascii_lowercase();
+        let n_key = normalize_title(&entry.title);
+        if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
+            continue;
+        }
+        seen_targets.insert(t_key);
+        seen_titles.insert(n_key);
+        out.push(ScannedCandidate {
+            entry,
+            source: "Apps",
+            selected: false,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        a.entry
+            .title
+            .to_ascii_lowercase()
+            .cmp(&b.entry.title.to_ascii_lowercase())
+    });
+    log.push(format!("final app candidates returned: {}", out.len()));
+    log.flush();
+    out
+}
+
 /// Fast, zero-overhead manifest-only scanner (Steam `.acf`, Epic `.item`, GOG, Ubisoft,
 /// EA, Battle.net, Riot, Xbox). Filters out existing entries, user-dismissed `ignored_paths`,
 /// launchers, and non-game tools. Pre-tags candidates offline.
@@ -134,7 +355,6 @@ pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> 
     scan_battlenet_games(&mut found, &mut log);
     scan_riot_games(&mut found, &mut log);
     scan_xbox_games(&mut found, &mut log);
-    scan_known_games_db(&mut found, &mut log);
 
     let mut out = Vec::new();
     for (source, mut entry) in found {
@@ -395,11 +615,13 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
                             notes: String::new(),
                             run_as_admin: false,
                             high_priority: false,
+                allow_multi_instance: false,
                             save_dir: None,
                             auto_close_launcher: None,
                             total_play_secs: 0,
                             last_played_unix: None,
                             launch_count: 0,
+                stack_items: Vec::new(),
                         };
                         crate::icons::resolve_game_icon_source(&tmp)
                             .map(|p| p.to_string_lossy().to_string())
@@ -430,11 +652,13 @@ fn scan_steam(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
                 notes: String::new(),
                 run_as_admin: false,
                 high_priority: false,
+                allow_multi_instance: false,
                 save_dir: None,
                 auto_close_launcher: None,
                 total_play_secs: 0,
                 last_played_unix: None,
                 launch_count: 0,
+                stack_items: Vec::new(),
             }));
         }
     }
@@ -583,11 +807,13 @@ fn parse_installed_epic_manifest(text: &str) -> Option<GameEntry> {
         notes: String::new(),
         run_as_admin: false,
         high_priority: false,
+                allow_multi_instance: false,
         save_dir: None,
         auto_close_launcher: None,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,
+                stack_items: Vec::new(),
     })
 }
 
@@ -1778,5 +2004,19 @@ product_install_full_path: "C:/Riot Games/Riot Client"
             parse_riot_product_yaml(client_yaml).is_none(),
             "Riot Client must be excluded"
         );
+    }
+
+    #[test]
+    fn app_scanner_filters_uninstallers_and_runtimes_while_keeping_real_apps() {
+        assert!(!is_blocked_app_shortcut("Discord", r"C:\Users\Ziad\AppData\Local\Discord\app-1.0\Discord.exe"));
+        assert!(!is_blocked_app_shortcut("Visual Studio Code", r"C:\Users\Ziad\AppData\Local\Programs\Microsoft VS Code\Code.exe"));
+        assert!(!is_blocked_app_shortcut("Spotify", r"C:\Users\Ziad\AppData\Roaming\Spotify\Spotify.exe"));
+        assert!(!is_blocked_app_shortcut("OBS Studio", r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"));
+
+        assert!(is_blocked_app_shortcut("Uninstall Discord", r"C:\Users\Ziad\AppData\Local\Discord\Update.exe"));
+        assert!(is_blocked_app_shortcut("MyApp", r"C:\Program Files\MyApp\unins000.exe"));
+        assert!(is_blocked_app_shortcut("Registry Editor", r"C:\Windows\regedit.exe"));
+        assert!(is_blocked_app_shortcut("PrismDeck", r"F:\BitLab\PrismDeck.exe"));
+        assert!(is_blocked_app_shortcut("Documentation", r"C:\Program Files\App\readme.html"));
     }
 }

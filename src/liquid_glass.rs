@@ -44,6 +44,8 @@ pub struct GlassUniforms {
     pub frost: f32,
     pub is_light: f32,
     pub aurora: f32,
+    pub acrylic: f32,
+    pub eco_mode: f32,
 }
 
 const VERT_SRC: &str = r#"#version 330 core
@@ -83,6 +85,8 @@ uniform float u_tint_amount;   // [0..1] how strongly the tint colors the glass
 uniform float u_frost;         // [0..1] frosted blur intensity
 uniform float u_is_light;      // 1.0 for bright Frost glass
 uniform float u_aurora;        // 1.0 for live iridescent Aurora wash
+uniform float u_acrylic;       // 1.0 for clean Fluent Acrylic Frosted Glass mode (SDF-clipped)
+uniform float u_eco_mode;      // 1.0 for Game Mode lightweight Eco Glass (skips 13-tap blur)
 
 float sdRoundRect(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
@@ -103,13 +107,11 @@ vec3 sampleBackdrop(vec2 uv) {
     if (u_has_backdrop <= 0.5 || u_backdrop_sub.z <= 0.0001 || u_backdrop_sub.w <= 0.0001) {
         return fallbackObsidian;
     }
-    vec2 mapped = u_backdrop_sub.xy + uv * u_backdrop_sub.zw;
-    // Never clamp-smear out-of-bounds pixels (prevents vertical streaks when backdrop
-    // only covers a smaller cropped region or is stale during modal dialogs).
-    if (mapped.x < 0.0 || mapped.x > 1.0 || mapped.y < 0.0 || mapped.y > 1.0) {
-        return fallbackObsidian;
-    }
-    return texture(u_backdrop, clamp(mapped, vec2(0.001), vec2(0.999))).rgb;
+    // `dock.rs` already zeroes `u_backdrop_sub.zw` whenever the backdrop doesn't cover the panel.
+    // Clamping smoothly inside `[0.002, 0.998]` prevents blur/refraction kernel taps near the
+    // pill's left/right/top/bottom edges from snapping to dark fallback and causing edge streaks.
+    vec2 mapped = clamp(u_backdrop_sub.xy + uv * u_backdrop_sub.zw, vec2(0.002), vec2(0.998));
+    return texture(u_backdrop, mapped).rgb;
 }
 
 // 13-tap Gaussian-weighted dual-ring Vogel disc frosted blur (smooth & creamy,
@@ -205,8 +207,8 @@ void main() {
         float depth = clamp(-d / bevelW, 0.0, 1.0);
         float rimCurve = pow(1.0 - depth, 2.25);
 
-        // Snell lens magnification along the curved glass rim
-        float lensStrength = rimCurve * 24.0;
+        // Snell lens magnification along the curved glass rim (disabled in Acrylic mode for flat Fluent blur)
+        float lensStrength = (u_acrylic > 0.5) ? 0.0 : (rimCurve * 24.0);
         vec2 lensUv = (n * -lensStrength) / max(u_resolution, vec2(1.0));
 
         // Launch shockwave ripple
@@ -222,47 +224,70 @@ void main() {
             rippleGlow = wave * 0.42;
         }
 
-        // Chromatic dispersion (prism split) along the curved bezel
-        float dispPx = (rimCurve * 3.6 + rippleGlow * 6.0);
+        // Chromatic dispersion (prism split) along the curved bezel (disabled in Acrylic mode for crisp text/icons)
+        float dispPx = (u_acrylic > 0.5) ? 0.0 : (rimCurve * 3.6 + rippleGlow * 6.0);
         vec2 dispUv = (n * -dispPx) / max(u_resolution, vec2(1.0));
 
-        // Strong creamy frosted blur inside; slightly tighter refracted edge on the curved lip
-        float maxBlur = mix(8.0, 28.0, clamp(u_frost, 0.0, 1.0));
-        float minBlur = maxBlur * 0.42;
-        float blurPx = mix(minBlur, maxBlur, smoothstep(0.0, 0.72, depth));
+        vec3 refracted;
+        if (u_eco_mode > 0.5) {
+            // Game Mode (Eco Glass): skip all 13 blur texture fetches & chromatic dispersion
+            // for ultra-low open-dock GPU usage while preserving the rounded SDF silhouette.
+            refracted = (u_is_light > 0.5)
+                ? vec3(0.84, 0.88, 0.94)
+                : mix(vec3(0.06, 0.08, 0.14), vec3(0.11, 0.14, 0.21), 1.0 - uvTop.y);
+        } else {
+            // Strong creamy frosted blur inside; Acrylic uses uniform deep Fluent Gaussian blur across the whole pill
+            float maxBlur = (u_acrylic > 0.5)
+                ? mix(16.0, 34.0, clamp(u_frost, 0.0, 1.0))
+                : mix(8.0, 28.0, clamp(u_frost, 0.0, 1.0));
+            float minBlur = (u_acrylic > 0.5) ? maxBlur : (maxBlur * 0.42);
+            float blurPx = mix(minBlur, maxBlur, smoothstep(0.0, 0.72, depth));
 
-        vec2 sampleUv = uvTop + lensUv + rippleUv;
-        vec3 baseBlur = sampleBlur(sampleUv, blurPx);
-        float dispBlend = clamp(rimCurve * 0.95 + rippleGlow * 1.4, 0.0, 1.0);
-        float rCh = mix(baseBlur.r, sampleBackdrop(sampleUv + dispUv).r, dispBlend * 0.72);
-        float bCh = mix(baseBlur.b, sampleBackdrop(sampleUv - dispUv).b, dispBlend * 0.72);
-        vec3 refracted = boostSaturation(vec3(rCh, baseBlur.g, bCh), 1.44);
+            vec2 sampleUv = uvTop + lensUv + rippleUv;
+            vec3 baseBlur = sampleBlur(sampleUv, blurPx);
+            float dispBlend = (u_acrylic > 0.5) ? 0.0 : clamp(rimCurve * 0.95 + rippleGlow * 1.4, 0.0, 1.0);
+            float rCh = mix(baseBlur.r, sampleBackdrop(sampleUv + dispUv).r, dispBlend * 0.72);
+            float bCh = mix(baseBlur.b, sampleBackdrop(sampleUv - dispUv).b, dispBlend * 0.72);
+            refracted = boostSaturation(vec3(rCh, baseBlur.g, bCh), (u_acrylic > 0.5) ? 1.18 : 1.44);
+        }
 
         // Adaptive liquid tint + user color theme (or live Aurora shift!)
         float bgLuma = dot(refracted, vec3(0.2126, 0.7152, 0.0722));
-        vec3 baseGlass = mix(vec3(0.06, 0.08, 0.14), vec3(0.16, 0.19, 0.28), smoothstep(0.15, 0.85, bgLuma));
+        vec3 baseGlass = (u_acrylic > 0.5)
+            ? mix(vec3(0.08, 0.10, 0.15), vec3(0.18, 0.21, 0.28), smoothstep(0.12, 0.85, bgLuma))
+            : mix(vec3(0.06, 0.08, 0.14), vec3(0.16, 0.19, 0.28), smoothstep(0.15, 0.85, bgLuma));
         vec3 activeTint = u_tint_color;
-        if (u_aurora > 0.5) {
+        if (u_aurora > 0.5 && u_eco_mode <= 0.5) {
             float flow = u_time * 0.085 + coordNorm * 0.62 + (p.y / max(u_pill_half.y, 1.0)) * 0.08;
             activeTint = auroraPalette(flow);
         }
         vec3 targetTint = mix(baseGlass, activeTint, clamp(u_tint_amount * (0.95 + 0.15 * u_aurora), 0.0, 1.0));
-        float baseMix = mix(0.28, 0.44, smoothstep(0.10, 0.85, bgLuma));
+        float baseMix = (u_acrylic > 0.5)
+            ? mix(0.46, 0.62, smoothstep(0.10, 0.85, bgLuma))
+            : mix(0.28, 0.44, smoothstep(0.10, 0.85, bgLuma));
         if (u_is_light > 0.5) {
-            targetTint = mix(vec3(0.84, 0.89, 0.96), activeTint, 0.55);
+            // Refined translucent frosted daylight glass (high legibility with dark ink, zero whitewash)
+            targetTint = mix(vec3(0.86, 0.90, 0.95), activeTint, 0.46);
             baseMix = mix(0.42, 0.58, clamp(u_tint_amount, 0.0, 1.0));
         } else {
-            baseMix = mix(baseMix, 0.58, u_tint_amount * 0.45);
+            // Adaptive contrast protection: deepen dark glass tint slightly over pure-white pages
+            // so dark themes (Obsidian, Cyber Dusk, Nordic Slate) stay vivid and legible everywhere.
+            float brightBgBoost = smoothstep(0.55, 0.95, bgLuma) * 0.24;
+            baseMix = mix(baseMix, 0.72, u_tint_amount * 0.50) + brightBgBoost;
         }
-        vec3 glass = mix(refracted, targetTint, clamp(baseMix, 0.16, 0.72));
+        if (u_eco_mode > 0.5) {
+            baseMix = max(baseMix, 0.74);
+        }
+        vec3 glass = mix(refracted, targetTint, clamp(baseMix, 0.18, 0.84));
 
-        // Top curved dome sheen
+        // Top curved dome sheen (softer satin finish in Acrylic/Light/Eco modes)
         float normY = clamp((p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5, 0.0, 1.0);
-        float topSheen = pow(max(1.0 - normY, 0.0), 2.6) * (u_is_light > 0.5 ? 0.28 : 0.16);
+        float sheenScale = (u_acrylic > 0.5 || u_eco_mode > 0.5) ? 0.50 : 1.0;
+        float topSheen = pow(max(1.0 - normY, 0.0), 2.6) * 0.15 * sheenScale;
         glass += mix(vec3(0.90, 0.95, 1.0), activeTint, 0.28 * u_tint_amount) * topSheen;
 
-        // Subtle etched-glass micro-grain
-        float micro = (microHash(gl_FragCoord.xy) - 0.5) * 0.016;
+        // Subtle etched-glass / Acrylic satin micro-grain
+        float micro = (microHash(gl_FragCoord.xy) - 0.5) * ((u_acrylic > 0.5) ? 0.012 : 0.016);
         glass += vec3(micro);
 
         // Cursor-tilted Fresnel specular rim + cool bounce
@@ -348,6 +373,8 @@ pub struct LiquidGlassRenderer {
     u_frost: Option<glow::UniformLocation>,
     u_is_light: Option<glow::UniformLocation>,
     u_aurora: Option<glow::UniformLocation>,
+    u_acrylic: Option<glow::UniformLocation>,
+    u_eco_mode: Option<glow::UniformLocation>,
 }
 
 impl LiquidGlassRenderer {
@@ -398,6 +425,8 @@ impl LiquidGlassRenderer {
                 u_frost: gl.get_uniform_location(program, "u_frost"),
                 u_is_light: gl.get_uniform_location(program, "u_is_light"),
                 u_aurora: gl.get_uniform_location(program, "u_aurora"),
+                u_acrylic: gl.get_uniform_location(program, "u_acrylic"),
+                u_eco_mode: gl.get_uniform_location(program, "u_eco_mode"),
                 program,
                 vao,
                 backdrop_tex,
@@ -529,6 +558,8 @@ impl LiquidGlassRenderer {
             gl.uniform_1_f32(self.u_frost.as_ref(), uniforms.frost);
             gl.uniform_1_f32(self.u_is_light.as_ref(), uniforms.is_light);
             gl.uniform_1_f32(self.u_aurora.as_ref(), uniforms.aurora);
+            gl.uniform_1_f32(self.u_acrylic.as_ref(), uniforms.acrylic);
+            gl.uniform_1_f32(self.u_eco_mode.as_ref(), uniforms.eco_mode);
 
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
@@ -660,10 +691,31 @@ pub fn capture_window_region_rgba(
             return None;
         }
 
-        let ix0 = target_rc.0.max(wrc.left);
-        let iy0 = target_rc.1.max(wrc.top);
-        let ix1 = target_rc.2.min(wrc.right);
-        let iy1 = target_rc.3.min(wrc.bottom);
+        // Exclude invisible Win11 DWM drop-shadow borders (typically 7-8px on left/right/bottom)
+        // so PrintWindow never composites black shadow stripes into the pill's left/right edge.
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+        let mut vis_rc = wrc;
+        let mut ext_rc = RECT::default();
+        if DwmGetWindowAttribute(
+            under_hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut ext_rc as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            && ext_rc.right > ext_rc.left
+            && ext_rc.bottom > ext_rc.top
+        {
+            vis_rc.left = ext_rc.left.max(wrc.left);
+            vis_rc.top = ext_rc.top.max(wrc.top);
+            vis_rc.right = ext_rc.right.min(wrc.right);
+            vis_rc.bottom = ext_rc.bottom.min(wrc.bottom);
+        }
+
+        let ix0 = target_rc.0.max(vis_rc.left);
+        let iy0 = target_rc.1.max(vis_rc.top);
+        let ix1 = target_rc.2.min(vis_rc.right);
+        let iy1 = target_rc.3.min(vis_rc.bottom);
         if ix1 <= ix0 || iy1 <= iy0 {
             return None;
         }

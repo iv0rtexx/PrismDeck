@@ -12,16 +12,17 @@
 <h1 align="center">PrismDeck</h1>
 
 <p align="center">
-  <strong>Nexus for gamers:</strong> native Rust, GLSL 330 liquid glass, <code>SW_HIDE</code> ~0% idle GPU, no skin scripting, offline by default, zero webviews.
+  <strong>The zero-idle Liquid Glass dock for Windows 10/11:</strong> pure Rust, GLSL 330 refraction &amp; Fluent Acrylic, <code>0.00%</code> hidden CPU/GPU, live DWM previews, zero-idle Glass Tiles, Auto Game Mode, offline by default.
 </p>
 
 <p align="center">
-  <img src="docs/preview-demo.gif" alt="PrismDeck 9.5-second real-app demo — hover magnification, capped-pill scroll, liquid-glass menu, and Rose, Mint, Cyan, and Aurora color themes" width="82%" />
+  <img src="docs/preview-demo.gif" alt="PrismDeck live demo — Acrylic Frosted Glass, Zero-Idle Glass Tiles, Wave Magnify hover, organized Settings, instant Dark and Light curated themes, Display and Auto Game Mode, and Library" width="84%" />
 </p>
 
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><strong>Download PrismDeck.exe (Beta)</strong></a> ·
   <a href="#comparison">Comparison</a> ·
+  <a href="#showcase">Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#controls">Controls</a> ·
   <a href="#display--dpi-notes">DPI &amp; Monitors</a> ·
@@ -29,44 +30,85 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.4.0-beta.1`):** Full Liquid Glass Settings & Context Menu overhaul, 5 selectable dock animations, general app/folder/file/URL pinning, ambient edge auto-hide, hold-to-reorder icons (configurable hold time), detached Collections pill (`Tab` / `Ctrl+1..9`), Playtime Dashboard & 30-day heatmap, Winstep Nexus read-only importer, hybrid offline game scanner, Xbox/PlayStation/Switch Pro/generic HID controllers, full Arabic/RTL UI, and GitHub build-provenance attestation. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report PlayStation/Switch hardware, DPI, or multi-monitor edge cases.
+> **Beta (`v1.4.0-beta.2`):** Reorganized two-column Liquid Glass Settings with crisp readability over busy windows, **SDF-clipped Fluent Acrylic**, **Zero-Idle Glass Tiles** (`Clock/Date`, `CPU %`, `RAM %`, `GPU %`, `Network Up/Down` — `0%` polling when hidden), **Universal Running App Indicators + Live Windows DWM Hover Previews + Click-to-Focus** (including auto-updating Discord/Squirrel &amp; Microsoft Store/UWP apps), **Auto Game Mode** (`Eco Glass` + fullscreen edge-reveal guard), **Dock Profiles &amp; Liquid Glass Stacks**, **5 Curated Dark &amp; Light Themes** + portable `.prismtheme.json` theme packs, procedural in-memory **Sound Cues**, **Offline App Scanner**, configurable **Edge Reveal Delay (`0–1500 ms`)**, and full **Arabic/RTL UI**. Report hardware, DPI, or controller edge cases using our [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml).
 
 ---
 
 ## Comparison
 
-| | **PrismDeck** | Winstep Nexus | Rainmeter | Playnite |
-| --- | --- | --- | --- | --- |
-| **Purpose** | Games, launchers &amp; pinned apps dock | General desktop dock | Skin/widget host | Full library manager |
-| **Stack / Size** | Pure Rust + GLSL (`~6.4 MB`) | Closed native app | C++ skin runtime + plugins | .NET / WPF (heavier) |
-| **Idle GPU (hidden)** | **`~0%`** (`SW_HIDE` unmaps swapchain) | Always resident | Depends on active skins | Minimized tray/window |
-| **Refraction Shader** | Built-in SDF lens + 13-tap blur | Static blur/bitmap | Needs external plugins | No dock refraction |
-| **General App / Folder / URL Pinning** | **Yes** (drag-drop, browse, paste path/URL) | Yes | Manual skins | Games/apps only |
-| **Ambient Edge Auto-Hide** | **Yes** (10 Hz edge reveal, `~0%` idle GPU) | Yes | Skin-dependent | No |
-| **Drag-to-Reorder &amp; Separators** | **Yes** (hold-to-reorder + labeled separators) | Yes | Manual edit | List sort |
-| **Winstep Nexus Import** | **Built-in read-only importer** (with review picker) | Native | No | No |
-| **Offline by default** | **Yes** (opt-in SteamGridDB &amp; local Discord IPC only) | Yes | Skin-dependent | Plugin-dependent |
-| **Controller nav** | **Xbox, DS4, DualSense, Switch Pro, HID** | No | No | Yes (Fullscreen mode) |
-| **Arabic / RTL UI** | **Built-in** (`EN` / `العربية`) | Partial | Skin-dependent | Community locale |
-| **Open Source (MIT)** | **Yes** | No | Yes (GPL) | Yes (MIT) |
+Facts over superlatives — how PrismDeck stacks up against the most popular Windows docks and game launchers:
 
-> **What PrismDeck intentionally does NOT do:** desktop widgets (clocks/weather/CPU meters), custom skin scripting, or multi-dock / tabbed shelf workspaces. If you use Nexus strictly as a fast launcher dock for games, apps, folders, and links, PrismDeck gives you a native Rust liquid-glass replacement with ~0% hidden GPU.
+| Capability | **PrismDeck** | Winstep Nexus (Free) | Playnite | Rainmeter |
+| --- | --- | --- | --- | --- |
+| **Idle CPU / GPU (Hidden)** | **`0.00%` CPU / `0.00%` GPU** (`SW_HIDE` unmaps swapchain) | Always resident | Heavy desktop window / tray | Depends on active skins |
+| **Native Stack &amp; Footprint** | **Single portable Rust `.exe`** (no Electron, no WebViews) | Legacy Win32 installer + services | .NET / WPF + plugins | C++ runtime + `.ini` scripts |
+| **Glass Material** | **GLSL 330 SDF Liquid Glass + SDF-clipped Fluent Acrylic** | Bitmap `.nxtheme` skins | Standard XAML | External blur plugins |
+| **Live System Tiles** | **Zero-Idle Glass Tiles** (Clock, CPU, RAM, GPU %, Net — `0%` hidden polling) | Always-on modules | No | Always-on skins |
+| **Running Apps &amp; Previews** | **Process-identity bars + click-to-focus + live DWM hover thumbnails** *(incl. Discord/Squirrel &amp; Store/UWP)* | Full taskbar/tray replacement | Launch status only | Plugin-based |
+| **Auto Game Mode** | **Built-in Eco Glass + Fullscreen Edge-Reveal Guard** (`>70%` GPU / 3D) | Manual pause / hide | Fullscreen mode only | Manual |
+| **Workspaces &amp; Grouping** | **Dock Profiles** (hotkey/controller) + **Liquid Glass Stacks** + Separators | Multi-dock + Shelf *(paid for Shelf)* | Library filters | Multi-layout |
+| **Ambient Edge Auto-Hide** | **Yes** (`0–1500 ms` reveal delay, `0%` hidden GPU) | Yes | No | Skin-dependent |
+| **Themes &amp; Audio** | **5 curated Dark/Light themes + `<64 KB` `.prismtheme.json` + procedural Sound Cues** | `.nxtheme` packs + `.wav` packs | Theme packages | `.rmskin` |
+| **Discovery &amp; Migration** | **Offline Game + App Scanners + read-only Winstep Nexus Importer** | Native | Store plugins | Manual |
+| **Controller Navigation** | **Xbox, DS4, DualSense, Switch Pro, HID** (remappable combo) | No | Yes (Fullscreen mode) | No |
+| **Arabic / RTL UI** | **Built-in live toggle** (`EN` / `العربية`, zero bundled font bloat) | Partial | Community locale | Manual |
+| **Offline &amp; Open Source** | **100% offline by default · MIT License** | Closed source | Open source (MIT) | Open source (GPL) |
+
+> **What PrismDeck intentionally does NOT do** (to stay fast, portable, AV-clean, and at `0.00%` hidden idle):
+> 1. **Taskbar / System Tray Replacement:** Complements the Windows taskbar instead of replacing it.
+> 2. **Multiple Simultaneous Docks:** Uses one clean island with instant **Dock Profiles** and **Glass Stacks** rather than multiple always-on edges.
+> 3. **Weather, Email, or Always-On Desktop Widgets:** Only gamer-relevant live Glass Tiles — sampled strictly while the dock is open.
+> 4. **GPU Temp / Fan RPM Sensors:** Omitted intentionally because reliable hardware thermal reads on Windows require vendor kernel drivers (Ring0/NVML) or Administrator privileges.
+> 5. **Bitmap `.nxtheme` Skins or External Audio Packs:** Themes are strictly validated `<64 KB` JSON files driving the GLSL 330 shader; sound cues are synthesized in memory with zero external `.wav` assets.
+
+---
+
+## Showcase
+
+<p align="center">
+  <img src="docs/preview-bottom.png" alt="PrismDeck Acrylic Frosted Glass bottom dock with Zero-Idle Glass Tiles (Clock, CPU %, RAM %)" width="88%" />
+  <br /><sub><strong>Bottom Dock + Zero-Idle Glass Tiles</strong> — Clock/Date, CPU %, and RAM % update only while the dock is open (`0%` polling when hidden)</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-menu.png" alt="PrismDeck organized Dark Theme Settings panel" width="100%" />
+      <br /><sub><strong>Organized Settings (Dark)</strong> — Clear section hierarchy, frosted scrim over busy windows, and instant theme switching</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-light.png" alt="PrismDeck Alabaster Light Theme Settings and daylight glass dock" width="100%" />
+      <br /><sub><strong>Alabaster Light Theme</strong> — High-contrast daylight glass with crisp slate ink and royal-blue active controls</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="60%">
+      <img src="docs/preview-arabic.png" alt="PrismDeck Arabic RTL Settings interface" width="100%" />
+      <br /><sub><strong>Full Arabic / RTL UI</strong> — Mirrored sidebar, right-aligned headers &amp; cards, pure-Rust connected Arabic shaping</sub>
+    </td>
+    <td align="center" width="40%">
+      <img src="docs/preview-side.png" alt="PrismDeck vertical left edge morph and Liquid Glass context menu" width="100%" />
+      <br /><sub><strong>Left Edge Morph + Context Menu</strong> — Violet Acrylic side column with vector-icon entry menu</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Features
 
-- **GLSL 330 Liquid Glass & UI Overhaul (`src/liquid_glass.rs`, `src/ui/settings.rs`, `src/ui/menus.rs`):** Rounded-box SDF refraction, 13-tap Gaussian frosted blur, edge chromatic dispersion, Fresnel rim lighting, and launch ripple. Includes redesigned Liquid Glass right-click Context Menus & `Options >` submenus (vector icons, hover pills, shortcut badges), modern macOS/visionOS Liquid Glass Settings sliders (with full-spectrum HSV `Hue` gradient and live color-swatch hex inputs), smearing/clipping-free Settings backdrop with DPI-safe UV mapping, and real-time non-stale Dock backdrop invalidation (plus optional Windows 11 DWM Acrylic mode).
-- **Full Appearance Customization & Selectable Dock Motion (`src/storage.rs`, `src/ui/settings.rs`, `src/ui/dock.rs`):** Live-preview controls for icon size/spacing, padding, corner radius, dock edge offset, hover magnification, glass opacity/blur/tint, Fresnel rim glow/thickness, drop shadow, primary accent, typography, hidden bottom dock scrollbar with soft edge fades, one-click **Reset to Defaults**, and 5 frame-rate-independent **Scroll & Switch Animations** (`Smooth Glide`, `Spring Bounce`, `Wave`, `Carousel`, `Instant`) that settle cleanly to `~0%` idle CPU/GPU.
-- **Glass Color Themes & Presets:** `Auto`, `Aurora`, `Cyan`, `Violet`, `Rose`, `Mint`, `Gold`, `Frost`, and `Custom` hue/tint/frost sliders, plus custom saved Glass Presets.
-- **`~0%` Idle GPU (`SW_HIDE`):** Unmaps the OpenGL swapchain once closed. The Win32 shell thread restores `ShowWindow(SW_SHOW)` directly on hotkey, tray click, ambient edge hover, or controller summon.
-- **All-Controller Support & Remappable Combo (`src/gamepad.rs`, `src/win_utils.rs::hid_gamepad`):** Zero-dependency `xinput1_4.dll` + dynamic `hid.dll` / `setupapi.dll` backend. Auto-detects pad family and shows matching button names: **Xbox** (`LB/RB/View/A/B/Y`), **PlayStation DS4 & DualSense** (`L1/R1/Create/Cross/Circle/Triangle`), **Switch Pro** (`L/R/Minus/B/A/X`, positional), and **generic HID**. Hold-to-rebind summon combo right inside Settings (`games.json` `gamepad_summon_mask`). Sleeps `1.5s` when disconnected (~0% CPU).
-- **Complete Arabic & English UI (`src/i18n.rs`):** Live `EN` / `العربية` toggle (no restart) across Settings, dock menus, submenus, entry options, scan picker, HUD strips, and tooltips. Uses Windows system font fallback (`Segoe UI`) plus pure-Rust Arabic contextual shaping and RTL reordering with zero bundled font bloat.
-- **Hybrid Offline Game Scanner (`src/scanner.rs`, `assets/known_games.json`):** Installed-only store manifest scanning across Steam (`libraryfolders.vdf` + `StateFlags & 4`), Epic Games (`bIsIncompleteInstall == false`, skipping `UE_*`), Riot Games (`Metadata/*.product_settings.yaml` & Uninstall keys, excluding Riot Client), GOG Galaxy, Ubisoft Connect, EA, Battle.net, and Xbox/Game Pass — combined with an embedded offline `known_games.json` catalog (104+ popular titles) for standalone PC games. Strictly filters out non-game tools/launchers/redistributables, logs diagnostics to `%LOCALAPPDATA%\PrismDeck\scanner.log`, and always opens a review picker with clear "already pinned" feedback.
-- **Configurable Local Discord Rich Presence (`src/discord_ipc.rs`):** Strictly opt-in (Off by default) 100% local Windows Named Pipe IPC (`\\.\pipe\discord-ipc-0`..`9`) with zero HTTP requests, customizable Discord Application ID in Settings (validated 17–20 digit Snowflake + **Reset to Default**), and local diagnostics in `%LOCALAPPDATA%\PrismDeck\discord_rpc.log`.
-- **Opt-In SteamGridDB Cover Art (`src/cover_art.rs`):** Zero network calls unless you add your own API key (encrypted at rest via Windows **DPAPI** in `%LOCALAPPDATA%\PrismDeck\sgdb_key.dpapi`) and click **Fetch Art** on a game. Uses native `winhttp.dll`.
-- **Playtime, Clean Exit & Least-Privilege Force Kill (`src/sessions.rs`, `src/win_utils.rs`):** Win32 Job Object session tracking, per-game `IAudioSessionManager2` mute in the Now Playing strip, guaranteed zero-zombie PrismDeck exit, least-privilege PID/Job-verified Force Kill (`PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`) with elevation error reporting, generation-tokenized 15s companion launcher auto-close, `Run as Admin`, `High CPU`, and reliable `Open Install Folder`.
-- **Portable Storage:** `games.json` / `.bak` stay next to `PrismDeck.exe`. The rebuildable icon cache lives under `%LOCALAPPDATA%\PrismDeck\icon_cache`.
+- **GLSL 330 Liquid Glass &amp; SDF-Clipped Fluent Acrylic (`src/liquid_glass.rs`, `src/capture.rs`):** Rounded-box SDF refraction, 13-tap Gaussian frosted blur, edge chromatic dispersion, Fresnel rim lighting, launch ripple, and smooth Fluent Acrylic blur clipped cleanly to the rounded pill (zero rectangular OS corner bleed or edge streaking).
+- **Zero-Idle Architecture (`0.00%` CPU / `0.00%` GPU Hidden):** When hidden (`SW_HIDE`), PrismDeck unmaps the swapchain and parks the UI loop completely. The Win32 shell thread wakes the dock instantly via hotkey, tray click, controller combo, or ambient screen-edge hover (`0–1500 ms` configurable reveal delay).
+- **Auto Game Mode (Eco Glass + Fullscreen Edge Guard):** Automatically detects fullscreen 3D games (`SHQueryUserNotificationState`), running pinned games, or heavy GPU workloads (`>70%`), switching to a lightweight Eco Glass shader pass and optionally blocking accidental screen-edge reveals mid-match (`Alt+G` and controller summon always still work).
+- **Zero-Idle Glass Tiles (`src/tiles.rs`):** Pure Win32 `Clock & Date` (on by default) plus opt-in `CPU %`, `RAM %`, `GPU %`, and `Network Up/Down` pills integrated directly into the floating Liquid Glass strip — zero sampling while hidden.
+- **Universal Running Indicators, Live DWM Hover Previews &amp; Click-to-Focus (`src/dwm_preview.rs`):** 3-tier process-identity matcher tracks standard `.exe` apps, auto-updating Electron/Squirrel apps (e.g. Discord `phoenix-2.0` / `app-*`), Microsoft Store `WindowsApps` aliases, and UWP `ApplicationFrameHost` apps — displaying green running bars, live hardware-composited Windows DWM thumbnail previews on hover, and single-click window focus (with per-entry multi-instance opt-out).
+- **Dock Profiles &amp; Liquid Glass Stacks (`src/storage.rs`, `src/ui/dock.rs`):** Create separate dock loadouts (`Gaming`, `Work`, `Study`) and switch instantly via Settings, `Ctrl+Alt+Left/Right`, `Ctrl+[/]`, or controller `LB/RB`. Group icons into frosted 2×2 **Glass Stacks** with floating popovers.
+- **Curated Dark &amp; Light Themes + Portable Theme Packs (`src/theme_pack.rs`):** 5 built-in themes (`Obsidian Glass`, `Alabaster Light`, `Cyber Dusk`, `Nordic Slate`, `Warm Daylight`), custom hue/tint/frost/geometry sliders, and drag-and-drop `<64 KB` `.prismtheme.json` Import/Export.
+- **5 Selectable Dock Animations &amp; Procedural Sound Cues (`src/ui/dock.rs`, `src/sound_cues.rs`):** Choose between `Smooth Glide`, `Spring Bounce`, `Wave Magnify`, `Carousel Focus`, and `Instant Snap` (live preview on click, zero-idle settle), plus optional in-memory synthesized Sound Cues (`Glass`, `Click`, `Chime`, off by default).
+- **Offline Game &amp; App Scanners + Winstep Nexus Importer (`src/scanner.rs`, `src/nexus_import.rs`):** Installed-only store manifest scanning (Steam, Epic, Riot, GOG, Ubisoft, EA, Battle.net, Xbox/Game Pass) + 104-title offline `known_games.json` catalog, Start Menu &amp; Uninstall **App Scanner** (filtering uninstallers/runtimes), and read-only **Winstep Nexus** dock importer — all routed through a clean Review Picker.
+- **All-Controller Support &amp; Remappable Combo (`src/gamepad.rs`):** Zero-dependency `xinput1_4.dll` + dynamic `hid.dll`/`setupapi.dll` backend with native button labels for **Xbox**, **PlayStation DS4/DualSense**, **Switch Pro**, and generic HID pads. Sleeps `1.5s` when disconnected (`~0%` CPU).
+- **Complete Arabic &amp; English UI (`src/i18n.rs`):** Live `EN` / `العربية` toggle (no restart) with mirrored RTL layout and pure-Rust contextual Arabic shaping.
+- **Playtime Dashboard, Real Force Kill &amp; Opt-In Integrations (`src/sessions.rs`, `src/cover_art.rs`, `src/discord_ipc.rs`):** Job Object playtime tracking + 30-day heatmap, per-game audio mute in Now Playing, real End Task (Force Kill) across game subfolders/URI apps with clear feedback, optional local Named Pipe Discord Rich Presence (zero internet calls), and strictly opt-in DPAPI-encrypted SteamGridDB cover art.
 
 ---
 
@@ -74,40 +116,22 @@
 
 | Action | Input |
 | --- | --- |
-| Toggle Dock | `Alt + G` *(rebindable)* · Tray left-click · `LB + RB + View` *(rebindable, family-aware)* |
-| Navigate (Controller) | D-pad / Left Stick · Confirm (`A` / `Cross` / `B`) · Back (`B` / `Circle` / `A`) · Spin (`Y` / `Triangle` / `X`) |
-| Search & Launch | Type to filter → `Enter` (or `1`–`9` when search is empty) |
+| Toggle Dock | `Alt + G` *(rebindable)* · Tray left-click · Screen edge hover (`0–1500 ms`) · `LB + RB + View` *(rebindable)* |
+| Navigate (Controller) | D-pad / Left Stick · Confirm (`A`/`Cross`/`B`) · Back (`B`/`Circle`/`A`) · Spin (`Y`/`Triangle`/`X`) · Profiles (`LB`/`RB`) |
+| Search &amp; Launch | Type to filter → `Enter` (or `1`–`9` when search is empty) |
 | Scroll Large Libraries | Mouse wheel or `‹` / `›` chevrons |
-| Launch / Rename / Reorder | Left-click icon · `F2` rename · Hold left-click (`0.3–5.0s`) to drag-reorder |
-| Switch Collections | `Tab` / `Shift+Tab` / `Ctrl+1`–`9` (reveals detached Liquid Glass Collections pill) |
-| Add `.exe` / `.lnk` / `.url` | Drag onto dock · `+` button · Right-click → `Add Game...` |
-| Reposition / Edge Morph | Right-click drag background (`Left` / `Bottom` / `Right`) |
-| Language Toggle | Dock menu → `EN` / `العربية` |
-| Hide / Close Menu | `Esc` or right-click same icon/background again |
+| Focus / Launch / Reorder | Left-click (focuses running window or launches) · `F2` rename · Hold left-click (`0.3–5.0s`) to drag-reorder |
+| Switch Collections / Profiles | `Tab` / `Shift+Tab` / `Ctrl+1`–`9` (Collections) · `Ctrl+Alt+Left/Right` or `Ctrl+[/]` (Profiles) |
+| Add Apps, Folders, Links, Themes | Drag onto dock (`.exe`, `.lnk`, `.url`, folders, `.prismtheme.json`) · Right-click → Settings → `Library` |
+| Reposition / Edge Morph | Right-click drag background (`Left` / `Bottom` / `Right`) or Settings → `Display` → `Dock Position` |
+| Hide / Close Menu | `Esc` or click outside |
 
 ---
 
-## Static Views
+## Display, Controller &amp; DPI Notes
 
-<table>
-  <tr>
-    <td align="center" width="66%">
-      <img src="docs/preview-menu.png" alt="PrismDeck liquid-glass right-click menu" width="100%" />
-      <br /><sub>Right-click menu with color swatches, edge chips &amp; hotkey recorder</sub>
-    </td>
-    <td align="center" width="34%">
-      <img src="docs/preview-side.png" alt="PrismDeck vertical side column" width="100%" />
-      <br /><sub>Auto-morphed left column (Violet)</sub>
-    </td>
-  </tr>
-</table>
-
----
-
-## Display, Controller & DPI Notes
-
-- **Tested directly on hardware:** Windows 11 x64 (`1080p @ 180 Hz`, `100%` scaling), Radeon RX 580, horizontal bottom dock & vertical left/right edge morph, `Appear in Live Streams` on & off, Xbox controller (`XInput`), and live `EN / العربية` RTL menus.
-- **Built & unit-tested (seeking beta hardware reports):** PlayStation DS4/DualSense (USB & Bluetooth HID reports), Nintendo Switch Pro (`0x30` & `0x3F`), generic DirectInput/HID pads, multi-monitor setups (`GetDpiForMonitor` + per-anchor `work_area_for_point`), and `125%` / `150%` / mixed-DPI scaling.
+- **Tested directly on hardware:** Windows 11 x64 (`1080p @ 180 Hz`, `100%` scaling), Radeon RX 580, horizontal bottom dock &amp; vertical left/right edge morph, Fluent Acrylic, Glass Tiles, live DWM hover previews (including Discord `phoenix-2.0`), Auto Game Mode, `Appear in Live Streams`, Xbox controller (`XInput`), and live `EN / العربية` RTL UI.
+- **Built &amp; unit-tested (seeking beta hardware reports):** PlayStation DS4/DualSense (USB &amp; Bluetooth HID reports), Nintendo Switch Pro (`0x30` &amp; `0x3F`), generic DirectInput/HID pads, multi-monitor setups (`GetDpiForMonitor` + per-anchor `work_area_for_point`), and `125%` / `150%` / mixed-DPI scaling.
 - Found a quirk with your controller, monitor, or DPI? Open a [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) with your exact setup.
 
 ---
@@ -115,10 +139,10 @@
 ## Installation
 
 ### GitHub Release (Recommended)
-Download **`PrismDeck.exe`** from [Releases](https://github.com/iv0rtexx/PrismDeck/releases/latest) — compiled on `windows-latest` MSVC with embedded 9-size icon and `VERSIONINFO`.
+Download **`PrismDeck.exe`** from [Releases](https://github.com/iv0rtexx/PrismDeck/releases/latest) — compiled on `windows-latest` MSVC with embedded 9-size icon, `VERSIONINFO`, and GitHub build-provenance attestation.
 
 ### Rustyard
-PrismDeck is verified and listed on [Rustyard](https://rustyard.store/apps/prismdeck/) (GitHub-attested build, `0/70` VirusTotal, checksum verification).
+PrismDeck is verified and listed on [Rustyard](https://rustyard.store/apps/prismdeck/) (GitHub-attested build, checksum verification).
 
 ### Scoop
 ```powershell
@@ -126,7 +150,7 @@ scoop install https://raw.githubusercontent.com/iv0rtexx/PrismDeck/main/scoop/pr
 ```
 
 ### Winget (Manifest Ready)
-A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/`](winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/) for submission to `microsoft/winget-pkgs` (held for `v1.3.0` stable).
+A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/`](winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/) for submission to `microsoft/winget-pkgs`.
 
 ### Build from Source (MSVC)
 ```powershell
@@ -135,7 +159,7 @@ cargo build --release
 
 ---
 
-## Security & VirusTotal
+## Security &amp; VirusTotal
 
 PrismDeck makes **zero background network requests**. The only network code in the repository is the strictly opt-in `winhttp.dll` SteamGridDB lookup (triggered only when you provide an API key and click **Fetch Art**).
 
@@ -144,9 +168,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 | **`v1.4.0-beta.1`** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408)** | 69 engines clean (CrowdStrike, Kaspersky, Bitdefender, ESET, SecureAge: Clean) · 1 generic ML flag (`Microsoft: Trojan:Win32/Wacatac.B!ml` on unsigned binary). `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.37 MB`) |
 | **`v1.3.0-beta.8`** | GitHub Actions MSVC (attested) | **[`0/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf)** | **Clean across all 70 engines!** GitHub-attested MSVC build (`4.76 MB`) |
 | **`v1.3.0-beta.7`** | GitHub Actions MSVC | **[`1/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428)** | Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Bkav Pro: Clean · Only `SecureAge` (`4.75 MB`) |
-| **`v1.3.0-beta.6`** | GitHub Actions MSVC | Not scanned (`95c5d9c8...`, superseded by `beta.7`) | MSVC build (`4.71 MB`), blocking Clippy `-D warnings` green |
-| **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender: Clean · CrowdStrike: Clean · Bkav Pro: Clean · Tags: `peexe`, `64bits` |
-| **`v1.2.2`** | GitHub Actions MSVC | [`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050) | Defender: Clean · CrowdStrike: Clean · Tags: `peexe`, `64bits` |
+| **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender, CrowdStrike, Bkav Pro: Clean (`peexe`, `64bits`) |
 
 Verify locally (`v1.4.0-beta.1` GitHub Release `PrismDeck.exe` SHA-256: `ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408`):
 ```powershell
@@ -159,8 +181,8 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 
 ## Roadmap
 
-- **Now (`v1.4.0-beta.1`):** Liquid Glass Settings & Context Menu overhaul, live geometry/blur/rim sliders, 5 selectable scroll animations, DWM Acrylic mode, general app/folder/file/URL pinning, ambient edge auto-hide, hold-to-reorder icons (configurable hold time), detached Collections pill, Playtime Dashboard & 30-day heatmap, Winstep Nexus read-only importer, hybrid offline scanner (`known_games.json`), local Discord IPC, `RT_MANIFEST`, and GitHub build-provenance attestation.
-- **`v1.4.0` Stable:** Confirm real-world PS/Switch/generic HID and `125%` / `150%` mixed-DPI beta reports, restore `0/70` VirusTotal clean status on the attested MSVC binary, and submit Winget PR to `microsoft/winget-pkgs`.
+- **Now (`v1.4.0-beta.2`):** Reorganized Settings hierarchy &amp; high-contrast frosted readability, SDF-clipped Fluent Acrylic, Zero-Idle Glass Tiles, Universal Running App Indicators + Live DWM Hover Previews, Auto Game Mode (Eco Glass + Fullscreen Edge Guard), Dock Profiles &amp; Glass Stacks, 5 Curated Dark/Light Themes + `.prismtheme.json`, procedural Sound Cues, Offline App Scanner, configurable Edge Reveal Delay (`ms`), and reliable End Task.
+- **`v1.4.0` Stable:** Confirm real-world PS/Switch/generic HID and `125%` / `150%` mixed-DPI beta reports, verify clean VirusTotal status on the attested MSVC binary, and submit Winget PR to `microsoft/winget-pkgs`.
 
 ---
 
@@ -170,25 +192,32 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 ├── .github/
 │   ├── ISSUE_TEMPLATE/             # Bug report (Windows/DPI/monitor) & feature forms
 │   └── workflows/release.yml       # MSVC check, tests, blocking Clippy, icon check & SHA-256
-├── assets/                         # Brand SVG/PNG, banner, 9-size prismdeck.ico
-├── docs/                           # 9.5s demo GIF, static previews & Director reports
+├── assets/                         # Brand SVG/PNG, banner, 9-size prismdeck.ico, known_games.json
+├── docs/                           # Live demo GIF, Dark/Light/Arabic/Side previews & Director reports
 ├── scoop/prismdeck.json            # Scoop manifest
 ├── scripts/                        # Reusable studio preview generator & icon embedder
 ├── winget/manifests/               # WinGet 1.6.0 portable manifest (staged for PR)
 └── src/
-    ├── main.rs                     # Entry point, DPI-aware ViewportBuilder
-    ├── app.rs                      # Core state, springs, SW_HIDE, input & session loop
-    ├── capture.rs                  # Background capture thread (Arc<[u8]> + throttling)
-    ├── sessions.rs                 # Job Object tracking & SweepCoordinator
+    ├── main.rs                     # Entry point, CLI flags & DPI-aware ViewportBuilder
+    ├── app.rs                      # Core state, springs, SW_HIDE zero-idle park, Auto Game Mode
+    ├── capture.rs                  # Background capture thread (Arc<[u8]> + DWM shadow crop)
+    ├── liquid_glass.rs             # GLSL 330 SDF refraction, Fluent Acrylic & Eco Glass shader
+    ├── dwm_preview.rs              # 3-tier universal running-window matcher & live DWM thumbnails
+    ├── tiles.rs                    # Zero-idle Win32 Glass Tiles (Clock, CPU, RAM, GPU %, Net)
+    ├── theme_pack.rs               # 5 curated Dark/Light themes & validated .prismtheme.json I/O
+    ├── sound_cues.rs               # Procedural in-memory WAV sound cues (Glass, Click, Chime)
+    ├── sessions.rs                 # Job Object tracking, SweepCoordinator & playtime stats
     ├── gamepad.rs                  # Multi-family controller engine & combo recorder
     ├── i18n.rs                     # EN/AR translations, Arabic shaping & RTL helpers
-    ├── liquid_glass.rs             # GLSL 330 SDF refraction, tex_sub_image_2d & PrintWindow
+    ├── scanner.rs                  # Multi-store offline PC game & installed app scanners
+    ├── nexus_import.rs             # Read-only Winstep Nexus dock importer
     ├── cover_art.rs                # Opt-in WinHTTP SteamGridDB lookup
-    ├── scanner.rs                  # Multi-store offline PC game scanner
-    ├── storage.rs                  # Portable games.json, .bak recovery & DPAPI key store
+    ├── discord_ipc.rs              # Opt-in local Named Pipe Discord Rich Presence
+    ├── auto_categorize.rs          # Offline game genre/launcher auto-tagger
+    ├── storage.rs                  # Portable games.json, profiles, .bak recovery & DPAPI store
     ├── icons.rs                    # Icon extraction, custom override & accent sampler
-    ├── win_utils.rs                # Hotkey, tray, Jobs, mute, DPAPI & hid_gamepad FFI
-    └── ui/                         # dock.rs, menus.rs, scan_picker.rs, hud.rs, helpers.rs
+    ├── win_utils.rs                # Hotkey, tray, Jobs, mute, End Task, DPAPI & HID FFI
+    └── ui/                         # dock.rs, settings.rs, menus.rs, scan_picker.rs, stats.rs, hud.rs, helpers.rs
 ```
 
 ## License

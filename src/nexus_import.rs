@@ -327,11 +327,13 @@ fn build_nexus_entry(
         notes: String::new(),
         run_as_admin: false,
         high_priority: false,
+        allow_multi_instance: false,
         save_dir: None,
         auto_close_launcher: None,
         total_play_secs: 0,
         last_played_unix: None,
         launch_count: 0,
+        stack_items: Vec::new(),
     })
 }
 

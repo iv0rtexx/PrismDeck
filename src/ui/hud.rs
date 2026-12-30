@@ -304,14 +304,36 @@ impl PrismDeckApp {
             })
             .collect();
         let show_search = !self.search_query.is_empty();
+        let show_tiles = self.config.tiles.any_enabled();
+        if show_tiles {
+            if let Some(next_wait) = self
+                .tile_monitor
+                .poll_if_due(&self.config.tiles, lang.is_rtl())
+            {
+                ctx.request_repaint_after(next_wait);
+            }
+        }
 
-        if active_running.is_empty() && toast_active.is_none() && !show_search {
+        if active_running.is_empty() && toast_active.is_none() && !show_search && !show_tiles {
+            self.now_playing_rect = None;
             return;
         }
 
         let (vp_w, vp_h) = self.vp_size();
         let pill = self.current_pill_rect();
         let is_vert = is_vertical_edge(self.dock_edge);
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos()).or_else(|| {
+            self.cursor_local
+                .lock()
+                .ok()
+                .and_then(|c| *c)
+                .map(|p| Pos2::new(p[0], p[1]))
+        });
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
         let extra_offset = if self.collections_pill_anim > 0.02 {
             if is_vert { 126.0 } else { 38.0 }
         } else {
@@ -404,15 +426,203 @@ impl PrismDeckApp {
                             });
                     }
 
+                    if show_tiles {
+                        let snap = &self.tile_monitor.snapshot;
+                        let tiles_cfg = &self.config.tiles;
+                        let bg_slot = if has_shader {
+                            Some(ui.painter().add(egui::Shape::Noop))
+                        } else {
+                            None
+                        };
+                        let is_light_tile =
+                            self.config.glass_theme == crate::storage::GlassTheme::Frost;
+                        let tile_fill = if has_shader {
+                            if is_light_tile {
+                                Color32::from_rgba_unmultiplied(242, 246, 252, (96.0 * self.opacity) as u8)
+                            } else {
+                                Color32::from_rgba_unmultiplied(10, 14, 24, (118.0 * self.opacity) as u8)
+                            }
+                        } else if is_light_tile {
+                            Color32::from_rgba_unmultiplied(238, 243, 250, (226.0 * self.opacity) as u8)
+                        } else {
+                            Color32::from_rgba_unmultiplied(12, 18, 30, (218.0 * self.opacity) as u8)
+                        };
+                        let tile_border = if is_light_tile {
+                            Color32::from_rgba_unmultiplied(15, 23, 42, (46.0 * self.opacity) as u8)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, (44.0 * self.opacity) as u8)
+                        };
+                        let tile_frame = Frame::new()
+                            .fill(tile_fill)
+                            .stroke(Stroke::new(1.0_f32, tile_border))
+                            .corner_radius(CornerRadius::same(13))
+                            .inner_margin(Margin::symmetric(10, 4));
+                        let tile_resp = tile_frame.show(ui, |ui| {
+                            let inner_layout = if is_vert {
+                                egui::Layout::top_down(egui::Align::Min)
+                            } else {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            };
+                            ui.with_layout(inner_layout, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 3.0);
+                                let is_light = self.config.glass_theme == crate::storage::GlassTheme::Frost;
+                                let alpha = (240.0 * self.opacity) as u8;
+                                let muted_a = (195.0 * self.opacity) as u8;
+                                let text_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(15, 23, 42, alpha)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(240, 246, 255, alpha)
+                                };
+                                let muted_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(71, 85, 105, muted_a)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(178, 198, 224, muted_a)
+                                };
+                                let cpu_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(3, 105, 161, alpha)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(125, 211, 252, alpha)
+                                };
+                                let ram_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(109, 40, 217, alpha)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(196, 181, 253, alpha)
+                                };
+                                let gpu_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(4, 120, 87, alpha)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(110, 231, 183, alpha)
+                                };
+                                let net_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(180, 83, 9, alpha)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(253, 224, 71, alpha)
+                                };
+                                let sep_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(15, 23, 42, (90.0 * self.opacity) as u8)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)
+                                };
+                                let mut need_sep = false;
+                                let mut draw_sep = |ui: &mut egui::Ui| {
+                                    if need_sep && !is_vert {
+                                        ui.label(egui::RichText::new("·").size(11.0).color(sep_c));
+                                    }
+                                    need_sep = true;
+                                };
+
+                                if tiles_cfg.show_clock && !snap.time_text.is_empty() {
+                                    draw_sep(ui);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                        ui.label(
+                                            egui::RichText::new(&snap.time_text)
+                                                .strong()
+                                                .size(11.5)
+                                                .color(text_c),
+                                        );
+                                        if !snap.date_text.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(&snap.date_text)
+                                                    .size(10.5)
+                                                    .color(muted_c),
+                                            );
+                                        }
+                                    });
+                                }
+                                if tiles_cfg.show_cpu {
+                                    draw_sep(ui);
+                                    let val = snap
+                                        .cpu_pct
+                                        .map(|p| format!("{p:.0}%"))
+                                        .unwrap_or_else(|| "…".to_string());
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {val}",
+                                            tr(lang, "CPU", "معالج")
+                                        ))
+                                        .size(10.8)
+                                        .color(cpu_c),
+                                    );
+                                }
+                                if tiles_cfg.show_ram {
+                                    draw_sep(ui);
+                                    let val = snap
+                                        .ram_pct
+                                        .map(|p| format!("{p:.0}%"))
+                                        .unwrap_or_else(|| "…".to_string());
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {val}",
+                                            tr(lang, "RAM", "ذاكرة")
+                                        ))
+                                        .size(10.8)
+                                        .color(ram_c),
+                                    );
+                                }
+                                if tiles_cfg.show_gpu {
+                                    draw_sep(ui);
+                                    let val = snap
+                                        .gpu_pct
+                                        .map(|p| format!("{p:.0}%"))
+                                        .unwrap_or_else(|| "N/A".to_string());
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} {val}",
+                                            tr(lang, "GPU", "رسوميات")
+                                        ))
+                                        .size(10.8)
+                                        .color(gpu_c),
+                                    );
+                                }
+                                if tiles_cfg.show_net {
+                                    draw_sep(ui);
+                                    let txt = if snap.net_ready {
+                                        format!(
+                                            "↓{} ↑{}",
+                                            crate::tiles::format_net_rate(snap.net_down_bps),
+                                            crate::tiles::format_net_rate(snap.net_up_bps),
+                                        )
+                                    } else {
+                                        "↓… ↑…".to_string()
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(txt)
+                                            .size(10.5)
+                                            .color(net_c),
+                                    );
+                                }
+                            });
+                        });
+                        if let Some(idx) = bg_slot {
+                            let cb = self.build_glass_pill_callback(
+                                tile_resp.response.rect,
+                                13.0,
+                                self.opacity,
+                                local_ptr,
+                            );
+                            ui.painter().set(idx, egui::Shape::Callback(cb));
+                        }
+                    }
+
                     if let Some((ref id, ref title, ref exe_opt, elapsed)) = active_running.first() {
+                        let np_bg_slot = if has_shader {
+                            Some(ui.painter().add(egui::Shape::Noop))
+                        } else {
+                            None
+                        };
                         let np_resp = Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(12, 18, 30, 218))
+                            .fill(if has_shader {
+                                Color32::TRANSPARENT
+                            } else {
+                                Color32::from_rgba_unmultiplied(12, 18, 30, 218)
+                            })
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 120),
+                                Color32::from_rgba_unmultiplied(52, 211, 153, (130.0 * self.opacity) as u8),
                             ))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::symmetric(10, 5))
+                            .corner_radius(CornerRadius::same(13))
+                            .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let (dot_r, _) =
@@ -493,55 +703,417 @@ impl PrismDeckApp {
                                                 }
                                             }
                                         }
+                                    }
 
-                                        let confirming =
-                                            self.confirm_kill_id.as_deref() == Some(id.as_str());
-                                        let btn_txt = if confirming {
-                                            tr(lang, "Confirm?", "تأكيد؟")
-                                        } else {
-                                            tr(lang, "Kill", "إنهاء")
-                                        };
-                                        let btn = egui::Button::new(
-                                            egui::RichText::new(btn_txt).size(10.5).color(
-                                                if confirming {
-                                                    Color32::WHITE
-                                                } else {
-                                                    Color32::from_rgb(248, 113, 113)
-                                                },
-                                            ),
-                                        )
-                                        .fill(if confirming {
-                                            Color32::from_rgb(220, 38, 38)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(248, 113, 113, 28)
-                                        });
-                                        if ui.add(btn).clicked() {
+                                    let confirming =
+                                        self.confirm_kill_id.as_deref() == Some(id.as_str());
+                                    let btn_txt = if confirming {
+                                        tr(lang, "Confirm?", "تأكيد؟")
+                                    } else {
+                                        tr(lang, "End Task", "إنهاء")
+                                    };
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(btn_txt).size(10.5).color(
                                             if confirming {
-                                                let outcome = self.force_kill_entry(id, Some(exe));
-                                                if outcome == crate::win_utils::KillOutcome::AccessDenied {
-                                                    self.toast = Some((
-                                                        tr(
-                                                            lang,
-                                                            "Cannot terminate (game requires Administrator)",
-                                                            "تعذّر الإنهاء (اللعبة تعمل كمسؤول)",
-                                                        ),
-                                                        std::time::Instant::now(),
-                                                    ));
-                                                }
-                                                self.confirm_kill_id = None;
+                                                Color32::WHITE
                                             } else {
-                                                self.confirm_kill_id = Some(id.clone());
-                                            }
+                                                Color32::from_rgb(248, 113, 113)
+                                            },
+                                        ),
+                                    )
+                                    .fill(if confirming {
+                                        Color32::from_rgb(220, 38, 38)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 28)
+                                    });
+                                    if ui.add(btn).clicked() {
+                                        if confirming {
+                                            let outcome =
+                                                self.force_kill_entry(id, exe_opt.as_deref());
+                                            self.set_kill_outcome_toast(title, outcome);
+                                            self.confirm_kill_id = None;
+                                        } else {
+                                            self.confirm_kill_id = Some(id.clone());
                                         }
+                                        ctx.request_repaint();
                                     }
                                 });
                             });
+                        if let Some(idx) = np_bg_slot {
+                            let cb = self.build_glass_pill_callback(
+                                np_resp.response.rect,
+                                13.0,
+                                self.opacity,
+                                local_ptr,
+                            );
+                            ui.painter().set(idx, egui::Shape::Callback(cb));
+                        }
                         self.now_playing_rect = Some(np_resp.response.rect);
                     } else {
                         self.now_playing_rect = None;
                     }
                 });
             });
+    }
+
+    /// Renders a live Windows DWM thumbnail preview card in Liquid Glass over a hovered
+    /// running app/game icon, and unregisters the DWM handle immediately once dismissed.
+    pub(crate) fn draw_hover_dwm_preview(&mut self, ctx: &Context) {
+        let overlay_open = self.entry_menu.is_some()
+            || self.dock_menu_pos.is_some()
+            || self.scan_picker.is_some()
+            || self.playtime_dashboard_open
+            || self.launching.is_some()
+            || !self.is_open
+            || self.opacity < 0.35;
+        let Some((_id, slot_pos, src_hwnd, win_title, win_count)) =
+            self.hover_preview_target.take()
+        else {
+            self.dwm_thumb.hide();
+            return;
+        };
+        if overlay_open {
+            self.dwm_thumb.hide();
+            return;
+        }
+
+        let hwnd = self.hwnd_raw.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(win_rc) = crate::win_utils::window_rect_physical(hwnd) else {
+            self.dwm_thumb.hide();
+            return;
+        };
+        let (vp_w, vp_h) = self.vp_size();
+        let pill = self.current_pill_rect();
+        let lang = self.config.language;
+        let card_w = 220.0_f32.min(vp_w - 24.0);
+        let card_h = 152.0_f32.min(vp_h - 24.0);
+        let card_rect = match self.dock_edge {
+            DockEdge::Bottom => {
+                let x = (slot_pos.x - card_w * 0.5).clamp(10.0, (vp_w - card_w - 10.0).max(10.0));
+                let y = (pill.min.y - card_h - 14.0).clamp(10.0, (vp_h - card_h - 10.0).max(10.0));
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h))
+            }
+            DockEdge::Left => {
+                let x = (pill.max.x + 14.0).clamp(10.0, (vp_w - card_w - 10.0).max(10.0));
+                let y = (slot_pos.y - card_h * 0.5).clamp(10.0, (vp_h - card_h - 10.0).max(10.0));
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h))
+            }
+            DockEdge::Right => {
+                let x = (pill.min.x - card_w - 14.0).clamp(10.0, (vp_w - card_w - 10.0).max(10.0));
+                let y = (slot_pos.y - card_h * 0.5).clamp(10.0, (vp_h - card_h - 10.0).max(10.0));
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h))
+            }
+        };
+
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos());
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let title_trimmed: String = if win_title.chars().count() > 24 {
+            let s: String = win_title.chars().take(23).collect();
+            format!("{s}…")
+        } else {
+            win_title
+        };
+        let header = if win_count > 1 {
+            format!("{title_trimmed}  (+{})", win_count - 1)
+        } else {
+            title_trimmed
+        };
+
+        egui::Area::new(egui::Id::new("prismdeck_dwm_hover_preview"))
+            .fixed_pos(card_rect.min)
+            .interactable(false)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                if has_shader {
+                    self.paint_glass_pill_shader(ui, card_rect, 14.0, self.opacity, local_ptr);
+                } else {
+                    ui.painter().rect_filled(
+                        card_rect,
+                        CornerRadius::same(14),
+                        Color32::from_rgba_unmultiplied(14, 20, 34, (230.0 * self.opacity) as u8),
+                    );
+                }
+                ui.painter().rect_stroke(
+                    card_rect,
+                    CornerRadius::same(14),
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * self.opacity) as u8),
+                    ),
+                    StrokeKind::Inside,
+                );
+                let title_pos = Pos2::new(card_rect.min.x + 10.0, card_rect.min.y + 13.0);
+                ui.painter().text(
+                    title_pos,
+                    Align2::LEFT_CENTER,
+                    header,
+                    FontId::proportional(11.0),
+                    Color32::from_rgba_unmultiplied(242, 246, 255, (245.0 * self.opacity) as u8),
+                );
+                let hint_pos = Pos2::new(card_rect.max.x - 10.0, card_rect.max.y - 10.0);
+                ui.painter().text(
+                    hint_pos,
+                    Align2::RIGHT_CENTER,
+                    tr(lang, "Click to focus", "انقر للتركيز"),
+                    FontId::proportional(9.2),
+                    Color32::from_rgba_unmultiplied(168, 206, 244, (200.0 * self.opacity) as u8),
+                );
+            });
+
+        // Reserve inner viewport for live Windows DWM thumbnail compositing
+        let thumb_logical = Rect::from_min_max(
+            Pos2::new(card_rect.min.x + 9.0, card_rect.min.y + 24.0),
+            Pos2::new(card_rect.max.x - 9.0, card_rect.max.y - 20.0),
+        );
+        let sx = (win_rc.2 - win_rc.0).max(1) as f32 / vp_w.max(1.0);
+        let sy = (win_rc.3 - win_rc.1).max(1) as f32 / vp_h.max(1.0);
+        let phys_rect = (
+            (thumb_logical.min.x * sx).round() as i32,
+            (thumb_logical.min.y * sy).round() as i32,
+            (thumb_logical.max.x * sx).round() as i32,
+            (thumb_logical.max.y * sy).round() as i32,
+        );
+        let alpha = (248.0 * self.opacity).round().clamp(0.0, 255.0) as u8;
+        self.dwm_thumb.show(hwnd, src_hwnd, phys_rect, alpha);
+    }
+
+    /// Fans out a `Stack` entry's items inside a floating Liquid Glass popover with
+    /// click-to-launch, reorder arrows, Pop-Out to dock, and drag-and-drop into the stack.
+    pub(crate) fn draw_stack_popover(&mut self, ctx: &Context) {
+        let Some((stack_id, anchor_pos)) = self.open_stack.clone() else {
+            return;
+        };
+        let Some(stack_clone) = self
+            .config
+            .entries
+            .iter()
+            .find(|e| e.id == stack_id && e.category.is_stack())
+            .cloned()
+        else {
+            self.open_stack = None;
+            return;
+        };
+
+        let lang = self.config.language;
+        let (vp_w, vp_h) = self.vp_size();
+        let pill = self.current_pill_rect();
+        let pop_w = 276.0_f32.min(vp_w - 24.0);
+        let item_count = stack_clone.stack_items.len().max(1);
+        let est_h = (64.0 + item_count as f32 * 40.0).clamp(112.0, (vp_h - 40.0).max(120.0));
+        let pop_pos = match self.dock_edge {
+            DockEdge::Bottom => Pos2::new(
+                (anchor_pos.x - pop_w * 0.5).clamp(10.0, (vp_w - pop_w - 10.0).max(10.0)),
+                (pill.min.y - est_h - 14.0).clamp(10.0, (vp_h - est_h - 10.0).max(10.0)),
+            ),
+            DockEdge::Left => Pos2::new(
+                (pill.max.x + 14.0).clamp(10.0, (vp_w - pop_w - 10.0).max(10.0)),
+                (anchor_pos.y - est_h * 0.5).clamp(10.0, (vp_h - est_h - 10.0).max(10.0)),
+            ),
+            DockEdge::Right => Pos2::new(
+                (pill.min.x - pop_w - 14.0).clamp(10.0, (vp_w - pop_w - 10.0).max(10.0)),
+                (anchor_pos.y - est_h * 0.5).clamp(10.0, (vp_h - est_h - 10.0).max(10.0)),
+            ),
+        };
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
+        let local_ptr = ctx.input(|i| i.pointer.hover_pos());
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+
+        let mut launch_child: Option<crate::storage::GameEntry> = None;
+        let mut pop_out_id: Option<String> = None;
+        let mut reorder_op: Option<(String, isize)> = None;
+        let mut add_file_clicked = false;
+        let mut close_now = false;
+        let mut clicked_inside = false;
+
+        let area_resp = egui::Area::new(egui::Id::new("prismdeck_stack_popover"))
+            .fixed_pos(pop_pos)
+            .constrain_to(constrain)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let bg_slot = if has_shader {
+                    Some(ui.painter().add(egui::Shape::Noop))
+                } else {
+                    None
+                };
+                let frame_resp = Frame::new()
+                    .fill(if has_shader {
+                        Color32::TRANSPARENT
+                    } else {
+                        Color32::from_rgba_unmultiplied(14, 20, 34, 232)
+                    })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 62),
+                    ))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width((pop_w - 24.0).max(160.0));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(&stack_clone.title)
+                                    .strong()
+                                    .size(13.0)
+                                    .color(Color32::WHITE),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").clicked() {
+                                    close_now = true;
+                                    clicked_inside = true;
+                                }
+                                if ui
+                                    .small_button(tr(lang, "+ Add", "+ إضافة"))
+                                    .clicked()
+                                {
+                                    add_file_clicked = true;
+                                    clicked_inside = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        if stack_clone.stack_items.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    lang,
+                                    "Drop files here or right-click any dock item -> Move to Stack.",
+                                    "اسحب ملفات هنا أو انقر يميناً على أي عنصر -> نقل إلى المجموعة.",
+                                ))
+                                .size(10.5)
+                                .color(Color32::from_rgb(176, 194, 220)),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    for (idx, child) in stack_clone.stack_items.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            if let Some(tex) = self.textures.get(&child.id) {
+                                                let (r, resp) = ui.allocate_exact_size(
+                                                    Vec2::splat(26.0),
+                                                    Sense::click(),
+                                                );
+                                                ui.painter().image(
+                                                    tex.id(),
+                                                    r,
+                                                    Rect::from_min_max(
+                                                        Pos2::ZERO,
+                                                        Pos2::new(1.0, 1.0),
+                                                    ),
+                                                    Color32::WHITE,
+                                                );
+                                                if resp.clicked() {
+                                                    launch_child = Some(child.clone());
+                                                    clicked_inside = true;
+                                                }
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(&child.title)
+                                                            .size(11.5)
+                                                            .color(Color32::from_rgb(236, 242, 252)),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                launch_child = Some(child.clone());
+                                                clicked_inside = true;
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button(tr(lang, "Out", "إخراج"))
+                                                        .clicked()
+                                                    {
+                                                        pop_out_id = Some(child.id.clone());
+                                                        clicked_inside = true;
+                                                    }
+                                                    if idx + 1 < stack_clone.stack_items.len()
+                                                        && ui.small_button("↓").clicked()
+                                                    {
+                                                        reorder_op = Some((child.id.clone(), 1));
+                                                        clicked_inside = true;
+                                                    }
+                                                    if idx > 0 && ui.small_button("↑").clicked() {
+                                                        reorder_op = Some((child.id.clone(), -1));
+                                                        clicked_inside = true;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                    }
+                                });
+                        }
+                    });
+                if let Some(idx) = bg_slot {
+                    let cb = self.build_glass_pill_callback(
+                        frame_resp.response.rect,
+                        16.0,
+                        self.opacity,
+                        local_ptr,
+                    );
+                    ui.painter().set(idx, egui::Shape::Callback(cb));
+                }
+            });
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close_now = true;
+        }
+        if !clicked_inside
+            && ctx.input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
+        {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.expand(6.0).contains(p) {
+                    close_now = true;
+                }
+            }
+        }
+
+        if let Some(child) = launch_child {
+            let _ = crate::win_utils::launch_entry(&child);
+            self.toast = Some((
+                format!(
+                    "{} {}",
+                    tr(lang, "Launched", "تم تشغيل"),
+                    child.title
+                ),
+                Instant::now(),
+            ));
+            self.open_stack = None;
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(pid) = pop_out_id {
+            if self.config.pop_entry_from_stack(&stack_id, &pid) {
+                let _ = crate::storage::save_config(&self.config);
+                ctx.request_repaint();
+            }
+        }
+        if let Some((rid, dir)) = reorder_op {
+            if self.config.reorder_stack_item(&stack_id, &rid, dir) {
+                let _ = crate::storage::save_config(&self.config);
+                ctx.request_repaint();
+            }
+        }
+        if add_file_clicked {
+            self.pending_browse = true;
+            ctx.request_repaint();
+        }
+        if close_now {
+            self.open_stack = None;
+            ctx.request_repaint();
+        }
     }
 
     /// Liquid Glass Local Playtime Dashboard modal showing Top 5 most-played games
