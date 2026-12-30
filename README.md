@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/b028147b65bb0db072f2eac8d5513470ecbb844a2eca0c35938845f18f881885"><img src="https://img.shields.io/badge/VirusTotal-0%2F66%20(v1.4.0--beta.1%20MSVC)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
+  <a href="https://www.virustotal.com/gui/file/ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408"><img src="https://img.shields.io/badge/VirusTotal-1%2F70%20(v1.4.0--beta.1%20attested)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
   <a href="https://rustyard.store/apps/prismdeck/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
@@ -29,7 +29,7 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.3.0-beta.8`):** Core launching, GLSL liquid-glass rendering, multi-store scanning, Xbox/PlayStation/Switch Pro/generic HID controller navigation with remappable summon combo, full Arabic/RTL UI, DPAPI-encrypted SteamGridDB keys, build-provenance attestation, and playtime tracking work daily. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report PlayStation/Switch hardware, DPI, or multi-monitor edge cases.
+> **Beta (`v1.4.0-beta.1`):** Full Liquid Glass Settings & Context Menu overhaul, 5 selectable dock animations, general app/folder/file/URL pinning, ambient edge auto-hide, hold-to-reorder icons (configurable hold time), detached Collections pill (`Tab` / `Ctrl+1..9`), Playtime Dashboard & 30-day heatmap, Winstep Nexus read-only importer, hybrid offline game scanner, Xbox/PlayStation/Switch Pro/generic HID controllers, full Arabic/RTL UI, and GitHub build-provenance attestation. Please use the structured [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) to report PlayStation/Switch hardware, DPI, or multi-monitor edge cases.
 
 ---
 
@@ -38,7 +38,7 @@
 | | **PrismDeck** | Winstep Nexus | Rainmeter | Playnite |
 | --- | --- | --- | --- | --- |
 | **Purpose** | Games, launchers &amp; pinned apps dock | General desktop dock | Skin/widget host | Full library manager |
-| **Stack / Size** | Pure Rust + GLSL (`~4.8 MB`) | Closed native app | C++ skin runtime + plugins | .NET / WPF (heavier) |
+| **Stack / Size** | Pure Rust + GLSL (`~6.4 MB`) | Closed native app | C++ skin runtime + plugins | .NET / WPF (heavier) |
 | **Idle GPU (hidden)** | **`~0%`** (`SW_HIDE` unmaps swapchain) | Always resident | Depends on active skins | Minimized tray/window |
 | **Refraction Shader** | Built-in SDF lens + 13-tap blur | Static blur/bitmap | Needs external plugins | No dock refraction |
 | **General App / Folder / URL Pinning** | **Yes** (drag-drop, browse, paste path/URL) | Yes | Manual skins | Games/apps only |
@@ -78,7 +78,8 @@
 | Navigate (Controller) | D-pad / Left Stick · Confirm (`A` / `Cross` / `B`) · Back (`B` / `Circle` / `A`) · Spin (`Y` / `Triangle` / `X`) |
 | Search & Launch | Type to filter → `Enter` (or `1`–`9` when search is empty) |
 | Scroll Large Libraries | Mouse wheel or `‹` / `›` chevrons |
-| Launch / Rename | Left-click icon · `F2` or right-click → `Rename Icon...` |
+| Launch / Rename / Reorder | Left-click icon · `F2` rename · Hold left-click (`0.3–5.0s`) to drag-reorder |
+| Switch Collections | `Tab` / `Shift+Tab` / `Ctrl+1`–`9` (reveals detached Liquid Glass Collections pill) |
 | Add `.exe` / `.lnk` / `.url` | Drag onto dock · `+` button · Right-click → `Add Game...` |
 | Reposition / Edge Morph | Right-click drag background (`Left` / `Bottom` / `Right`) |
 | Language Toggle | Dock menu → `EN` / `العربية` |
@@ -140,14 +141,14 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **`v1.4.0-beta.1`** | Local MSVC Release (`opt-level = 3`) | **[`0/66` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/b028147b65bb0db072f2eac8d5513470ecbb844a2eca0c35938845f18f881885)** | **Clean across all 66 engines!** 100% offline-first, `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.37 MB`) |
+| **`v1.4.0-beta.1`** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408)** | 69 engines clean (CrowdStrike, Kaspersky, Bitdefender, ESET, SecureAge: Clean) · 1 generic ML flag (`Microsoft: Trojan:Win32/Wacatac.B!ml` on unsigned binary). `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.37 MB`) |
 | **`v1.3.0-beta.8`** | GitHub Actions MSVC (attested) | **[`0/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf)** | **Clean across all 70 engines!** GitHub-attested MSVC build (`4.76 MB`) |
 | **`v1.3.0-beta.7`** | GitHub Actions MSVC | **[`1/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428)** | Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Bkav Pro: Clean · Only `SecureAge` (`4.75 MB`) |
 | **`v1.3.0-beta.6`** | GitHub Actions MSVC | Not scanned (`95c5d9c8...`, superseded by `beta.7`) | MSVC build (`4.71 MB`), blocking Clippy `-D warnings` green |
 | **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender: Clean · CrowdStrike: Clean · Bkav Pro: Clean · Tags: `peexe`, `64bits` |
 | **`v1.2.2`** | GitHub Actions MSVC | [`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/eafe11f3c1b89625c18972570f3f0aab66ea0e5f8d48152d22297aa13d8d3050) | Defender: Clean · CrowdStrike: Clean · Tags: `peexe`, `64bits` |
 
-Verify locally (`target\release\prismdeck.exe` SHA-256: `b028147b65bb0db072f2eac8d5513470ecbb844a2eca0c35938845f18f881885`):
+Verify locally (`v1.4.0-beta.1` GitHub Release `PrismDeck.exe` SHA-256: `ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408`):
 ```powershell
 Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 ```
@@ -158,9 +159,8 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 
 ## Roadmap
 
-- **Now (`v1.3.0-beta.8`):** Attested MSVC builds (`actions/attest-build-provenance`), `SECURITY.md`, mojibake title repair, vertical dock overflow fade, Xbox + PlayStation DS4/DualSense + Switch Pro + generic HID controllers, remappable summon combo, full Arabic/RTL UI, open-dock GPU reductions, DPAPI-encrypted SteamGridDB keys, blocking Clippy `-D warnings` CI.
-- **`v1.3.0` Stable:** Confirm real-world PS/Switch/generic HID and `125%` / `150%` mixed-DPI beta reports, verify fresh VirusTotal scan on the release MSVC binary, submit Winget PR to `microsoft/winget-pkgs`.
-- **`v1.4.0`:** Optional Auto-Show on Desktop / Ambient Dot mode, drag-to-reorder icons directly inside the pill, per-game Windows Power Plan switching, and optional soft audio cues.
+- **Now (`v1.4.0-beta.1`):** Liquid Glass Settings & Context Menu overhaul, live geometry/blur/rim sliders, 5 selectable scroll animations, DWM Acrylic mode, general app/folder/file/URL pinning, ambient edge auto-hide, hold-to-reorder icons (configurable hold time), detached Collections pill, Playtime Dashboard & 30-day heatmap, Winstep Nexus read-only importer, hybrid offline scanner (`known_games.json`), local Discord IPC, `RT_MANIFEST`, and GitHub build-provenance attestation.
+- **`v1.4.0` Stable:** Confirm real-world PS/Switch/generic HID and `125%` / `150%` mixed-DPI beta reports, restore `0/70` VirusTotal clean status on the attested MSVC binary, and submit Winget PR to `microsoft/winget-pkgs`.
 
 ---
 
