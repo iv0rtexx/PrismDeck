@@ -1175,9 +1175,13 @@ impl PrismDeckApp {
         let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(font_sz), txt_col);
         let box_size = galley.size() + Vec2::new(22.0, 12.0);
         let bg = self.inward_tooltip_rect(slot, pill, box_size);
-        painter.rect_filled(bg, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
-        painter.rect_stroke(bg, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)), StrokeKind::Inside);
-        painter.galley(bg.center() - galley.size() * 0.5, galley, txt_col);
+        let tip_painter = painter.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("prismdeck_inward_label"),
+        ));
+        tip_painter.rect_filled(bg, CornerRadius::same(10), Color32::from_rgba_unmultiplied(15, 20, 34, (224.0 * self.opacity) as u8));
+        tip_painter.rect_stroke(bg, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)), StrokeKind::Inside);
+        tip_painter.galley(bg.center() - galley.size() * 0.5, galley, txt_col);
     }
 
     pub(crate) fn inward_tooltip_rect(&self, slot: Pos2, pill: Rect, box_size: Vec2) -> Rect {

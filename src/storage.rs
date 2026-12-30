@@ -534,7 +534,7 @@ pub struct AppConfig {
     pub tiles: crate::tiles::GlassTilesConfig,
     #[serde(default)]
     pub sounds: crate::sound_cues::SoundCueConfig,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_detect_games: bool,
     #[serde(default)]
     pub ignored_detected_paths: Vec<String>,
@@ -827,7 +827,7 @@ impl Default for AppConfig {
             appearance: AppearanceConfig::default(),
             tiles: crate::tiles::GlassTilesConfig::default(),
             sounds: crate::sound_cues::SoundCueConfig::default(),
-            auto_detect_games: true,
+            auto_detect_games: false,
             ignored_detected_paths: Vec::new(),
             glass_presets: Vec::new(),
             daily_play_secs: std::collections::HashMap::new(),
