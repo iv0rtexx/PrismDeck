@@ -6,7 +6,8 @@ Only the **latest published beta release** receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| `v1.4.0-beta.2` (Latest) | Yes |
+| `v1.4.0-beta.3` (Latest) | Yes |
+| `v1.4.0-beta.2` | Security fixes only |
 | Earlier `v1.4.0-beta.*` / `v1.3.0-beta.*` / `v1.2.x` / `v1.1.x` | No |
 
 ## Reporting a Vulnerability

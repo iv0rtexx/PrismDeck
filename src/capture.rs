@@ -52,6 +52,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
         .spawn(move || {
             let mut last_inside = true;
             let mut last_under_sig: Option<(isize, u64)> = None;
+            let mut last_frame_sig: Option<(u32, u32, i32, i32, u64)> = None;
             let mut last_fg_hwnd: isize = 0;
             let mut last_pw_tick: u32 = 0;
             let mut ticks: u32 = 0;
@@ -66,6 +67,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                 let (
                     is_open,
                     window_hidden,
+                    ambient_pill_active,
                     hidden_at,
                     show_in_streams,
                     auto_hide_edge,
@@ -88,6 +90,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         (
                             s.is_open,
                             s.window_hidden,
+                            s.ambient_pill_active,
                             s.hidden_at,
                             s.show_in_streams,
                             s.auto_hide_edge,
@@ -107,6 +110,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         )
                     }
                     Err(_) => (
+                        false,
                         false,
                         false,
                         None,
@@ -182,10 +186,20 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                 if let Some(frame) =
                                     capture_screen_rect_rgba(cap_rc.0, cap_rc.1, pw, ph, v)
                                 {
-                                    if let Ok(mut slot) = h.backdrop_slot.lock() {
-                                        *slot = Some(frame);
+                                    let sig = (
+                                        frame.width,
+                                        frame.height,
+                                        frame.screen_x,
+                                        frame.screen_y,
+                                        frame.content_hash,
+                                    );
+                                    if last_frame_sig != Some(sig) {
+                                        last_frame_sig = Some(sig);
+                                        if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                            *slot = Some(frame);
+                                        }
+                                        wake = true;
                                     }
-                                    wake = true;
                                 }
                             }
                         } else if !is_dragging {
@@ -212,7 +226,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                 }
                                 let under = find_window_under_rect(hwnd, cap_rc);
                                 let sig_changed = under != last_under_sig;
-                                let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 25;
+                                let periodic_due = ticks.wrapping_sub(last_pw_tick) >= 75;
 
                                 if let Some((under_hwnd, _sig)) = under {
                                     if sig_changed || fg_changed || backdrop_dirty || periodic_due {
@@ -225,12 +239,22 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                             v,
                                             base_copy.as_ref(),
                                         ) {
-                                            if let Ok(mut slot) = h.backdrop_slot.lock() {
-                                                *slot = Some(frame);
-                                            }
+                                            let sig = (
+                                                frame.width,
+                                                frame.height,
+                                                frame.screen_x,
+                                                frame.screen_y,
+                                                frame.content_hash,
+                                            );
                                             last_under_sig = under;
                                             last_pw_tick = ticks;
-                                            wake = true;
+                                            if last_frame_sig != Some(sig) {
+                                                last_frame_sig = Some(sig);
+                                                if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                                    *slot = Some(frame);
+                                                }
+                                                wake = true;
+                                            }
                                         }
                                     }
                                 } else if sig_changed || fg_changed || backdrop_dirty {
@@ -239,13 +263,23 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                     let base_copy =
                                         h.base_monitor_slot.lock().ok().and_then(|g| g.clone());
                                     if let Some(mut b) = base_copy {
-                                        b.version =
-                                            h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
-                                        if let Ok(mut slot) = h.backdrop_slot.lock() {
-                                            *slot = Some(b);
-                                        }
+                                        let sig = (
+                                            b.width,
+                                            b.height,
+                                            b.screen_x,
+                                            b.screen_y,
+                                            b.content_hash,
+                                        );
                                         last_pw_tick = ticks;
-                                        wake = true;
+                                        if last_frame_sig != Some(sig) {
+                                            last_frame_sig = Some(sig);
+                                            b.version =
+                                                h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
+                                            if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                                *slot = Some(b);
+                                            }
+                                            wake = true;
+                                        }
                                     }
                                 }
                             }
@@ -270,6 +304,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     }
                 } else {
                     last_under_sig = None;
+                    last_frame_sig = None;
                     if last_inside {
                         last_inside = false;
                         h.cursor_inside_local.store(false, Ordering::Relaxed);
@@ -295,17 +330,20 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     }
 
                     // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
-                    // Only arm/trigger after SW_HIDE completes + 400ms cooldown, require the cursor
-                    // to leave the edge once before re-triggering, and honor the user-configured
-                    // edge dwell delay (`auto_hide_delay_ms`) so accidental brushes never misfire.
-                    if auto_hide_edge && window_hidden {
+                    // Works in BOTH `FullyHidden` (`SW_HIDE`) and `EdgePill` (slim living handle pill)
+                    // modes; honors `auto_hide_delay_ms` dwell and fullscreen suppression.
+                    if auto_hide_edge && (window_hidden || ambient_pill_active) {
                         let cooldown_ok = hidden_at
                             .map(|t| t.elapsed() >= Duration::from_millis(400))
                             .unwrap_or(true);
                         if let Some(pt) = cursor_pos() {
                             let mon = monitor_bounds_for_point(anchor_phys.0, anchor_phys.1);
                             let dpi = monitor_dpi_scale_for_point(anchor_phys.0, anchor_phys.1);
-                            let trigger_px = (6.0 * dpi).round() as i32;
+                            let trigger_px = if ambient_pill_active {
+                                (10.0 * dpi).round() as i32
+                            } else {
+                                (6.0 * dpi).round() as i32
+                            };
                             let at_edge = if auto_game_mode
                                 && suppress_edge_in_fullscreen
                                 && crate::win_utils::is_fullscreen_app_active()
@@ -314,7 +352,23 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             } else {
                                 is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, trigger_px)
                             };
-                            if !at_edge {
+                            // In EdgePill mode, hovering directly over the glowing pill also counts!
+                            let over_pill = ambient_pill_active
+                                && pill_opt
+                                    .zip(window_rect_physical(h.hwnd_raw.load(Ordering::Relaxed)))
+                                    .map(|(pr, wrc)| {
+                                        let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                                        let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                                        let lx = (pt.x - wrc.0) as f32 * (vp_log[0] / win_w);
+                                        let ly = (pt.y - wrc.1) as f32 * (vp_log[1] / win_h);
+                                        lx >= pr[0] - 12.0
+                                            && lx <= pr[2] + 12.0
+                                            && ly >= pr[1] - 12.0
+                                            && ly <= pr[3] + 12.0
+                                    })
+                                    .unwrap_or(false);
+                            let hit = at_edge || over_pill;
+                            if !hit {
                                 edge_rearmed = true;
                                 edge_dwell_since = None;
                             } else if edge_rearmed && cooldown_ok {
@@ -329,12 +383,14 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                                         }
                                     }
                                     let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
-                                    show_window_after_capture(hwnd);
+                                    if window_hidden {
+                                        show_window_after_capture(hwnd);
+                                    }
                                     h.ctx.request_repaint();
                                 }
                             }
                         }
-                    } else if !window_hidden {
+                    } else if !window_hidden && !ambient_pill_active {
                         edge_rearmed = false;
                         edge_dwell_since = None;
                     }

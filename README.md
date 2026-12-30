@@ -30,7 +30,7 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.4.0-beta.2`):** Reorganized two-column Liquid Glass Settings with crisp readability over busy windows, **SDF-clipped Fluent Acrylic**, **Zero-Idle Glass Tiles** (`Clock/Date`, `CPU %`, `RAM %`, `GPU %`, `Network Up/Down` — `0%` polling when hidden), **Universal Running App Indicators + Live Windows DWM Hover Previews + Click-to-Focus** (including auto-updating Discord/Squirrel &amp; Microsoft Store/UWP apps), **Auto Game Mode** (`Eco Glass` + fullscreen edge-reveal guard), **Dock Profiles &amp; Liquid Glass Stacks**, **5 Curated Dark &amp; Light Themes** + portable `.prismtheme.json` theme packs, procedural in-memory **Sound Cues**, **Offline App Scanner**, configurable **Edge Reveal Delay (`0–1500 ms`)**, and full **Arabic/RTL UI**. Report hardware, DPI, or controller edge cases using our [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml).
+> **Beta (`v1.4.0-beta.3`):** Adds **stereo music-reactive Prism light** (`IAudioMeterInformation`, zero loopback), **Ambient Edge Pill** hide mode (slim music-reactive tip pill with optional **Fully Hidden** `0%` GPU mode), **60–84% lower active GPU &amp; ~55% lower CPU** (cached separable blur FBO + 64-bit frame dedup + true 60 FPS pacer), **Epic Games Launcher v2 (`com.epicgames.eglv2`) + EA App/Games scanner fixes**, and tight per-edge Glass Tiles sizing. Previous `v1.4.0-beta.2` included two-column Liquid Glass Settings, SDF-clipped Fluent Acrylic, Zero-Idle Glass Tiles, DWM Hover Previews, Auto Game Mode, Dock Profiles &amp; Stacks, `.prismtheme.json` themes, Playnite 8–11 import, and Arabic/RTL UI. Report edge cases using our [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml).
 
 ---
 

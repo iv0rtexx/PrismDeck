@@ -595,6 +595,45 @@ impl PrismDeckApp {
                 act.clicked_inside = true;
                 ctx.request_repaint();
             }
+
+            ui.add_space(4.0);
+            let mut react = self.config.audio_reactive;
+            if pill_toggle(
+                ui,
+                &mut react,
+                &tr(lang, "Music-Reactive Light", "إضاءة تفاعلية مع الموسيقى"),
+                accent_col,
+                style.text,
+                is_rtl,
+            ) {
+                self.config.audio_reactive = react;
+                if !react {
+                    self.audio_monitor.on_disabled_or_hidden();
+                }
+                let _ = save_config(&self.config);
+                act.clicked_inside = true;
+                ctx.request_repaint();
+            }
+            if self.config.audio_reactive {
+                let mut inten = self.config.audio_reactive_intensity;
+                let inten_txt = format!("{:.0}%", inten * 100.0);
+                if glass_slider(
+                    ui,
+                    &mut inten,
+                    0.2..=1.5,
+                    &tr(lang, "Reactive Intensity", "شدة التفاعل"),
+                    &inten_txt,
+                    accent_col,
+                    style.text,
+                    is_rtl,
+                    false,
+                ) {
+                    self.config.audio_reactive_intensity = inten.clamp(0.2, 1.5);
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+            }
         });
 
         ui.add_space(6.0);
@@ -1185,7 +1224,36 @@ impl PrismDeckApp {
                     act.clicked_inside = true;
                 }
                 if self.config.auto_hide_edge {
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
+                    let chip_w = ((ui.available_width() - 6.0) * 0.5).max(84.0);
+                    let is_pill_mode =
+                        self.config.ambient_hide_mode == crate::storage::AmbientHideMode::EdgePill;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if side_chip(
+                            ui,
+                            &tr(lang, "Ambient Pill", "شريط الحافة"),
+                            is_pill_mode,
+                            chip_w,
+                        ) {
+                            self.config.ambient_hide_mode = crate::storage::AmbientHideMode::EdgePill;
+                            let _ = save_config(&self.config);
+                            act.clicked_inside = true;
+                            ctx.request_repaint();
+                        }
+                        if side_chip(
+                            ui,
+                            &tr(lang, "Fully Hidden", "إخفاء كامل"),
+                            !is_pill_mode,
+                            chip_w,
+                        ) {
+                            self.config.ambient_hide_mode = crate::storage::AmbientHideMode::FullyHidden;
+                            let _ = save_config(&self.config);
+                            act.clicked_inside = true;
+                            ctx.request_repaint();
+                        }
+                    });
+                    ui.add_space(4.0);
                     let mut delay_f = self.config.auto_hide_delay_ms as f32;
                     let delay_txt = if self.config.auto_hide_delay_ms == 0 {
                         tr(lang, "Instant", "فوري")

@@ -504,6 +504,15 @@ pub struct DockProfile {
     pub entry_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AmbientHideMode {
+    /// Stays visible as a slim, music-reactive glass pill at the anchored screen edge.
+    #[default]
+    EdgePill,
+    /// Completely hides the OS window (`SW_HIDE`, literal `0.00%` idle GPU).
+    FullyHidden,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -520,6 +529,12 @@ pub struct AppConfig {
     pub auto_hide_edge: bool,
     #[serde(default = "default_auto_hide_delay_ms")]
     pub auto_hide_delay_ms: u32,
+    #[serde(default)]
+    pub ambient_hide_mode: AmbientHideMode,
+    #[serde(default = "default_true")]
+    pub audio_reactive: bool,
+    #[serde(default = "default_audio_reactive_intensity")]
+    pub audio_reactive_intensity: f32,
     #[serde(default = "default_true")]
     pub auto_game_mode: bool,
     #[serde(default = "default_true")]
@@ -820,6 +835,9 @@ impl Default for AppConfig {
             smart_monitor_summon: false,
             auto_hide_edge: false,
             auto_hide_delay_ms: default_auto_hide_delay_ms(),
+            ambient_hide_mode: AmbientHideMode::EdgePill,
+            audio_reactive: true,
+            audio_reactive_intensity: default_audio_reactive_intensity(),
             auto_game_mode: true,
             suppress_edge_in_fullscreen: true,
             discord_rpc_enabled: false,
@@ -856,6 +874,10 @@ fn default_true() -> bool {
 
 fn default_auto_hide_delay_ms() -> u32 {
     250
+}
+
+fn default_audio_reactive_intensity() -> f32 {
+    0.75
 }
 
 fn default_hold_reorder_secs() -> f32 {
@@ -1108,6 +1130,10 @@ pub fn load_config_from(path: &Path) -> AppConfig {
             cfg.appearance.clamp_safe();
             cfg.sounds.clamp_safe();
             cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
+    if !cfg.audio_reactive_intensity.is_finite() {
+        cfg.audio_reactive_intensity = default_audio_reactive_intensity();
+    }
+    cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 1.5);
             cfg.ensure_profiles_initialized();
             return cfg;
         }
@@ -1121,6 +1147,10 @@ pub fn load_config_from(path: &Path) -> AppConfig {
             cfg.appearance.clamp_safe();
             cfg.sounds.clamp_safe();
             cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
+    if !cfg.audio_reactive_intensity.is_finite() {
+        cfg.audio_reactive_intensity = default_audio_reactive_intensity();
+    }
+    cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 1.5);
             cfg.ensure_profiles_initialized();
             return cfg;
         }
@@ -1245,6 +1275,8 @@ pub fn detect_category(title: &str, target: &str) -> EntryCategory {
         "ubisoftconnect",
         "ubisoft connect",
         "eadesktop",
+        "ealauncher",
+        "ea desktop",
         "ea app",
         "playnite",
         "heroic",

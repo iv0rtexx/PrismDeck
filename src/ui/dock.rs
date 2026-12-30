@@ -117,6 +117,17 @@ impl PrismDeckApp {
             .clamp(10.0, 38.0)
             .min(pill.width().min(pill.height()) * 0.48);
         let eff_opacity = (self.opacity * ap.glass_opacity.clamp(0.35, 1.0)).clamp(0.0, 1.0);
+        let (audio_level, audio_beat, audio_balance) = if self.config.audio_reactive {
+            let s = self.audio_monitor.snapshot;
+            let mult = self.config.audio_reactive_intensity.clamp(0.2, 1.5);
+            (
+                (s.level * mult).clamp(0.0, 1.5),
+                (s.beat * mult).clamp(0.0, 1.5),
+                s.balance,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
         let uniforms = GlassUniforms {
             rect: pill,
             radius: eff_radius,
@@ -137,6 +148,9 @@ impl PrismDeckApp {
             aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
             acrylic: if self.config.native_dwm_backdrop { 1.0 } else { 0.0 },
             eco_mode: if self.game_mode_active { 1.0 } else { 0.0 },
+            audio_level,
+            audio_beat,
+            audio_balance,
         };
 
         // Optional custom drop shadow strength & Fresnel rim border overlay
@@ -259,6 +273,9 @@ impl PrismDeckApp {
             aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
             acrylic: if self.config.native_dwm_backdrop { 1.0 } else { 0.0 },
             eco_mode: if self.game_mode_active { 1.0 } else { 0.0 },
+            audio_level: 0.0,
+            audio_beat: 0.0,
+            audio_balance: 0.0,
         };
         let renderer = Arc::clone(&self.glass_renderer);
         let backdrop = Arc::clone(&self.backdrop_slot);
@@ -272,6 +289,114 @@ impl PrismDeckApp {
                 }
             })),
         }
+    }
+
+    /// Draws the sleek, razor-thin **Ambient Edge Pill** at the tip of the anchored screen
+    /// edge when `auto_hide_edge` is ON and `ambient_hide_mode == EdgePill`.
+    /// Stays calm and whisper-subtle when silent; breathes and ripples with stereo prism light
+    /// when music or system audio is playing.
+    pub(crate) fn draw_ambient_edge_pill(&self, ui: &mut egui::Ui) -> (Rect, bool) {
+        let (vp_w, vp_h) = self.vp_size();
+        let snap = self.audio_monitor.snapshot;
+        let mult = if self.config.audio_reactive {
+            self.config.audio_reactive_intensity.clamp(0.2, 1.5)
+        } else {
+            0.0
+        };
+        let level = (snap.level * mult).clamp(0.0, 1.0);
+        let beat = (snap.beat * mult).clamp(0.0, 1.0);
+        let left_e = (snap.left * mult).clamp(0.0, 1.0);
+        let right_e = (snap.right * mult).clamp(0.0, 1.0);
+        let vertical = is_vertical_edge(self.dock_edge);
+
+        let base_len = 136.0 + level * 30.0 + beat * 18.0;
+        let base_thick = 6.0 + level * 1.6 + beat * 1.0;
+        let edge_gap = 8.0;
+        let pill = match self.dock_edge {
+            DockEdge::Bottom => Rect::from_center_size(
+                Pos2::new(vp_w * 0.5, vp_h - edge_gap - base_thick * 0.5),
+                Vec2::new(base_len, base_thick),
+            ),
+            DockEdge::Left => Rect::from_center_size(
+                Pos2::new(edge_gap + base_thick * 0.5, vp_h * 0.5),
+                Vec2::new(base_thick, base_len),
+            ),
+            DockEdge::Right => Rect::from_center_size(
+                Pos2::new(vp_w - edge_gap - base_thick * 0.5, vp_h * 0.5),
+                Vec2::new(base_thick, base_len),
+            ),
+        };
+        let painter = ui.painter();
+        let radius = (base_thick * 0.5).ceil() as u8;
+        let t = self.app_start.elapsed().as_secs_f32();
+        let theme = self.config.glass_theme;
+        let trgb = theme.rgb(self.config.glass_custom_hue);
+        let c_r = (130.0 + trgb[0] * 125.0).clamp(0.0, 255.0) as u8;
+        let c_g = (190.0 + trgb[1] * 65.0).clamp(0.0, 255.0) as u8;
+        let c_b = (242.0 + trgb[2] * 13.0).clamp(0.0, 255.0) as u8;
+
+        // Soft multi-layer reactive ambient halo around the slim edge handle when music plays
+        if level > 0.01 || beat > 0.01 {
+            let energy = (level * 0.85 + beat * 0.55).clamp(0.0, 1.0);
+            let segs = 12usize;
+            for i in 0..segs {
+                let u = (i as f32 + 0.5) / segs as f32;
+                let ch_e = left_e * (1.0 - u) + right_e * u;
+                let wave = 0.5 + 0.5 * (u * 5.2 + t * 2.8 - snap.balance * 2.0).sin();
+                let hue_t = (u * 0.65 + t * 0.14).fract();
+                let pr = ((0.42 + 0.42 * (6.28318 * (hue_t + 0.05)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let pg = ((0.58 + 0.36 * (6.28318 * (hue_t + 0.34)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let pb = ((0.92 + 0.08 * (6.28318 * (hue_t + 0.68)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let alpha_glow = ((52.0 + 148.0 * ch_e * (0.6 + 0.4 * wave) + 60.0 * beat) * energy).min(210.0) as u8;
+                let seg_r = if vertical {
+                    let y0 = pill.min.y + (i as f32 / segs as f32) * pill.height();
+                    let y1 = pill.min.y + ((i + 1) as f32 / segs as f32) * pill.height();
+                    Rect::from_min_max(Pos2::new(pill.min.x - 5.0, y0), Pos2::new(pill.max.x + 5.0, y1))
+                } else {
+                    let x0 = pill.min.x + (i as f32 / segs as f32) * pill.width();
+                    let x1 = pill.min.x + ((i + 1) as f32 / segs as f32) * pill.width();
+                    Rect::from_min_max(Pos2::new(x0, pill.min.y - 5.5), Pos2::new(x1, pill.max.y + 4.5))
+                };
+                painter.rect_filled(seg_r, CornerRadius::same(6), Color32::from_rgba_unmultiplied(pr, pg, pb, alpha_glow / 2));
+            }
+        }
+
+        // Grounded shadow + GLSL liquid-glass backing + crisp home-bar capsule
+        painter.rect_filled(
+            pill.expand(2.0).translate(Vec2::new(0.0, 1.0)),
+            CornerRadius::same(radius.saturating_add(2)),
+            Color32::from_rgba_unmultiplied(4, 8, 18, 125),
+        );
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if has_shader {
+            let cb = self.build_glass_pill_callback(pill, base_thick * 0.5, 0.96, None);
+            painter.add(cb);
+        }
+
+        let body_alpha = (182.0 + level * 60.0 + beat * 13.0).clamp(0.0, 255.0) as u8;
+        let is_light = theme == GlassTheme::Frost;
+        let base_col = if level > 0.02 {
+            Color32::from_rgba_unmultiplied(c_r, c_g, c_b, body_alpha)
+        } else if is_light {
+            Color32::from_rgba_unmultiplied(245, 248, 255, 210)
+        } else {
+            Color32::from_rgba_unmultiplied(230, 238, 255, 195)
+        };
+        painter.rect_filled(pill, CornerRadius::same(radius), base_col);
+        painter.rect_stroke(
+            pill,
+            CornerRadius::same(radius),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 235)),
+            StrokeKind::Inside,
+        );
+
+        let hit_rect = pill.expand(12.0);
+        let resp = ui.interact(hit_rect, ui.id().with("ambient_edge_pill"), Sense::click());
+        (pill, resp.clicked())
     }
 
     pub(crate) fn paint_glass_pill_shader(

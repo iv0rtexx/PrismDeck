@@ -4,6 +4,25 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0-beta.3] - 2026-12-30
+
+### Added
+- **Stereo Music-Reactive Prism Light (`src/audio_react.rs`, `src/liquid_glass.rs`, `src/ui/dock.rs`, `src/ui/settings.rs`):** Zero-crate pure Win32 `IAudioMeterInformation` stereo L/R peak meter with adaptive auto-gain, beat transient detector, and silence auto-sleep (~5.5 Hz idle / ~33 Hz active; zero loopback recording or microphone prompts). Drives a subtle stereo-balanced liquid prism rim wave and kick-beat bloom across the glass dock (with toggle + `20%–150%` intensity slider in Settings → Appearance, EN + AR).
+- **Ambient Edge Pill Hide Mode (`src/app.rs`, `src/capture.rs`, `src/ui/dock.rs`, `src/ui/settings.rs`, `src/storage.rs`):** When **Ambient Edge Auto-Hide** is enabled, the dock now rests cleanly as a slim, frosted, music-reactive glass handle pill at the tip of the anchored screen edge (`Bottom`, `Left`, or `Right`) — automatically switching to full `SW_HIDE` during fullscreen games when suppression is enabled, or permanently when **Fully Hidden** is selected under **Settings → Display → Auto-Hide & Edge Reveal**.
+
+### Performance
+- **60–84% GPU & ~55% CPU Reduction While Moving / Scrolling (`src/liquid_glass.rs`, `src/capture.rs`, `src/app.rs`):**
+  - **2-Tier Cached Separable Blur FBO:** Replaced per-frame 13-tap trig Vogel disc blur + dispersion with half-res + quarter-res cached bilinear Gaussian FBOs rebuilt only when the backdrop changes (`1–2` texture fetches/pixel on hover/scroll frames instead of `15` fetches + ~`40` trig/exp ops; safe fallback when FBOs unavailable).
+  - **64-bit Content-Hash Frame Deduplication:** Fast sampled FNV-1a fingerprint skips redundant GPU texture uploads, blur passes, and wakeups when desktop pixels are unchanged, plus relaxed unchanged `PrintWindow` fallback from `1.0s` → `3.0s`.
+  - **Cross-Refresh 60 FPS Frame Pacer (`30 FPS` Eco):** Prevents `eframe 0.31` / `winit` on `120–240 Hz` monitors from locking continuous hover sweeps to full refresh (measured `180 FPS` → `60 FPS` on RX 580 @ 180 Hz; `13.5%` → `4.2%` GPU, `6.0%` → `2.4%` CPU) while keeping clicks, keys, dragging, and `SW_HIDE` unthrottled.
+
+### Fixed
+- **Epic Games Launcher v2 (`com.epicgames.eglv2`) & EA Scanner Fixes (`src/scanner.rs`, `src/storage.rs`):**
+  - Added full Epic v2 support (`HKCU\...\Uninstall\*` `?action=uninstall` → `?action=launch`, `%LOCALAPPDATA%\com.epicgames.eglv2\installations.jsonl`, `HKCU` `AppDataPath`), fixing missing **Fortnite** and **Rocket League®** detections.
+  - Expanded `scan_ea_games` across `Electronic Arts` keys, `Uninstall` publisher entries, and `X:\EA Games` / `Program Files\EA Games`, and added `Epic Games` / `EA Games` / Ubisoft game folders to `GAME_CONTAINERS`.
+  - Added direct registry/default-path launcher discovery inside **Scan for Apps** for **EA App**, **Epic Games Launcher**, **Steam**, **Ubisoft Connect**, **Battle.net**, **GOG Galaxy**, **Riot Client**, and **Rockstar Games Launcher**; recognized `ealauncher` and `ea desktop` as `Launcher`; allowed Squirrel `Update.exe --processStart ...` shortcuts; bumped Start Menu scan depth `3 → 4`.
+- **Side-Edge Data Strip Oversizing (`src/ui/hud.rs`):** Split `prismdeck_aux_strip` `egui::Area` IDs per edge (`bottom`/`left`/`right`) and switched both outer and tile containers to `ui.horizontal` / `ui.vertical` so switching between `Bottom` and `Left`/`Right` never leaks cached dimensions.
+
 ## [1.4.0-beta.2] - 2026-12-30
 
 ### Added

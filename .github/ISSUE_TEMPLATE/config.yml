@@ -3,6 +3,6 @@ contact_links:
   - name: Latest Beta Releases & Checksums
     url: https://github.com/iv0rtexx/PrismDeck/releases/latest
     about: Check if your bug is already fixed in a newer beta build.
-  - name: VirusTotal Scan (v1.4.0-beta.2)
+  - name: VirusTotal Scan (v1.4.0-beta.2 verified 0/70)
     url: https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e
     about: Verified 0/70 clean scan across all engines for the latest attested MSVC release binary.

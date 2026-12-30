@@ -356,18 +356,18 @@ impl PrismDeckApp {
         };
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
 
-        let aux_resp = egui::Area::new(egui::Id::new("prismdeck_aux_strip"))
+        let aux_area_id = match self.dock_edge {
+            DockEdge::Bottom => egui::Id::new("prismdeck_aux_strip_bottom"),
+            DockEdge::Left => egui::Id::new("prismdeck_aux_strip_left"),
+            DockEdge::Right => egui::Id::new("prismdeck_aux_strip_right"),
+        };
+        let aux_resp = egui::Area::new(aux_area_id)
             .pivot(pivot)
             .fixed_pos(base_pos)
             .constrain_to(constrain)
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
-                let layout = if is_vert {
-                    egui::Layout::top_down(egui::Align::Min)
-                } else {
-                    egui::Layout::left_to_right(egui::Align::Center)
-                };
-                ui.with_layout(layout, |ui| {
+                let draw_aux_items = |ui: &mut egui::Ui| {
                     if show_search {
                         let match_count = self.visible_games().len();
                         Frame::new()
@@ -459,12 +459,7 @@ impl PrismDeckApp {
                             .corner_radius(CornerRadius::same(13))
                             .inner_margin(Margin::symmetric(10, 4));
                         let tile_resp = tile_frame.show(ui, |ui| {
-                            let inner_layout = if is_vert {
-                                egui::Layout::top_down(egui::Align::Min)
-                            } else {
-                                egui::Layout::left_to_right(egui::Align::Center)
-                            };
-                            ui.with_layout(inner_layout, |ui| {
+                            let draw_tile_items = |ui: &mut egui::Ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 3.0);
                                 let is_light = self.config.glass_theme == crate::storage::GlassTheme::Frost;
                                 let alpha = (240.0 * self.opacity) as u8;
@@ -593,7 +588,12 @@ impl PrismDeckApp {
                                             .color(net_c),
                                     );
                                 }
-                            });
+                            };
+                            if is_vert {
+                                ui.vertical(|ui| draw_tile_items(ui));
+                            } else {
+                                ui.horizontal(|ui| draw_tile_items(ui));
+                            }
                         });
                         if let Some(idx) = bg_slot {
                             let cb = self.build_glass_pill_callback(
@@ -753,7 +753,12 @@ impl PrismDeckApp {
                     } else {
                         self.now_playing_rect = None;
                     }
-                });
+                };
+                if is_vert {
+                    ui.vertical(|ui| draw_aux_items(ui));
+                } else {
+                    ui.horizontal(|ui| draw_aux_items(ui));
+                }
             });
         self.aux_strip_rect = Some(aux_resp.response.rect);
     }
