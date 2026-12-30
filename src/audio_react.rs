@@ -14,8 +14,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 
-const SILENCE_GATE: f32 = 0.012;
-const BEAT_COOLDOWN_MS: u128 = 175;
+const SILENCE_GATE: f32 = 0.008;
+const BEAT_COOLDOWN_MS: u128 = 140;
 const DEVICE_RETRY_SECS: u64 = 2;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -42,7 +42,10 @@ pub struct AudioEnvelope {
     pub beat: f32,
     pub balance: f32,
     rolling_peak: f32,
-    energy_avg: f32,
+    slow_env: f32,
+    fast_env: f32,
+    flux_avg: f32,
+    prev_norm: f32,
     last_beat: Option<Instant>,
     last_loud: Option<Instant>,
 }
@@ -55,8 +58,11 @@ impl Default for AudioEnvelope {
             right: 0.0,
             beat: 0.0,
             balance: 0.0,
-            rolling_peak: 0.35,
-            energy_avg: 0.0,
+            rolling_peak: 0.22,
+            slow_env: 0.0,
+            fast_env: 0.0,
+            flux_avg: 0.02,
+            prev_norm: 0.0,
             last_beat: None,
             last_loud: None,
         }
@@ -64,34 +70,54 @@ impl Default for AudioEnvelope {
 }
 
 impl AudioEnvelope {
-    /// Steps the envelope filter from raw stereo peak samples (`[0.0..1.0]`).
-    pub fn step(&mut self, raw_l: f32, raw_r: f32, dt: f32, now: Instant) -> AudioSnapshot {
+    /// Steps the envelope & dual-window onset/flux beat detector from raw stereo peaks (`[0.0..1.0]`).
+    /// `sensitivity` (`0.3..=3.0`, default `1.25`) scales both auto-gain responsiveness and beat threshold
+    /// so quiet listening and brickwall-compressed Spotify/YouTube tracks both produce crisp beats.
+    pub fn step_with_sensitivity(
+        &mut self,
+        raw_l: f32,
+        raw_r: f32,
+        dt: f32,
+        sensitivity: f32,
+        now: Instant,
+    ) -> AudioSnapshot {
+        let sens = sensitivity.clamp(0.3, 3.0);
         let pl = raw_l.clamp(0.0, 1.0);
         let pr = raw_r.clamp(0.0, 1.0);
         let raw_max = pl.max(pr);
 
-        let is_audible = raw_max >= SILENCE_GATE;
+        let is_audible = raw_max >= SILENCE_GATE / sens.max(0.8);
         if is_audible {
             self.last_loud = Some(now);
             if raw_max > self.rolling_peak {
-                self.rolling_peak = raw_max;
+                // Fast peak capture so sudden loud drops don't clip flat.
+                self.rolling_peak += (raw_max - self.rolling_peak) * 0.65;
             } else {
-                // Slow auto-gain decay so quiet and loud tracks both look expressive.
-                self.rolling_peak = (self.rolling_peak - dt * 0.045).max(0.28);
+                // Adapt smoothly downward for quiet tracks (floor 0.10 so 20% volume still shines).
+                let peak_decay = (0.055 + 0.03 * sens) * dt;
+                self.rolling_peak = (self.rolling_peak - peak_decay).max(0.10);
             }
         } else {
-            self.rolling_peak = (self.rolling_peak - dt * 0.06).max(0.32);
+            self.rolling_peak = (self.rolling_peak - dt * 0.06).max(0.16);
         }
 
-        let gain = 1.0 / self.rolling_peak.max(0.25);
-        let norm_l = if is_audible { (pl * gain).clamp(0.0, 1.0) } else { 0.0 };
-        let norm_r = if is_audible { (pr * gain).clamp(0.0, 1.0) } else { 0.0 };
+        let gain = (1.0 / self.rolling_peak.max(0.08)) * (0.78 + 0.22 * sens.min(2.0));
+        let norm_l = if is_audible {
+            (pl * gain).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let norm_r = if is_audible {
+            (pr * gain).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let norm = norm_l.max(norm_r);
 
-        // Fast attack / silky exponential release normalized to ~30 Hz step.
-        let scale = (dt * 30.0).clamp(0.25, 2.5);
-        let attack = (0.58 * scale).clamp(0.0, 1.0);
-        let release = (0.14 * scale).clamp(0.0, 1.0);
+        // Normalize smoothing coefficients to ~60 Hz so beats feel identical across refresh rates.
+        let scale = (dt * 60.0).clamp(0.25, 3.5);
+        let attack = (0.48 * scale).clamp(0.0, 1.0);
+        let release = (0.10 * scale).clamp(0.0, 1.0);
 
         let smooth = |cur: f32, target: f32| -> f32 {
             let k = if target > cur { attack } else { release };
@@ -103,31 +129,54 @@ impl AudioEnvelope {
         self.right = smooth(self.right, norm_r);
         self.level = smooth(self.level, norm);
 
-        // Stereo balance gently shifts the light crest left/right.
-        let target_bal = if self.left + self.right > 0.05 {
-            ((self.right - self.left) / (self.left + self.right).max(0.05)).clamp(-1.0, 1.0)
+        // Gentle stereo balance tracking (avoids twitchy horizontal jumping).
+        let target_bal = if self.left + self.right > 0.06 {
+            ((self.right - self.left) / (self.left + self.right).max(0.06)).clamp(-1.0, 1.0)
         } else {
             0.0
         };
-        let bal_k = (0.28 * scale).clamp(0.0, 1.0);
+        let bal_k = (0.14 * scale).clamp(0.0, 1.0);
         self.balance += (target_bal - self.balance) * bal_k;
 
-        // Beat transient detector with cooldown.
+        // Dual-window onset + positive flux beat detector:
+        // Works cleanly on BOTH dynamic tracks AND loudness-normalized streaming tracks!
+        let flux = (norm - self.prev_norm).max(0.0);
+        self.prev_norm = norm;
+
+        let fast_k = (0.36 * scale).clamp(0.0, 1.0);
+        let slow_k = (0.042 * scale).clamp(0.0, 1.0);
+        let flux_k = (0.08 * scale).clamp(0.0, 1.0);
+
+        let prev_slow = self.slow_env;
+        let prev_flux_avg = self.flux_avg;
+        self.fast_env += (norm - self.fast_env) * fast_k;
+        self.slow_env += (norm - self.slow_env) * slow_k;
+        self.flux_avg += (flux - self.flux_avg) * flux_k;
+
+        // Higher sensitivity lowers the required rise & flux jump cleanly.
+        let thresh_scale = (1.15 / sens.powf(0.72)).clamp(0.28, 2.2);
+        let delta = self.fast_env - prev_slow;
+        let delta_hit = delta > (0.075 * thresh_scale) && norm > 0.14;
+        let flux_hit = flux > (prev_flux_avg * 1.45 + 0.045 * thresh_scale) && norm > 0.16;
+
         let cooldown_ok = self
             .last_beat
             .map(|t| now.saturating_duration_since(t).as_millis() >= BEAT_COOLDOWN_MS)
             .unwrap_or(true);
-        if is_audible && cooldown_ok && norm > 0.28 && norm > self.energy_avg * 1.32 + 0.08 {
-            self.beat = (norm * 1.15).clamp(0.35, 1.0);
+
+        if is_audible && cooldown_ok && (delta_hit || flux_hit) {
+            let punch_d = (delta / (0.22 * thresh_scale).max(0.05)).clamp(0.0, 1.0);
+            let punch_f = (flux / (0.26 * thresh_scale).max(0.05)).clamp(0.0, 1.0);
+            let strength = (0.48 + 0.52 * punch_d.max(punch_f)).clamp(0.48, 1.0);
+            self.beat = self.beat.max(strength);
             self.last_beat = Some(now);
         } else {
-            self.beat *= (1.0 - (0.16 * scale).clamp(0.0, 0.9)).max(0.0);
-            if self.beat < 0.006 {
+            // Smooth musical exponential release (~160 ms half-life) instead of abrupt chop.
+            self.beat *= (1.0 - (0.115 * scale).clamp(0.0, 0.85)).max(0.0);
+            if self.beat < 0.008 {
                 self.beat = 0.0;
             }
         }
-        let avg_k = (0.09 * scale).clamp(0.0, 1.0);
-        self.energy_avg += (norm - self.energy_avg) * avg_k;
 
         let recently_loud = self
             .last_loud
@@ -145,6 +194,11 @@ impl AudioEnvelope {
         }
     }
 
+    #[cfg(test)]
+    pub fn step(&mut self, raw_l: f32, raw_r: f32, dt: f32, now: Instant) -> AudioSnapshot {
+        self.step_with_sensitivity(raw_l, raw_r, dt, 1.25, now)
+    }
+
     /// Resets envelope to exact silence (used when disabled or fully hidden).
     pub fn reset(&mut self) {
         self.level = 0.0;
@@ -152,7 +206,10 @@ impl AudioEnvelope {
         self.right = 0.0;
         self.beat = 0.0;
         self.balance = 0.0;
-        self.energy_avg = 0.0;
+        self.slow_env = 0.0;
+        self.fast_env = 0.0;
+        self.flux_avg = 0.02;
+        self.prev_norm = 0.0;
         self.last_loud = None;
     }
 }
@@ -254,17 +311,28 @@ impl AudioReactMonitor {
 
     /// Polls the system audio peak meter when due.
     /// Returns `Some(next_wait)` while active or monitoring so the caller can schedule
-    /// a lazy wake-up (~33 Hz when music plays, ~5.5 Hz when silent -> ~0% CPU/GPU).
-    pub fn poll_if_due(&mut self, enabled: bool) -> Option<Duration> {
+    /// a lazy wake-up (~60 Hz when music plays, ~5.5 Hz when silent -> ~0% CPU/GPU).
+    pub fn poll_if_due(&mut self, enabled: bool, sensitivity: f32) -> Option<Duration> {
+        self.poll_if_due_rate(enabled, sensitivity, 16, 180)
+    }
+
+    /// Polls with custom active/silent intervals (e.g. `33 ms` / `400 ms` for low-GPU EdgePill mode).
+    pub fn poll_if_due_rate(
+        &mut self,
+        enabled: bool,
+        sensitivity: f32,
+        active_ms: u64,
+        silent_ms: u64,
+    ) -> Option<Duration> {
         if !enabled {
             self.on_disabled_or_hidden();
             return None;
         }
         let now = Instant::now();
         let interval = if self.snapshot.active {
-            Duration::from_millis(30)
+            Duration::from_millis(active_ms.max(12))
         } else {
-            Duration::from_millis(180)
+            Duration::from_millis(silent_ms.max(100))
         };
         if let Some(prev) = self.last_poll {
             let elapsed = now.saturating_duration_since(prev);
@@ -274,17 +342,19 @@ impl AudioReactMonitor {
         }
         let dt = self
             .last_poll
-            .map(|p| now.saturating_duration_since(p).as_secs_f32().clamp(0.01, 0.25))
-            .unwrap_or(0.033);
+            .map(|p| now.saturating_duration_since(p).as_secs_f32().clamp(0.008, 0.5))
+            .unwrap_or(active_ms as f32 / 1000.0);
         self.last_poll = Some(now);
 
         let (pl, pr) = self.read_stereo_peaks(now).unwrap_or((0.0, 0.0));
-        self.snapshot = self.envelope.step(pl, pr, dt, now);
+        self.snapshot = self
+            .envelope
+            .step_with_sensitivity(pl, pr, dt, sensitivity, now);
 
         Some(if self.snapshot.active {
-            Duration::from_millis(30)
+            Duration::from_millis(active_ms.max(12))
         } else {
-            Duration::from_millis(180)
+            Duration::from_millis(silent_ms.max(100))
         })
     }
 }
@@ -324,5 +394,18 @@ mod tests {
         assert_eq!(cur.level, 0.0);
         assert_eq!(cur.beat, 0.0);
         assert!(!cur.active);
+    }
+
+    #[test]
+    fn compressed_music_subtle_kick_still_triggers_beat_with_sensitivity() {
+        let mut env = AudioEnvelope::default();
+        let t0 = Instant::now();
+        // Warm up steady loudness-normalized bed (~0.24 peak)
+        for i in 0..35 {
+            env.step_with_sensitivity(0.24, 0.24, 0.016, 1.5, t0 + Duration::from_millis(i * 16));
+        }
+        // Subtle kick bump (0.24 -> 0.31, only +29% raw)
+        let kick = env.step_with_sensitivity(0.31, 0.31, 0.016, 1.5, t0 + Duration::from_millis(600));
+        assert!(kick.beat > 0.35, "expected beat on compressed kick, got {}", kick.beat);
     }
 }

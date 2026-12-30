@@ -4,6 +4,20 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0-beta.4] - 2026-12-30
+
+### Added
+- **Beat Light Color Picker (`src/storage.rs`, `src/liquid_glass.rs`, `src/ui/dock.rs`, `src/ui/settings.rs`):** Choose between **Prism**, **Cyber**, **Sunset**, **Emerald**, **Ice**, or **Custom** (`#RRGGBB` + live swatch) for Music-Reactive Light on both the main dock and Ambient Edge Pill (EN + AR).
+- **Beat Sensitivity Slider & Upgraded Onset/Flux Detector (`src/audio_react.rs`, `src/storage.rs`, `src/ui/settings.rs`):** Added **Beat Sensitivity** (`30%–300%`, default `125%`) and raised **Reactive Intensity** headroom (`20%–250%`, default `100%`). Replaced the static threshold with a dual-window envelope + positive flux detector so quiet tracks and compressed streaming music trigger crisp beats.
+- **Always-On Game & Heavy-GPU Auto-Hide for Ambient Edge Pill (`src/win_utils.rs`, `src/capture.rs`, `src/app.rs`):** Ambient Edge Pill now automatically drops to literal `SW_HIDE` (`0.00%` GPU / `0.00%` CPU) during exclusive fullscreen, borderless fullscreen, foreground tracked games (even windowed), OR heavy 3D GPU load (`>= 65%`), and restores automatically when you Alt-Tab out, close the game, or GPU load drops (`<= 45%`). Added a clear GPU usage note under **Ambient Pill** in **Settings → Display**.
+
+### Changed
+- **Stationary Aesthetic Beat Effects (`src/liquid_glass.rs`, `src/ui/dock.rs`):** Removed distracting dock resizing and icon jumping completely. Main dock uses a **Split-Comet Liquid Filament** shooting smoothly outward from center along the curved glass lips; Ambient Edge Pill is redesigned as a **cool-black smoked obsidian capsule** (`136×10`) with an **Aurora Heartbeat** twin-comet optical core and center flare (keeping the full smooth HWND to avoid resize lag, while skipping the wasted GLSL pass inside the pill).
+
+### Fixed
+- **Blue Rectangle Corners Behind Overflowing Dock (`src/ui/dock.rs`):** Replaced `CornerRadius::ZERO` blue-tinted horizontal/vertical scroll-overflow fade strips with exact rounded-corner chord slices (`pill_corner_chord_inset`) in dark obsidian.
+- **Winstep Nexus Read-Only Importer (`src/win_utils.rs`, `src/nexus_import.rs`, `src/app.rs`):** Fixed `ERROR_MORE_DATA (234)` aborting `RegEnumValueW` after `4096` bytes (`read_hkcu_values_typed` up to `256 KB`), added `WorkSHELF` & `NextSTART` roots (depth `6`), flat indexed sibling keys, `REG_MULTI_SZ`, bare path/URI values, env-var expansion, `.lnk`/`.url` resolution, a verified `REG_BINARY` fallback, narrowed `"prismdeck"` / `"arg"` false-positive filters, and added `%LOCALAPPDATA%\PrismDeck\nexus_import.log` diagnostics.
+
 ## [1.4.0-beta.3] - 2026-12-30
 
 ### Added

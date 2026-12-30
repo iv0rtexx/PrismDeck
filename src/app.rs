@@ -203,6 +203,10 @@ pub(crate) struct SharedState {
     pub(crate) is_open: bool,
     pub(crate) window_hidden: bool,
     pub(crate) ambient_pill_active: bool,
+    pub(crate) ambient_want_pill: bool,
+    pub(crate) ambient_pill_suppressed: bool,
+    pub(crate) heavy_gpu_active: bool,
+    pub(crate) tracked_game_exes: Vec<String>,
     pub(crate) hidden_at: Option<Instant>,
     pub(crate) show_in_streams: bool,
     pub(crate) auto_hide_edge: bool,
@@ -1011,8 +1015,8 @@ impl PrismDeckApp {
                 self.toast = Some((
                     i18n::tr(
                         lang,
-                        "Nexus found, but no readable dock items (or binary format).",
-                        "تم العثور على Nexus لكن لم تُقرأ عناصر صالحة (أو تنسيق ثنائي).",
+                        "Nexus found, but no readable items (see %LOCALAPPDATA%\\PrismDeck\\nexus_import.log).",
+                        "تم العثور على Nexus لكن لم تُقرأ عناصر صالحة (راجع nexus_import.log).",
                     ),
                     Instant::now(),
                 ));
@@ -1961,6 +1965,14 @@ impl PrismDeckApp {
             }
         }
         if open {
+            if self.ambient_pill_active || self.ambient_fs_suppressed {
+                self.ambient_pill_active = false;
+                self.ambient_fs_suppressed = false;
+                if let Ok(mut s) = self.shared.lock() {
+                    s.ambient_pill_active = false;
+                    s.ambient_pill_suppressed = false;
+                }
+            }
             self.window_hidden = false;
             self.open_anim_start = Instant::now();
             self.launching = None;
@@ -2382,7 +2394,11 @@ impl eframe::App for PrismDeckApp {
         // monitor refresh (e.g. 180 FPS = 3x unnecessary transparent SwapBuffers + DWM composites).
         // Pace continuous open-dock frames cleanly to ~60 FPS (~30 FPS in Eco Game Mode) while
         // keeping clicks, keys, wheel scrolling, dragging, and SW_HIDE unthrottled.
-        if self.is_open && !self.window_hidden && !self.dragging_anchor && self.icon_drag_reorder.is_none() {
+        if (self.is_open || self.ambient_pill_active)
+            && !self.window_hidden
+            && !self.dragging_anchor
+            && self.icon_drag_reorder.is_none()
+        {
             let has_instant_input = ctx.input(|i| {
                 i.pointer.any_pressed()
                     || i.pointer.any_released()
@@ -2395,14 +2411,14 @@ impl eframe::App for PrismDeckApp {
                         )
                     })
             });
-            let budget = if self.game_mode_active {
+            let budget = if self.ambient_pill_active || self.game_mode_active {
                 Duration::from_micros(32_500)
             } else {
                 Duration::from_micros(16_000)
             };
             if !has_instant_input && since_prev < budget {
                 let rem = budget.saturating_sub(since_prev);
-                let wait = rem.min(Duration::from_millis(15));
+                let wait = rem.min(Duration::from_millis(28));
                 if wait >= Duration::from_millis(2) {
                     std::thread::sleep(wait);
                 }
@@ -2666,22 +2682,44 @@ impl eframe::App for PrismDeckApp {
         //      (default when `auto_hide_edge` is ON and not suppressed by a fullscreen game), OR
         //  (B) Truly `SW_HIDE` the OS window -> literal 0.00% CPU/GPU usage!
         if !self.is_open && self.opacity <= 0.015 {
-            if self.config.auto_hide_edge
-                && self.config.ambient_hide_mode == crate::storage::AmbientHideMode::EdgePill
-            {
-                if self.last_ambient_fs_check.elapsed() >= Duration::from_millis(900) {
+            let pill_mode_enabled = self.config.auto_hide_edge
+                && self.config.ambient_hide_mode == crate::storage::AmbientHideMode::EdgePill;
+            let tracked_exes: Vec<String> = self
+                .config
+                .entries
+                .iter()
+                .filter(|e| e.category.is_game())
+                .filter_map(|e| e.exe_name.clone().or_else(|| e.tracked_process.clone()))
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            if let Ok(mut s) = self.shared.lock() {
+                s.ambient_want_pill = pill_mode_enabled;
+                s.tracked_game_exes = tracked_exes.clone();
+            }
+
+            // Always automatically hide the Ambient Edge Pill while playing ANY game
+            // (exclusive fullscreen, borderless fullscreen, or foreground tracked game) OR when
+            // heavy GPU load is active (>= 65%) — NOT optional, and auto-restores in capture.rs!
+            if pill_mode_enabled {
+                if self.last_ambient_fs_check.elapsed() >= Duration::from_millis(750) || !self.ambient_pill_active {
                     self.last_ambient_fs_check = Instant::now();
-                    self.ambient_fs_suppressed = self.config.auto_game_mode
-                        && self.config.suppress_edge_in_fullscreen
-                        && crate::win_utils::is_fullscreen_app_active();
+                    let own_hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+                    let heavy_gpu = self
+                        .shared
+                        .lock()
+                        .map(|s| s.heavy_gpu_active)
+                        .unwrap_or(false);
+                    self.ambient_fs_suppressed = heavy_gpu
+                        || crate::win_utils::is_game_active_foreground(own_hwnd, &tracked_exes);
                 }
             } else {
                 self.ambient_fs_suppressed = false;
             }
+            if let Ok(mut s) = self.shared.lock() {
+                s.ambient_pill_suppressed = self.ambient_fs_suppressed;
+            }
 
-            let want_edge_pill = self.config.auto_hide_edge
-                && self.config.ambient_hide_mode == crate::storage::AmbientHideMode::EdgePill
-                && !self.ambient_fs_suppressed;
+            let want_edge_pill = pill_mode_enabled && !self.ambient_fs_suppressed;
 
             if want_edge_pill {
                 let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
@@ -2704,13 +2742,20 @@ impl eframe::App for PrismDeckApp {
                     if let Ok(mut slot) = self.backdrop_slot.lock() {
                         *slot = None;
                     }
+                    // Keep the full smooth HWND (zero swapchain resize lag on open/close!).
                     if let Ok(mut s) = self.shared.lock() {
                         s.window_hidden = false;
                         s.ambient_pill_active = true;
+                        s.ambient_pill_suppressed = false;
                         s.hidden_at = Some(Instant::now());
                     }
                 }
-                let audio_wait = self.audio_monitor.poll_if_due(self.config.audio_reactive);
+                let audio_wait = self.audio_monitor.poll_if_due_rate(
+                    self.config.audio_reactive,
+                    self.config.audio_reactive_sensitivity,
+                    33,  // silky ~30 FPS only while music is actively playing
+                    400, // ~2.5 Hz whisper check when silent (~0.00% GPU!)
+                );
                 let mut pill_rect = Rect::NOTHING;
                 let mut clicked_pill = false;
                 egui::CentralPanel::default()
@@ -2723,9 +2768,7 @@ impl eframe::App for PrismDeckApp {
                 if clicked_pill {
                     self.set_open(true, ctx);
                 } else {
-                    let (vp_w, vp_h) = self.vp_size();
                     if let Ok(mut s) = self.shared.lock() {
-                        s.viewport_logical = [vp_w, vp_h];
                         s.pill_rect_local = Some([
                             pill_rect.min.x,
                             pill_rect.min.y,
@@ -2741,9 +2784,11 @@ impl eframe::App for PrismDeckApp {
                     }
                     let cursor_in = self.cursor_inside_local.load(Ordering::Relaxed);
                     set_mouse_passthrough(hwnd, !cursor_in);
-                    if let Some(wait) = audio_wait {
-                        ctx.request_repaint_after(wait);
-                    }
+                    // Wait for next audio beat check OR next 750ms foreground-game check
+                    let wait = audio_wait
+                        .map(|w| w.min(Duration::from_millis(750)))
+                        .unwrap_or(Duration::from_millis(750));
+                    ctx.request_repaint_after(wait);
                 }
                 return;
             }
@@ -3016,7 +3061,10 @@ impl eframe::App for PrismDeckApp {
         self.sync_passthrough(ctx);
 
         let audio_wait = if self.is_open && self.opacity > 0.1 {
-            self.audio_monitor.poll_if_due(self.config.audio_reactive)
+            self.audio_monitor.poll_if_due(
+                self.config.audio_reactive,
+                self.config.audio_reactive_sensitivity,
+            )
         } else {
             None
         };

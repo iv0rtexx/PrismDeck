@@ -402,7 +402,7 @@ pub fn read_network_octets() -> Option<(u64, u64)> {
 
 /// Optional Windows 10/11 PDH GPU Engine utilization sampler (`pdh.dll` from System32).
 /// Zero drivers, zero admin privileges; gracefully returns `None` if unavailable.
-struct PdhGpuSampler {
+pub(crate) struct PdhGpuSampler {
     query: isize,
     counter: isize,
     collect_fn: unsafe extern "system" fn(isize) -> u32,
@@ -425,7 +425,7 @@ struct PdhFmtCounterValueItemW {
 }
 
 impl PdhGpuSampler {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::GetProcAddress;
 
@@ -479,7 +479,7 @@ impl PdhGpuSampler {
         }
     }
 
-    fn sample(&mut self) -> Option<f32> {
+    pub(crate) fn sample(&mut self) -> Option<f32> {
         const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
         const PDH_MORE_DATA: u32 = 0x8000_07D2;
         if !self.primed {

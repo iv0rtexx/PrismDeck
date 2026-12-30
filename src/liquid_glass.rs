@@ -79,6 +79,9 @@ pub struct GlassUniforms {
     pub audio_level: f32,
     pub audio_beat: f32,
     pub audio_balance: f32,
+    pub audio_color_a: [f32; 3],
+    pub audio_color_b: [f32; 3],
+    pub audio_custom_palette: f32,
 }
 
 const VERT_SRC: &str = r#"#version 330 core
@@ -161,6 +164,9 @@ uniform float u_eco_mode;      // 1.0 for Game Mode lightweight Eco Glass (skips
 uniform float u_audio_level;   // [0..1+] smoothed audio reactive level
 uniform float u_audio_beat;    // [0..1+] kick/transient beat bloom
 uniform float u_audio_balance; // [-1..1] stereo L/R wave tilt
+uniform vec3 u_audio_col_a;    // Primary beat light color [0..1]
+uniform vec3 u_audio_col_b;    // Secondary beat light color [0..1]
+uniform float u_audio_custom;  // 1.0 to use col_a/col_b gradient instead of rainbow Prism
 
 float sdRoundRect(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
@@ -270,20 +276,27 @@ void main() {
     if (u_aurora > 0.5 && u_accent_str <= 0.05) {
         themeGlowCol = auroraPalette(u_time * 0.08 + coordNorm * 0.55);
     }
-    vec3 audioCol = auroraPalette(0.12 + coordNorm * 0.58 + u_time * 0.14 - u_audio_balance * 0.22);
+    vec3 audioCol = (u_audio_custom > 0.5)
+        ? mix(u_audio_col_a, u_audio_col_b, 0.5 + 0.5 * sin(coordNorm * 3.14159 + u_time * 0.85 - u_audio_balance * 1.4))
+        : auroraPalette(0.12 + coordNorm * 0.58 + u_time * 0.14 - u_audio_balance * 0.22);
     float audioWave = 1.0;
     if (audioEnergy > 0.004) {
         float stereoCenter = clamp(0.5 + u_audio_balance * 0.36, 0.14, 0.86);
         float wd = (coordNorm - stereoCenter) * 2.2;
         audioWave = 0.55 + 0.45 * exp(-wd * wd);
-        themeGlowCol = mix(themeGlowCol, audioCol, clamp(audioEnergy * 0.72, 0.0, 0.88));
+        themeGlowCol = mix(themeGlowCol, audioCol, clamp(audioEnergy * 0.78, 0.0, 0.94));
         themeGlowStr = max(themeGlowStr, audioEnergy * (0.52 + 0.34 * u_audio_beat) * audioWave);
     }
 
     float halo = 0.0;
     if (themeGlowStr > 0.005 && fillMask < 0.999) {
         float dHalo = max(d, 0.0);
-        halo = exp(-dHalo * (audioEnergy > 0.004 ? 0.105 : 0.13)) * themeGlowStr * 0.48 * (1.0 - fillMask);
+        float falloff = (audioEnergy > 0.004) ? mix(0.115, 0.078, clamp(u_audio_beat, 0.0, 1.0)) : 0.13;
+        float underBias = (audioEnergy > 0.004 && u_pill_half.x >= u_pill_half.y)
+            ? mix(0.72, 1.25, smoothstep(-u_pill_half.y, u_pill_half.y, p.y))
+            : 1.0;
+        float gain = (audioEnergy > 0.004) ? ((0.52 + 0.44 * u_audio_beat) * underBias) : 0.48;
+        halo = exp(-dHalo * falloff) * themeGlowStr * gain * (1.0 - fillMask);
     }
 
     vec3 outRgb = shadowCol * shadow + themeGlowCol * halo;
@@ -435,12 +448,45 @@ void main() {
 
         glass += rimCol * 0.78;
         if (audioEnergy > 0.004) {
-            // Tasteful liquid music-reactive rim light (strongest on outer edge + kick beat)
-            float audioRim = (fresnel * 0.65 + outerEdge * 0.55 + caustic * 0.35) * audioEnergy * audioWave;
-            glass += audioCol * audioRim * (0.34 + 0.26 * u_audio_beat) * (u_eco_mode > 0.5 ? 0.45 : 1.0);
-            edgeTint = mix(edgeTint, audioCol, clamp(audioEnergy * 0.62 * audioWave, 0.0, 0.85));
+            // Aesthetic "Split-Comet Liquid Filament" beat effect (zero jumping/resizing!):
+            // - Twin white-hot comet crests shoot smoothly from the center out along the curved glass lips on every kick
+            // - Flowing dual-tone plasma ribbon breathes along the bevel in your chosen beat color palette
+            // - Soft desktop under-glow kisses the wallpaper without muddying icons
+            float ecoScale = (u_eco_mode > 0.5) ? 0.55 : 1.0;
+            float beatPulse = clamp(u_audio_beat, 0.0, 1.35);
+            float centerDist = abs(coordNorm * 2.0 - 1.0);
+            float cometPos = clamp(1.0 - beatPulse * 0.92, 0.0, 1.0);
+            float ct_head = (centerDist - cometPos) * 5.2;
+            float cometHead = exp(-ct_head * ct_head) * beatPulse;
+            float ct_tail = (centerDist - cometPos) * 2.4;
+            float cometTail = exp(-ct_tail * ct_tail) * beatPulse * 0.65;
+
+            float wavePhase = 0.5 + 0.5 * sin(coordNorm * 4.2 + u_time * 1.15 - u_audio_balance * 1.8);
+            vec3 flowCol = (u_audio_custom > 0.5)
+                ? mix(u_audio_col_a, u_audio_col_b, wavePhase)
+                : mix(
+                    auroraPalette(coordNorm * 0.72 + u_time * 0.12),
+                    auroraPalette(0.45 + coordNorm * 0.65 - u_time * 0.09),
+                    0.5 + 0.5 * u_audio_balance
+                );
+            vec3 cometCol = mix(flowCol, vec3(0.97, 0.98, 1.0), cometHead * 0.58);
+
+            // Razor-crisp optical filament hugging the glass bevel (1.5..4px)
+            float filament = smoothstep(-4.2, -0.35, d) * fillMask;
+            float lipFocus = mix(0.72, 1.0, smoothstep(0.20, 0.98, abs(n.y)));
+            float baseBreath = clamp(u_audio_level * 0.52 + cometTail * 0.85, 0.0, 1.35);
+
+            float rimGlow = (filament * (0.44 * baseBreath * audioWave + 1.15 * cometHead) * lipFocus
+                + outerEdge * (0.60 * baseBreath + 1.25 * cometHead)
+                + caustic * (0.36 * baseBreath + 0.72 * cometHead)) * ecoScale;
+
+            glass += cometCol * rimGlow * 0.82;
+            // Subtle silk under-glow strictly at the very bottom glass edge (never covers icons)
+            float subEdge = (u_pill_half.x >= u_pill_half.y) ? smoothstep(0.55, 1.0, normY) : smoothstep(0.55, 1.0, abs(p.x / max(u_pill_half.x, 1.0)));
+            glass += flowCol * subEdge * fillMask * (u_audio_level * 0.055 + cometHead * 0.18) * ecoScale;
+            edgeTint = mix(edgeTint, cometCol, clamp((baseBreath * 0.58 + cometHead * 0.92) * audioWave, 0.0, 0.98));
         }
-        glass = mix(glass, edgeTint, outerEdge * mix(0.50, 0.84, max(max(u_accent_str, u_snapped), audioEnergy * 0.55)));
+        glass = mix(glass, edgeTint, outerEdge * mix(0.50, 0.95, max(max(u_accent_str, u_snapped), audioEnergy * 0.82)));
         glass += u_accent * (rippleGlow + u_accent_str * 0.16 * fresnel);
 
         vec3 premulGlass = clamp(glass, 0.0, 1.0);
@@ -505,6 +551,9 @@ pub struct LiquidGlassRenderer {
     u_audio_level: Option<glow::UniformLocation>,
     u_audio_beat: Option<glow::UniformLocation>,
     u_audio_balance: Option<glow::UniformLocation>,
+    u_audio_col_a: Option<glow::UniformLocation>,
+    u_audio_col_b: Option<glow::UniformLocation>,
+    u_audio_custom: Option<glow::UniformLocation>,
 }
 
 unsafe fn create_linear_texture(gl: &glow::Context) -> Option<glow::Texture> {
@@ -667,6 +716,9 @@ impl LiquidGlassRenderer {
                 u_audio_level: gl.get_uniform_location(program, "u_audio_level"),
                 u_audio_beat: gl.get_uniform_location(program, "u_audio_beat"),
                 u_audio_balance: gl.get_uniform_location(program, "u_audio_balance"),
+                u_audio_col_a: gl.get_uniform_location(program, "u_audio_col_a"),
+                u_audio_col_b: gl.get_uniform_location(program, "u_audio_col_b"),
+                u_audio_custom: gl.get_uniform_location(program, "u_audio_custom"),
                 program,
                 blur_program,
                 blur_u_src,
@@ -841,7 +893,11 @@ impl LiquidGlassRenderer {
         let res_h = info.viewport.height();
         let vp = info.viewport_in_pixels();
         let ppp = info.pixels_per_point;
-        let pad = 32.0;
+        let pad = if uniforms.audio_level > 0.01 || uniforms.audio_beat > 0.01 {
+            46.0
+        } else {
+            32.0
+        };
         let raw_x = vp.left_px + ((uniforms.rect.min.x - pad) * ppp).floor().max(0.0) as i32;
         let raw_w = ((uniforms.rect.width() + pad * 2.0) * ppp).ceil().max(1.0) as i32;
         let clip_top_px = ((uniforms.rect.min.y - pad) * ppp).floor().max(0.0);
@@ -940,6 +996,19 @@ impl LiquidGlassRenderer {
             gl.uniform_1_f32(self.u_audio_level.as_ref(), uniforms.audio_level);
             gl.uniform_1_f32(self.u_audio_beat.as_ref(), uniforms.audio_beat);
             gl.uniform_1_f32(self.u_audio_balance.as_ref(), uniforms.audio_balance);
+            gl.uniform_3_f32(
+                self.u_audio_col_a.as_ref(),
+                uniforms.audio_color_a[0],
+                uniforms.audio_color_a[1],
+                uniforms.audio_color_a[2],
+            );
+            gl.uniform_3_f32(
+                self.u_audio_col_b.as_ref(),
+                uniforms.audio_color_b[0],
+                uniforms.audio_color_b[1],
+                uniforms.audio_color_b[2],
+            );
+            gl.uniform_1_f32(self.u_audio_custom.as_ref(), uniforms.audio_custom_palette);
 
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);

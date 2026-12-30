@@ -59,6 +59,8 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
             let mut edge_rearmed = true;
             let mut edge_dwell_since: Option<std::time::Instant> = None;
             let mut hidden_park_stage: u8 = 0;
+            let mut pill_gpu_sampler: Option<crate::tiles::PdhGpuSampler> = None;
+            let mut pill_heavy_gpu = false;
 
             loop {
                 if crate::win_utils::is_app_shutting_down() {
@@ -68,6 +70,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     is_open,
                     window_hidden,
                     ambient_pill_active,
+                    ambient_want_pill,
+                    ambient_pill_suppressed,
+                    tracked_game_exes,
                     hidden_at,
                     show_in_streams,
                     auto_hide_edge,
@@ -91,6 +96,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             s.is_open,
                             s.window_hidden,
                             s.ambient_pill_active,
+                            s.ambient_want_pill,
+                            s.ambient_pill_suppressed,
+                            s.tracked_game_exes.clone(),
                             s.hidden_at,
                             s.show_in_streams,
                             s.auto_hide_edge,
@@ -113,6 +121,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         false,
                         false,
                         false,
+                        false,
+                        false,
+                        Vec::new(),
                         None,
                         true,
                         false,
@@ -329,9 +340,54 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         hidden_park_stage = 0;
                     }
 
+                    // Lightweight heavy-GPU monitor for Ambient Edge Pill (~0.5 Hz ONLY when pill mode is ON).
+                    // Hides pill to literal 0.00% SW_HIDE at >= 65% 3D GPU load; restores cleanly at <= 45%.
+                    if !is_open && ambient_want_pill && ticks.is_multiple_of(20) {
+                        if pill_gpu_sampler.is_none() {
+                            pill_gpu_sampler = crate::tiles::PdhGpuSampler::new();
+                        }
+                        if let Some(pct) = pill_gpu_sampler.as_mut().and_then(|s| s.sample()) {
+                            let next_heavy = if pill_heavy_gpu {
+                                pct > 45.0
+                            } else {
+                                pct >= 65.0
+                            };
+                            if next_heavy != pill_heavy_gpu {
+                                pill_heavy_gpu = next_heavy;
+                                if let Ok(mut s) = h.shared.lock() {
+                                    s.heavy_gpu_active = next_heavy;
+                                }
+                                if !window_hidden {
+                                    h.ctx.request_repaint();
+                                }
+                            }
+                        }
+                    } else if !ambient_want_pill && pill_gpu_sampler.is_some() {
+                        pill_gpu_sampler = None;
+                        pill_heavy_gpu = false;
+                        if let Ok(mut s) = h.shared.lock() {
+                            s.heavy_gpu_active = false;
+                        }
+                    }
+
+                    // Auto-restore the Ambient Edge Pill the instant the user Alt-Tabs out of or
+                    // closes a fullscreen / borderless / tracked foreground game or heavy GPU load ends (~1 Hz, 0% GPU!).
+                    if !is_open && ambient_want_pill && ambient_pill_suppressed && window_hidden && ticks.is_multiple_of(10) {
+                        let own_hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                        if !pill_heavy_gpu
+                            && !crate::win_utils::is_game_active_foreground(own_hwnd, &tracked_game_exes)
+                        {
+                            if let Ok(mut s) = h.shared.lock() {
+                                s.ambient_pill_suppressed = false;
+                            }
+                            show_window_after_capture(own_hwnd);
+                            h.ctx.request_repaint();
+                        }
+                    }
+
                     // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
                     // Works in BOTH `FullyHidden` (`SW_HIDE`) and `EdgePill` (slim living handle pill)
-                    // modes; honors `auto_hide_delay_ms` dwell and fullscreen suppression.
+                    // modes; honors `auto_hide_delay_ms` dwell and game suppression.
                     if auto_hide_edge && (window_hidden || ambient_pill_active) {
                         let cooldown_ok = hidden_at
                             .map(|t| t.elapsed() >= Duration::from_millis(400))
@@ -344,10 +400,18 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             } else {
                                 (6.0 * dpi).round() as i32
                             };
-                            let at_edge = if auto_game_mode
-                                && suppress_edge_in_fullscreen
-                                && crate::win_utils::is_fullscreen_app_active()
-                            {
+                            let game_blocking = if ambient_want_pill {
+                                ambient_pill_suppressed
+                                    || crate::win_utils::is_game_active_foreground(
+                                        h.hwnd_raw.load(Ordering::Relaxed),
+                                        &tracked_game_exes,
+                                    )
+                            } else {
+                                auto_game_mode
+                                    && suppress_edge_in_fullscreen
+                                    && crate::win_utils::is_fullscreen_app_active()
+                            };
+                            let at_edge = if game_blocking {
                                 false
                             } else {
                                 is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, trigger_px)

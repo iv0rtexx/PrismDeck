@@ -513,6 +513,67 @@ pub enum AmbientHideMode {
     FullyHidden,
 }
 
+/// Color palette for Music-Reactive Light on both the dock bezel and Ambient Edge Pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AudioColorMode {
+    #[default]
+    Prism,
+    NeonCyber,
+    Sunset,
+    Emerald,
+    Ice,
+    Custom,
+}
+
+impl AudioColorMode {
+    pub const ALL: &'static [AudioColorMode] = &[
+        AudioColorMode::Prism,
+        AudioColorMode::NeonCyber,
+        AudioColorMode::Sunset,
+        AudioColorMode::Emerald,
+        AudioColorMode::Ice,
+        AudioColorMode::Custom,
+    ];
+
+    pub fn label(self, is_ar: bool) -> &'static str {
+        match (self, is_ar) {
+            (AudioColorMode::Prism, false) => "Prism",
+            (AudioColorMode::Prism, true) => "منشور",
+            (AudioColorMode::NeonCyber, false) => "Cyber",
+            (AudioColorMode::NeonCyber, true) => "سايبر",
+            (AudioColorMode::Sunset, false) => "Sunset",
+            (AudioColorMode::Sunset, true) => "غروب",
+            (AudioColorMode::Emerald, false) => "Emerald",
+            (AudioColorMode::Emerald, true) => "زمرد",
+            (AudioColorMode::Ice, false) => "Ice",
+            (AudioColorMode::Ice, true) => "جليد",
+            (AudioColorMode::Custom, false) => "Custom",
+            (AudioColorMode::Custom, true) => "مخصص",
+        }
+    }
+
+    /// Returns `(color_a, color_b, use_custom_palette)` in normalized `[0..1]` RGB.
+    pub fn palette_rgb(self, custom_hex: &str) -> ([f32; 3], [f32; 3], bool) {
+        match self {
+            AudioColorMode::Prism => ([0.22, 0.74, 0.98], [0.91, 0.47, 0.98], false),
+            AudioColorMode::NeonCyber => ([0.00, 0.94, 1.00], [1.00, 0.16, 0.52], true),
+            AudioColorMode::Sunset => ([1.00, 0.54, 0.00], [0.92, 0.18, 0.44], true),
+            AudioColorMode::Emerald => ([0.06, 0.96, 0.63], [0.00, 0.76, 1.00], true),
+            AudioColorMode::Ice => ([0.88, 0.95, 1.00], [0.22, 0.74, 0.98], true),
+            AudioColorMode::Custom => {
+                let [r, g, b] = parse_hex_rgb(custom_hex).unwrap_or([56, 189, 248]);
+                let a = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+                let b_col = [
+                    (a[0] * 0.65 + 0.35).clamp(0.0, 1.0),
+                    (a[1] * 0.65 + 0.35).clamp(0.0, 1.0),
+                    (a[2] * 0.65 + 0.35).clamp(0.0, 1.0),
+                ];
+                (a, b_col, true)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -535,6 +596,12 @@ pub struct AppConfig {
     pub audio_reactive: bool,
     #[serde(default = "default_audio_reactive_intensity")]
     pub audio_reactive_intensity: f32,
+    #[serde(default = "default_audio_reactive_sensitivity")]
+    pub audio_reactive_sensitivity: f32,
+    #[serde(default)]
+    pub audio_color_mode: AudioColorMode,
+    #[serde(default = "default_audio_custom_hex")]
+    pub audio_color_custom_hex: String,
     #[serde(default = "default_true")]
     pub auto_game_mode: bool,
     #[serde(default = "default_true")]
@@ -838,6 +905,9 @@ impl Default for AppConfig {
             ambient_hide_mode: AmbientHideMode::EdgePill,
             audio_reactive: true,
             audio_reactive_intensity: default_audio_reactive_intensity(),
+            audio_reactive_sensitivity: default_audio_reactive_sensitivity(),
+            audio_color_mode: AudioColorMode::Prism,
+            audio_color_custom_hex: default_audio_custom_hex(),
             auto_game_mode: true,
             suppress_edge_in_fullscreen: true,
             discord_rpc_enabled: false,
@@ -877,7 +947,15 @@ fn default_auto_hide_delay_ms() -> u32 {
 }
 
 fn default_audio_reactive_intensity() -> f32 {
-    0.75
+    1.0
+}
+
+fn default_audio_reactive_sensitivity() -> f32 {
+    1.25
+}
+
+fn default_audio_custom_hex() -> String {
+    "#38BDF8".to_string()
 }
 
 fn default_hold_reorder_secs() -> f32 {
@@ -1130,10 +1208,14 @@ pub fn load_config_from(path: &Path) -> AppConfig {
             cfg.appearance.clamp_safe();
             cfg.sounds.clamp_safe();
             cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
-    if !cfg.audio_reactive_intensity.is_finite() {
-        cfg.audio_reactive_intensity = default_audio_reactive_intensity();
-    }
-    cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 1.5);
+            if !cfg.audio_reactive_intensity.is_finite() {
+                cfg.audio_reactive_intensity = default_audio_reactive_intensity();
+            }
+            cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 2.5);
+            if !cfg.audio_reactive_sensitivity.is_finite() {
+                cfg.audio_reactive_sensitivity = default_audio_reactive_sensitivity();
+            }
+            cfg.audio_reactive_sensitivity = cfg.audio_reactive_sensitivity.clamp(0.3, 3.0);
             cfg.ensure_profiles_initialized();
             return cfg;
         }
@@ -1147,10 +1229,14 @@ pub fn load_config_from(path: &Path) -> AppConfig {
             cfg.appearance.clamp_safe();
             cfg.sounds.clamp_safe();
             cfg.auto_hide_delay_ms = cfg.auto_hide_delay_ms.min(1500);
-    if !cfg.audio_reactive_intensity.is_finite() {
-        cfg.audio_reactive_intensity = default_audio_reactive_intensity();
-    }
-    cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 1.5);
+            if !cfg.audio_reactive_intensity.is_finite() {
+                cfg.audio_reactive_intensity = default_audio_reactive_intensity();
+            }
+            cfg.audio_reactive_intensity = cfg.audio_reactive_intensity.clamp(0.2, 2.5);
+            if !cfg.audio_reactive_sensitivity.is_finite() {
+                cfg.audio_reactive_sensitivity = default_audio_reactive_sensitivity();
+            }
+            cfg.audio_reactive_sensitivity = cfg.audio_reactive_sensitivity.clamp(0.3, 3.0);
             cfg.ensure_profiles_initialized();
             return cfg;
         }

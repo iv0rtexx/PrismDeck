@@ -615,12 +615,31 @@ impl PrismDeckApp {
                 ctx.request_repaint();
             }
             if self.config.audio_reactive {
+                let mut sens = self.config.audio_reactive_sensitivity;
+                let sens_txt = format!("{:.0}%", sens * 100.0);
+                if glass_slider(
+                    ui,
+                    &mut sens,
+                    0.3..=3.0,
+                    &tr(lang, "Beat Sensitivity", "حساسية الإيقاع"),
+                    &sens_txt,
+                    accent_col,
+                    style.text,
+                    is_rtl,
+                    false,
+                ) {
+                    self.config.audio_reactive_sensitivity = sens.clamp(0.3, 3.0);
+                    let _ = save_config(&self.config);
+                    act.clicked_inside = true;
+                    ctx.request_repaint();
+                }
+
                 let mut inten = self.config.audio_reactive_intensity;
                 let inten_txt = format!("{:.0}%", inten * 100.0);
                 if glass_slider(
                     ui,
                     &mut inten,
-                    0.2..=1.5,
+                    0.2..=2.5,
                     &tr(lang, "Reactive Intensity", "شدة التفاعل"),
                     &inten_txt,
                     accent_col,
@@ -628,10 +647,64 @@ impl PrismDeckApp {
                     is_rtl,
                     false,
                 ) {
-                    self.config.audio_reactive_intensity = inten.clamp(0.2, 1.5);
+                    self.config.audio_reactive_intensity = inten.clamp(0.2, 2.5);
                     let _ = save_config(&self.config);
                     act.clicked_inside = true;
                     ctx.request_repaint();
+                }
+
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(tr(lang, "Beat Light Color", "لون إضاءة الإيقاع"))
+                        .size(11.0)
+                        .color(style.muted),
+                );
+                ui.add_space(2.0);
+                let mode_w = ((ui.available_width() - 10.0) / 3.0).max(58.0);
+                for row in crate::storage::AudioColorMode::ALL.chunks(3) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        for &m in row {
+                            let active = self.config.audio_color_mode == m;
+                            if side_chip(ui, m.label(is_rtl), active, mode_w) {
+                                self.config.audio_color_mode = m;
+                                let _ = save_config(&self.config);
+                                act.clicked_inside = true;
+                                ctx.request_repaint();
+                            }
+                        }
+                    });
+                    ui.add_space(3.0);
+                }
+                if self.config.audio_color_mode == crate::storage::AudioColorMode::Custom {
+                    let sw = crate::storage::parse_hex_rgb(&self.config.audio_color_custom_hex)
+                        .unwrap_or([56, 189, 248]);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (sr, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            sr,
+                            CornerRadius::same(5),
+                            Color32::from_rgb(sw[0], sw[1], sw[2]),
+                        );
+                        let (te, _) = glass_text_input(
+                            ui,
+                            &mut self.config.audio_color_custom_hex,
+                            "#38BDF8",
+                            (ui.available_width() - 4.0).max(80.0),
+                            style.text,
+                            style.muted,
+                            false,
+                            false,
+                        );
+                        if te.clicked() || te.changed() {
+                            act.clicked_inside = true;
+                            if te.changed() {
+                                let _ = save_config(&self.config);
+                                ctx.request_repaint();
+                            }
+                        }
+                    });
                 }
             }
         });
@@ -1253,6 +1326,18 @@ impl PrismDeckApp {
                             ctx.request_repaint();
                         }
                     });
+                    if is_pill_mode {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(tr(
+                                lang,
+                                "Uses some GPU while visible; auto-hides to 0% during games or heavy GPU load.",
+                                "يستخدم بعض طاقة المعالج الرسومي أثناء الظهور، ويختفي تلقائياً (0%) مع الألعاب أو الحمل العالي.",
+                            ))
+                            .size(10.0)
+                            .color(style.muted),
+                        );
+                    }
                     ui.add_space(4.0);
                     let mut delay_f = self.config.auto_hide_delay_ms as f32;
                     let delay_txt = if self.config.auto_hide_delay_ms == 0 {

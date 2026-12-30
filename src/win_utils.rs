@@ -36,7 +36,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
-    REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    REG_BINARY, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
@@ -392,6 +392,166 @@ pub fn is_fullscreen_app_active() -> bool {
     let mut state: i32 = 0;
     let hr = unsafe { query(&mut state) };
     hr >= 0 && (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
+#[cfg(not(test))]
+fn is_borderless_game_window_impl(
+    exe_lower: &str,
+    has_caption: bool,
+    win_w: i32,
+    win_h: i32,
+    mon_w: i32,
+    mon_h: i32,
+) -> bool {
+    if has_caption || mon_w <= 0 || mon_h <= 0 {
+        return false;
+    }
+    if matches!(
+        exe_lower,
+        "explorer.exe"
+            | "dwm.exe"
+            | "searchhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe"
+            | "lockapp.exe"
+            | "prismdeck.exe"
+            | "chrome.exe"
+            | "brave.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "opera.exe"
+            | "vivaldi.exe"
+            | "discord.exe"
+            | "code.exe"
+            | "windowsterminal.exe"
+    ) {
+        return false;
+    }
+    win_w >= mon_w - 2 && win_h >= mon_h - 2
+}
+
+#[cfg(test)]
+pub(crate) fn is_borderless_game_window(
+    exe_lower: &str,
+    has_caption: bool,
+    win_w: i32,
+    win_h: i32,
+    mon_w: i32,
+    mon_h: i32,
+    tracked_game_exes: &[String],
+) -> bool {
+    if !exe_lower.is_empty() && tracked_game_exes.iter().any(|g| g == exe_lower) {
+        return true;
+    }
+    if has_caption || mon_w <= 0 || mon_h <= 0 {
+        return false;
+    }
+    if matches!(
+        exe_lower,
+        "explorer.exe"
+            | "dwm.exe"
+            | "searchhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe"
+            | "lockapp.exe"
+            | "prismdeck.exe"
+            | "chrome.exe"
+            | "brave.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "opera.exe"
+            | "vivaldi.exe"
+            | "discord.exe"
+            | "code.exe"
+            | "windowsterminal.exe"
+    ) {
+        return false;
+    }
+    win_w >= mon_w - 2 && win_h >= mon_h - 2
+}
+
+/// Returns `true` when the user is actively playing a game in the foreground:
+/// 1. Exclusive / D3D fullscreen reported by Windows (`SHQueryUserNotificationState`),
+/// 2. Foreground window's executable matches any tracked `Game` entry (windowed OR borderless!), or
+/// 3. Foreground window is a borderless fullscreen popup covering its monitor.
+pub fn is_game_active_foreground(own_hwnd: isize, tracked_game_exes: &[String]) -> bool {
+    if is_fullscreen_app_active() {
+        return true;
+    }
+    use windows::Win32::Graphics::Gdi::MonitorFromWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg.0 as isize == own_hwnd {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let exe_lower = process_exe_name_by_pid(pid).unwrap_or_default();
+        if !exe_lower.is_empty() && tracked_game_exes.iter().any(|g| g == &exe_lower) {
+            return true;
+        }
+        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+        let has_caption = (style & 0x00C0_0000) == 0x00C0_0000; // WS_CAPTION
+        let mut rc = RECT::default();
+        if GetWindowRect(fg, &mut rc).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let win_w = rc.right - rc.left;
+        let win_h = rc.bottom - rc.top;
+        let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+        let mon_h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        #[cfg(not(test))]
+        {
+            is_borderless_game_window_impl(&exe_lower, has_caption, win_w, win_h, mon_w, mon_h)
+        }
+        #[cfg(test)]
+        {
+            is_borderless_game_window(
+                &exe_lower,
+                has_caption,
+                win_w,
+                win_h,
+                mon_w,
+                mon_h,
+                tracked_game_exes,
+            )
+        }
+    }
+}
+
+fn process_exe_name_by_pid(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&full)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    }
 }
 
 /// Ensures `WS_EX_TOOLWINDOW` is set and `WS_EX_APPWINDOW` is cleared so the overlay
@@ -1158,7 +1318,18 @@ pub fn list_hkcu_subkeys(subkey_path: &str) -> Vec<String> {
 }
 
 /// Strictly read-only enumeration of `REG_SZ` / `REG_EXPAND_SZ` values under an `HKCU` subkey.
-pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
+#[derive(Debug, Clone)]
+pub enum RawRegValue {
+    Text(String),
+    MultiText(Vec<String>),
+    Binary(Vec<u8>),
+}
+
+/// Reads all `REG_SZ`, `REG_EXPAND_SZ`, `REG_MULTI_SZ`, and `REG_BINARY` values from an HKCU key
+/// strictly with `KEY_READ`. Properly handles `ERROR_MORE_DATA` so large Winstep blobs never abort
+/// enumeration of sibling values.
+pub fn read_hkcu_values_typed(subkey_path: &str, max_value_bytes: usize) -> Vec<(String, RawRegValue)> {
+    const ERROR_MORE_DATA: i32 = 234;
     let mut out = Vec::new();
     unsafe {
         let sk = HSTRING::from(subkey_path);
@@ -1167,13 +1338,13 @@ pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
             return out;
         }
         let mut idx: u32 = 0;
-        let mut name_buf = [0u16; 256];
+        let mut name_buf = [0u16; 512];
         let mut data_buf = vec![0u8; 4096];
         loop {
             let mut name_len = name_buf.len() as u32;
             let mut data_len = data_buf.len() as u32;
             let mut reg_type: u32 = 0;
-            let res = RegEnumValueW(
+            let mut res = RegEnumValueW(
                 key,
                 idx,
                 PWSTR(name_buf.as_mut_ptr()),
@@ -1183,20 +1354,64 @@ pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
                 Some(data_buf.as_mut_ptr()),
                 Some(&mut data_len),
             );
+            if res.0 as i32 == ERROR_MORE_DATA {
+                let needed = data_len as usize;
+                if needed > max_value_bytes {
+                    // Skip oversized blob without terminating enumeration of remaining values!
+                    idx += 1;
+                    continue;
+                }
+                data_buf.resize(needed.max(data_buf.len() * 2), 0);
+                name_len = name_buf.len() as u32;
+                data_len = data_buf.len() as u32;
+                res = RegEnumValueW(
+                    key,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    Some(&mut reg_type),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                );
+            }
             if res.is_err() {
                 break;
             }
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
             let rtype = REG_VALUE_TYPE(reg_type);
-            if (rtype == REG_SZ || rtype == REG_EXPAND_SZ) && data_len >= 2 {
-                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-                let wlen = (data_len as usize) / 2;
-                let mut wide = Vec::with_capacity(wlen);
-                for chunk in data_buf[..wlen * 2].as_chunks::<2>().0 {
-                    wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-                }
-                let val = utf16_z_to_string(&wide);
-                if !name.is_empty() && !val.is_empty() {
-                    out.push((name, val));
+            let slice = &data_buf[..(data_len as usize).min(data_buf.len())];
+            if !name.is_empty() {
+                if (rtype == REG_SZ || rtype == REG_EXPAND_SZ) && slice.len() >= 2 {
+                    let wlen = slice.len() / 2;
+                    let mut wide = Vec::with_capacity(wlen);
+                    for chunk in slice[..wlen * 2].as_chunks::<2>().0 {
+                        wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                    }
+                    let val = utf16_z_to_string(&wide);
+                    if !val.is_empty() {
+                        out.push((name, RawRegValue::Text(val)));
+                    }
+                } else if rtype == REG_MULTI_SZ && slice.len() >= 2 {
+                    let wlen = slice.len() / 2;
+                    let mut wide = Vec::with_capacity(wlen);
+                    for chunk in slice[..wlen * 2].as_chunks::<2>().0 {
+                        wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                    }
+                    let mut parts = Vec::new();
+                    for seg in wide.split(|&c| c == 0) {
+                        if !seg.is_empty() {
+                            let s = String::from_utf16_lossy(seg);
+                            if !s.trim().is_empty() {
+                                parts.push(s);
+                            }
+                        }
+                    }
+                    if !parts.is_empty() {
+                        out.push((name, RawRegValue::MultiText(parts)));
+                    }
+                } else if rtype == REG_BINARY && !slice.is_empty() {
+                    out.push((name, RawRegValue::Binary(slice.to_vec())));
                 }
             }
             idx += 1;
@@ -1204,6 +1419,17 @@ pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
         let _ = RegCloseKey(key);
     }
     out
+}
+
+#[allow(dead_code)]
+pub fn read_hkcu_string_values(subkey_path: &str) -> Vec<(String, String)> {
+    read_hkcu_values_typed(subkey_path, 131_072)
+        .into_iter()
+        .filter_map(|(k, v)| match v {
+            RawRegValue::Text(s) => Some((k, s)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn list_hklm_subkeys(subkey_path: &str) -> Vec<String> {
@@ -3490,6 +3716,21 @@ mod tests {
         assert_eq!(force_kill_by_exe_name_checked(""), KillOutcome::NotFound);
         assert!(!is_app_shutting_down());
         let _ = is_fullscreen_app_active();
+    }
+
+    #[test]
+    fn borderless_and_tracked_game_detection_works() {
+        let tracked = vec!["eldenring.exe".to_string()];
+        // Windowed tracked game still triggers hide
+        assert!(is_borderless_game_window("eldenring.exe", true, 1280, 720, 1920, 1080, &tracked));
+        // Untracked borderless fullscreen game triggers hide
+        assert!(is_borderless_game_window("somegame.exe", false, 1920, 1080, 1920, 1080, &tracked));
+        // Desktop / browser / PrismDeck never trigger false borderless game hide
+        assert!(!is_borderless_game_window("explorer.exe", false, 1920, 1080, 1920, 1080, &tracked));
+        assert!(!is_borderless_game_window("brave.exe", false, 1920, 1080, 1920, 1080, &tracked));
+        assert!(!is_borderless_game_window("prismdeck.exe", false, 1920, 1080, 1920, 1080, &tracked));
+        // Normal captioned untracked app does not hide
+        assert!(!is_borderless_game_window("notepad.exe", true, 1920, 1080, 1920, 1080, &tracked));
     }
 
     #[test]
