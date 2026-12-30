@@ -755,9 +755,9 @@ impl PrismDeckApp {
                     }
                 };
                 if is_vert {
-                    ui.vertical(|ui| draw_aux_items(ui));
+                    ui.vertical(draw_aux_items);
                 } else {
-                    ui.horizontal(|ui| draw_aux_items(ui));
+                    ui.horizontal(draw_aux_items);
                 }
             });
         self.aux_strip_rect = Some(aux_resp.response.rect);

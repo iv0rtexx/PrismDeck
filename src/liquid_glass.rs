@@ -689,10 +689,10 @@ impl LiquidGlassRenderer {
             self.blur_ready = false;
             return;
         };
-        let mid_w = ((src_w + 1) / 2).max(1) as i32;
-        let mid_h = ((src_h + 1) / 2).max(1) as i32;
-        let far_w = ((src_w + 3) / 4).max(1) as i32;
-        let far_h = ((src_h + 3) / 4).max(1) as i32;
+        let mid_w = src_w.div_ceil(2).max(1) as i32;
+        let mid_h = src_h.div_ceil(2).max(1) as i32;
+        let far_w = src_w.div_ceil(4).max(1) as i32;
+        let far_h = src_h.div_ceil(4).max(1) as i32;
 
         // Save caller GL state so egui_glow compositing is untouched
         let prev_fbo_id = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING);

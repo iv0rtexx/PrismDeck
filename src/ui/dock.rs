@@ -344,9 +344,9 @@ impl PrismDeckApp {
                 let ch_e = left_e * (1.0 - u) + right_e * u;
                 let wave = 0.5 + 0.5 * (u * 5.2 + t * 2.8 - snap.balance * 2.0).sin();
                 let hue_t = (u * 0.65 + t * 0.14).fract();
-                let pr = ((0.42 + 0.42 * (6.28318 * (hue_t + 0.05)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
-                let pg = ((0.58 + 0.36 * (6.28318 * (hue_t + 0.34)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
-                let pb = ((0.92 + 0.08 * (6.28318 * (hue_t + 0.68)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let pr = ((0.42 + 0.42 * (std::f32::consts::TAU * (hue_t + 0.05)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let pg = ((0.58 + 0.36 * (std::f32::consts::TAU * (hue_t + 0.34)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
+                let pb = ((0.92 + 0.08 * (std::f32::consts::TAU * (hue_t + 0.68)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
                 let alpha_glow = ((52.0 + 148.0 * ch_e * (0.6 + 0.4 * wave) + 60.0 * beat) * energy).min(210.0) as u8;
                 let seg_r = if vertical {
                     let y0 = pill.min.y + (i as f32 / segs as f32) * pill.height();
