@@ -12,6 +12,6 @@ MinimumOSVersion: 10.0.17763.0
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/iv0rtexx/PrismDeck/releases/download/v1.4.0-beta.2/PrismDeck.exe
-    InstallerSha256: D5A8B9EA6C1E204860900326E83B39399440E337F7F0FCE6235A22E034A91ED2
+    InstallerSha256: C36B6AC2C2A4E959CA792B100A99FC31DDA032D3EE8EAE194F89305CD6247C7F
 ManifestType: installer
 ManifestVersion: 1.6.0
