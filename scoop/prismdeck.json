@@ -1,12 +1,12 @@
 {
-  "version": "1.4.0-beta.1",
+  "version": "1.4.0-beta.2",
   "description": "Lightweight native Windows 10/11 liquid-glass game dock launcher in pure Rust (GLSL 330, ~0% idle GPU).",
   "homepage": "https://github.com/iv0rtexx/PrismDeck",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/iv0rtexx/PrismDeck/releases/download/v1.4.0-beta.1/PrismDeck.exe",
-      "hash": "ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408"
+      "url": "https://github.com/iv0rtexx/PrismDeck/releases/download/v1.4.0-beta.2/PrismDeck.exe",
+      "hash": "f69083582f3256077f5ed4220b709acda30ab994ede19ef54de0b80b02e0d45c"
     }
   },
   "bin": "PrismDeck.exe",
