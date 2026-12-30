@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e"><img src="https://img.shields.io/badge/VirusTotal-v1.4.0--beta.2%20(attested)-38BDF8?style=flat-square" alt="VirusTotal Check" /></a>
+  <a href="https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e"><img src="https://img.shields.io/badge/VirusTotal-0%2F70%20(v1.4.0--beta.2%20attested)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
   <a href="https://rustyard.store/apps/prismdeck/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
@@ -165,7 +165,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **`v1.4.0-beta.2` (latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | [Pending re-scan](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e) | Default auto-detect off & Tooltip-layer fix (`6.84 MB`, SHA-256 `68ea0788...`) |
+| **`v1.4.0-beta.2` (latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`0/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | **Clean across all 70 engines!** Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast &amp; SecureAge all clean (`6.84 MB`, `7,171,584` bytes) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/c36b6ac2c2a4e959ca792b100a99fc31dda032d3ee8eae194f89305cd6247c7f)** | **69/70 clean** — Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast: Clean · Only `SecureAge` (`6.84 MB`, `7,170,560` bytes) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`2/69` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/d5a8b9ea6c1e204860900326e83b39399440e337f7f0fce6235a22e034a91ed2)** | 67 engines clean (CrowdStrike, Kaspersky, Bitdefender, ESET, Avast, Bkav Pro: Clean) · 2 generic unsigned-binary ML flags (`Microsoft: Wacatac.B!ml`, `SecureAge`). `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.83 MB`) |
 | **`v1.4.0-beta.1`** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/ea0a12f963be746c72613889d40ecacac05773f493ab1469b914cfc00caff408)** | 69 engines clean (CrowdStrike, Kaspersky, Bitdefender, ESET, SecureAge: Clean) · 1 generic ML flag (`Microsoft: Trojan:Win32/Wacatac.B!ml` on unsigned binary). `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.37 MB`) |
