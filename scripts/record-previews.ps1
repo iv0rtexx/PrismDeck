@@ -170,7 +170,7 @@ public static class PdStudioV142 {
             using (var sf = new Font("Segoe UI", 9.0f, FontStyle.Regular))
             using (var wb = new SolidBrush(Color.FromArgb(232, 244, 248, 255)))
             using (var mb = new SolidBrush(Color.FromArgb(165, 195, 218, 248))) {
-                g.DrawString("PRISMDECK  v1.4.0-beta.2", tf, wb, badgeX + 36, badgeY - 1);
+                g.DrawString("PRISMDECK", tf, wb, badgeX + 36, badgeY - 1);
                 g.DrawString("Rust · GLSL 330 Liquid Glass · 0% Idle CPU/GPU · Offline", sf, mb, badgeX + 37, badgeY + 20);
             }
         }
@@ -518,7 +518,7 @@ public static class PdStudioV142 {
 
     # Act 5: Close cleanly with Esc -> calm dock outro
     [PdStudioV142]::PressEsc()
-    for ($h = 0; $h -lt 7; $h++) { Start-Sleep -Milliseconds 45; Grab ($cx - 260) ($wr.B - 280) $false $false "PRISMDECK v1.4.0-BETA.2" }
+    for ($h = 0; $h -lt 7; $h++) { Start-Sleep -Milliseconds 45; Grab ($cx - 260) ($wr.B - 280) $false $false "PRISMDECK · 0% IDLE" }
 
     $proc | Stop-Process -Force; Start-Sleep -Milliseconds 250
 
