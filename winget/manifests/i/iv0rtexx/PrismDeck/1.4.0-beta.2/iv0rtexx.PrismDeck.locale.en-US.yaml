@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: iv0rtexx.PrismDeck
-PackageVersion: 1.3.0-beta.8
+PackageVersion: 1.4.0-beta.2
 PackageLocale: en-US
 Publisher: iv0rtexx
 PublisherUrl: https://github.com/iv0rtexx
@@ -11,8 +11,8 @@ PackageName: PrismDeck
 PackageUrl: https://github.com/iv0rtexx/PrismDeck
 License: MIT
 LicenseUrl: https://github.com/iv0rtexx/PrismDeck/blob/main/LICENSE
-ShortDescription: Native Rust liquid-glass game dock launcher for Windows 10/11
-Description: Lightweight, zero-webview native Windows game and launcher dock built in Rust with a GLSL 330 SDF liquid-glass shader, SW_HIDE 0% idle GPU, playtime tracking, multi-family controller navigation with remappable summon combo, full Arabic/English RTL UI, DPAPI-encrypted opt-in SteamGridDB cover art, and multi-store game scanning.
+ShortDescription: Native Rust Liquid Glass dock for Windows 10/11
+Description: Lightweight, zero-webview native Windows game and app dock built in Rust with GLSL 330 Liquid Glass refraction, SDF-clipped Fluent Acrylic, SW_HIDE 0% idle CPU/GPU, Zero-Idle Glass Tiles, live DWM hover previews, Auto Game Mode, Dock Profiles & Glass Stacks, Playnite/Nexus read-only import, multi-family controller navigation, full Arabic/English RTL UI, and DPAPI-encrypted opt-in SteamGridDB cover art.
 Moniker: prismdeck
 Tags:
   - game-launcher
@@ -21,6 +21,6 @@ Tags:
   - liquid-glass
   - overlay
   - portable
-ReleaseNotesUrl: https://github.com/iv0rtexx/PrismDeck/releases/tag/v1.3.0-beta.8
+ReleaseNotesUrl: https://github.com/iv0rtexx/PrismDeck/releases/tag/v1.4.0-beta.2
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

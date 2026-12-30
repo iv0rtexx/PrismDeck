@@ -150,7 +150,7 @@ scoop install https://raw.githubusercontent.com/iv0rtexx/PrismDeck/main/scoop/pr
 ```
 
 ### Winget (Manifest Ready)
-A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/`](winget/manifests/i/iv0rtexx/PrismDeck/1.3.0-beta.8/) for submission to `microsoft/winget-pkgs`.
+A `1.6.0` portable manifest is staged in [`winget/manifests/i/iv0rtexx/PrismDeck/1.4.0-beta.2/`](winget/manifests/i/iv0rtexx/PrismDeck/1.4.0-beta.2/) for submission to `microsoft/winget-pkgs`.
 
 ### Build from Source (MSVC)
 ```powershell
@@ -194,7 +194,7 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 │   ├── ISSUE_TEMPLATE/             # Bug report (Windows/DPI/monitor) & feature forms
 │   └── workflows/release.yml       # MSVC check, tests, blocking Clippy, icon check & SHA-256
 ├── assets/                         # Brand SVG/PNG, banner, 9-size prismdeck.ico, known_games.json
-├── docs/                           # Live demo GIF, Dark/Light/Arabic/Side previews & Director reports
+├── docs/                           # Evergreen live demo GIF & Dark/Light/Arabic/Side previews
 ├── scoop/prismdeck.json            # Scoop manifest
 ├── scripts/                        # Reusable studio preview generator & icon embedder
 ├── winget/manifests/               # WinGet 1.6.0 portable manifest (staged for PR)

@@ -14,7 +14,7 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: Keep in mind PrismDeck is strictly for video games & game launchers and stays offline by default.
+      description: Keep in mind PrismDeck is a lightweight native dock (games, apps, folders, links) that stays offline by default and ~0% idle when hidden.
     validations:
       required: true
   - type: textarea

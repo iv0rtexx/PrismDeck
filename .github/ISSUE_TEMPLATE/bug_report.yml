@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: PrismDeck version
-      placeholder: v1.3.0-beta.8
+      placeholder: v1.4.0-beta.2
     validations:
       required: true
   - type: dropdown
@@ -59,9 +59,9 @@ body:
     attributes:
       label: "Appear in Live Streams toggle"
       options:
-        - On (PrintWindow blur)
-        - Off (4fps BitBlt blur)
-        - Not sure
+        - "On"
+        - "Off"
+        - "Not sure"
   - type: textarea
     id: extra
     attributes:
