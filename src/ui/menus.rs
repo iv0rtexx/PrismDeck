@@ -375,8 +375,9 @@ impl PrismDeckApp {
                                         }
                                     }
                                 }
-                                if multi_profile && !entry.category.is_separator() {
-                                    if menu_row(
+                                if multi_profile
+                                    && !entry.category.is_separator()
+                                    && menu_row(
                                         ui,
                                         lang,
                                         &tr(
@@ -386,11 +387,11 @@ impl PrismDeckApp {
                                         ),
                                         "",
                                         Color32::from_rgb(203, 213, 225),
-                                    ) {
-                                        toggle_profile_id = Some(entry.id.clone());
-                                        menu_btn_clicked = true;
-                                        keep_open = false;
-                                    }
+                                    )
+                                {
+                                    toggle_profile_id = Some(entry.id.clone());
+                                    menu_btn_clicked = true;
+                                    keep_open = false;
                                 }
                                 if !entry.category.is_separator()
                                     && entry.category != EntryCategory::Url
