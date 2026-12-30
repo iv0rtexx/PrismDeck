@@ -49,7 +49,7 @@ Facts over superlatives — how PrismDeck stacks up against the most popular Win
 | **Workspaces &amp; Grouping** | **Dock Profiles** (hotkey/controller) + **Liquid Glass Stacks** + Separators | Multi-dock + Shelf *(paid for Shelf)* | Library filters | Multi-layout |
 | **Ambient Edge Auto-Hide** | **Yes** (`0–1500 ms` reveal delay, `0%` hidden GPU) | Yes | No | Skin-dependent |
 | **Themes &amp; Audio** | **5 curated Dark/Light themes + `<64 KB` `.prismtheme.json` + procedural Sound Cues** | `.nxtheme` packs + `.wav` packs | Theme packages | `.rmskin` |
-| **Discovery &amp; Migration** | **Offline Game + App Scanners + read-only Winstep Nexus Importer** | Native | Store plugins | Manual |
+| **Discovery &amp; Migration** | **Offline Game + App Scanners + read-only Nexus &amp; Playnite Importers** | Native | Store plugins | Manual |
 | **Controller Navigation** | **Xbox, DS4, DualSense, Switch Pro, HID** (remappable combo) | No | Yes (Fullscreen mode) | No |
 | **Arabic / RTL UI** | **Built-in live toggle** (`EN` / `العربية`, zero bundled font bloat) | Partial | Community locale | Manual |
 | **Offline &amp; Open Source** | **100% offline by default · MIT License** | Closed source | Open source (MIT) | Open source (GPL) |
@@ -105,7 +105,7 @@ Facts over superlatives — how PrismDeck stacks up against the most popular Win
 - **Dock Profiles &amp; Liquid Glass Stacks (`src/storage.rs`, `src/ui/dock.rs`):** Create separate dock loadouts (`Gaming`, `Work`, `Study`) and switch instantly via Settings, `Ctrl+Alt+Left/Right`, `Ctrl+[/]`, or controller `LB/RB`. Group icons into frosted 2×2 **Glass Stacks** with floating popovers.
 - **Curated Dark &amp; Light Themes + Portable Theme Packs (`src/theme_pack.rs`):** 5 built-in themes (`Obsidian Glass`, `Alabaster Light`, `Cyber Dusk`, `Nordic Slate`, `Warm Daylight`), custom hue/tint/frost/geometry sliders, and drag-and-drop `<64 KB` `.prismtheme.json` Import/Export.
 - **5 Selectable Dock Animations &amp; Procedural Sound Cues (`src/ui/dock.rs`, `src/sound_cues.rs`):** Choose between `Smooth Glide`, `Spring Bounce`, `Wave Magnify`, `Carousel Focus`, and `Instant Snap` (live preview on click, zero-idle settle), plus optional in-memory synthesized Sound Cues (`Glass`, `Click`, `Chime`, off by default).
-- **Offline Game &amp; App Scanners + Winstep Nexus Importer (`src/scanner.rs`, `src/nexus_import.rs`):** Installed-only store manifest scanning (Steam, Epic, Riot, GOG, Ubisoft, EA, Battle.net, Xbox/Game Pass) + 104-title offline `known_games.json` catalog, Start Menu &amp; Uninstall **App Scanner** (filtering uninstallers/runtimes), and read-only **Winstep Nexus** dock importer — all routed through a clean Review Picker.
+- **Offline Game &amp; App Scanners + Nexus &amp; Playnite Importers (`src/scanner.rs`, `src/nexus_import.rs`, `src/playnite_import.rs`):** Installed-only store manifest scanning (Steam, Epic, Riot, GOG, Ubisoft, EA, Battle.net, Xbox/Game Pass) + 104-title offline `known_games.json` catalog, Start Menu &amp; Uninstall **App Scanner** (filtering uninstallers/runtimes), and read-only **Winstep Nexus** &amp; **Playnite (8–11)** library importers — all routed through a clean Review Picker.
 - **All-Controller Support &amp; Remappable Combo (`src/gamepad.rs`):** Zero-dependency `xinput1_4.dll` + dynamic `hid.dll`/`setupapi.dll` backend with native button labels for **Xbox**, **PlayStation DS4/DualSense**, **Switch Pro**, and generic HID pads. Sleeps `1.5s` when disconnected (`~0%` CPU).
 - **Complete Arabic &amp; English UI (`src/i18n.rs`):** Live `EN` / `العربية` toggle (no restart) with mirrored RTL layout and pure-Rust contextual Arabic shaping.
 - **Playtime Dashboard, Real Force Kill &amp; Opt-In Integrations (`src/sessions.rs`, `src/cover_art.rs`, `src/discord_ipc.rs`):** Job Object playtime tracking + 30-day heatmap, per-game audio mute in Now Playing, real End Task (Force Kill) across game subfolders/URI apps with clear feedback, optional local Named Pipe Discord Rich Presence (zero internet calls), and strictly opt-in DPAPI-encrypted SteamGridDB cover art.
@@ -211,6 +211,7 @@ Get-FileHash .\PrismDeck.exe -Algorithm SHA256
     ├── i18n.rs                     # EN/AR translations, Arabic shaping & RTL helpers
     ├── scanner.rs                  # Multi-store offline PC game & installed app scanners
     ├── nexus_import.rs             # Read-only Winstep Nexus dock importer
+    ├── playnite_import.rs          # Read-only Playnite 8-11 library importer (BSON + JSON)
     ├── cover_art.rs                # Opt-in WinHTTP SteamGridDB lookup
     ├── discord_ipc.rs              # Opt-in local Named Pipe Discord Rich Presence
     ├── auto_categorize.rs          # Offline game genre/launcher auto-tagger

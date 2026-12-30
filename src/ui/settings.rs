@@ -1899,17 +1899,31 @@ impl PrismDeckApp {
                     }
                 });
                 ui.add_space(4.0);
-                if secondary_chip(
-                    ui,
-                    &tr(lang, "Import Nexus...", "استيراد Nexus..."),
-                    ui.available_width(),
-                    style.is_light,
-                ) {
-                    self.run_nexus_import(ctx);
-                    act.clicked_inside = true;
-                    act.instant_close = true;
-                    act.keep_open = false;
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if secondary_chip(
+                        ui,
+                        &tr(lang, "Import Nexus...", "استيراد Nexus..."),
+                        w,
+                        style.is_light,
+                    ) {
+                        self.run_nexus_import(ctx);
+                        act.clicked_inside = true;
+                        act.instant_close = true;
+                        act.keep_open = false;
+                    }
+                    if secondary_chip(
+                        ui,
+                        &tr(lang, "Import Playnite...", "استيراد Playnite..."),
+                        w,
+                        style.is_light,
+                    ) {
+                        self.run_playnite_import(ctx);
+                        act.clicked_inside = true;
+                        act.instant_close = true;
+                        act.keep_open = false;
+                    }
+                });
                 let broken_n = self.broken_entry_ids.len();
                 if broken_n > 0 {
                     ui.add_space(3.0);
@@ -2717,8 +2731,8 @@ impl PrismDeckApp {
             }
         }
         if matches(
-            "Scan Games Scan Apps Auto-Detect Auto-Tag Check Paths SteamGridDB Profiles Stacks Nexus Pin Folder Separator",
-            "فحص الألعاب فحص التطبيقات اكتشاف تصنيف المسارات ملفات مجموعات تثبيت مجلد فاصل",
+            "Scan Games Scan Apps Auto-Detect Auto-Tag Check Paths SteamGridDB Profiles Stacks Nexus Playnite Pin Folder Separator",
+            "فحص الألعاب فحص التطبيقات اكتشاف تصنيف المسارات ملفات مجموعات استيراد تثبيت مجلد فاصل",
             "library key api url workspace",
         ) {
             hits += 1;

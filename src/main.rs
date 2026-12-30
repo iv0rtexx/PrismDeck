@@ -11,6 +11,7 @@ mod i18n;
 mod icons;
 mod liquid_glass;
 mod nexus_import;
+mod playnite_import;
 mod scanner;
 mod sessions;
 mod sound_cues;

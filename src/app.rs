@@ -1018,6 +1018,41 @@ impl PrismDeckApp {
         ctx.request_repaint();
     }
 
+    pub(crate) fn run_playnite_import(&mut self, ctx: &Context) {
+        let lang = self.config.language;
+        match crate::playnite_import::scan_playnite_items(&self.config.entries) {
+            crate::playnite_import::PlayniteImportOutcome::NotInstalled => {
+                self.toast = Some((
+                    i18n::tr(
+                        lang,
+                        "Playnite library was not detected on this PC.",
+                        "لم يتم العثور على مكتبة Playnite على هذا الجهاز.",
+                    ),
+                    Instant::now(),
+                ));
+            }
+            crate::playnite_import::PlayniteImportOutcome::UnreadableOrEmpty => {
+                self.toast = Some((
+                    i18n::tr(
+                        lang,
+                        "Playnite found, but no new installed games to import.",
+                        "تم العثور على Playnite لكن لا توجد ألعاب مثبّتة جديدة للاستيراد.",
+                    ),
+                    Instant::now(),
+                ));
+            }
+            crate::playnite_import::PlayniteImportOutcome::Found(cands) => {
+                self.scan_picker = Some(cands);
+                self.scan_filter.clear();
+                self.scan_picker_focus = true;
+                self.scan_picker_from_autodetect = false;
+                self.dock_menu_pos = None;
+                self.entry_menu = None;
+            }
+        }
+        ctx.request_repaint();
+    }
+
     pub(crate) fn add_separator_entry(&mut self, ctx: &Context, label: &str) {
         let title = label.trim().to_string();
         let id = crate::storage::generate_id(&format!("sep:{}:{}", title, now_unix()));
