@@ -2387,7 +2387,13 @@ impl PrismDeckApp {
             .iter()
             .filter(|e| e.category == EntryCategory::Launcher)
             .count();
-        let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+        let total_secs: u64 = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game)
+            .map(|e| e.total_play_secs)
+            .sum();
         let most_played = self
             .config
             .entries

@@ -393,6 +393,7 @@ pub(crate) struct PrismDeckApp {
     pub(crate) cursor_entered_since_open: bool,
     pub(crate) was_focused: bool,
     pub(crate) now_playing_rect: Option<Rect>,
+    pub(crate) aux_strip_rect: Option<Rect>,
     pub(crate) tile_monitor: crate::tiles::TileMonitor,
     pub(crate) running_windows: crate::dwm_preview::RunningWindowIndex,
     pub(crate) dwm_thumb: crate::dwm_preview::DwmThumbnailController,
@@ -737,6 +738,7 @@ impl PrismDeckApp {
             cursor_entered_since_open: false,
             was_focused: true,
             now_playing_rect: None,
+            aux_strip_rect: None,
             tile_monitor: crate::tiles::TileMonitor::new(),
             running_windows: crate::dwm_preview::RunningWindowIndex::new(),
             dwm_thumb: crate::dwm_preview::DwmThumbnailController::new(),
@@ -1441,10 +1443,16 @@ impl PrismDeckApp {
                 let deltas = std::mem::take(&mut s.playtime_deltas);
                 let today_key = unix_to_date_key(now_unix());
                 for (id, secs) in deltas {
-                    if let Some(entry) = self.config.entries.iter_mut().find(|e| e.id == id) {
+                    if let Some(entry) = self
+                        .config
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.id == id && e.category == EntryCategory::Game)
+                    {
                         entry.total_play_secs = entry.total_play_secs.saturating_add(secs);
                         entry.last_played_unix = Some(now_unix());
-                        *self.config.daily_play_secs.entry(today_key.clone()).or_insert(0) += secs;
+                        *self.config.daily_play_secs.entry(today_key.clone()).or_insert(0) +=
+                            secs;
                         dirty = true;
                     }
                 }
@@ -1526,8 +1534,11 @@ impl PrismDeckApp {
                 }
                 if sess.unflushed_secs > 0 {
                     let secs = std::mem::take(&mut sess.unflushed_secs);
-                    if let Some(entry) =
-                        self.config.entries.iter_mut().find(|e| e.id == sess.entry_id)
+                    if let Some(entry) = self
+                        .config
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.id == sess.entry_id && e.category == EntryCategory::Game)
                     {
                         entry.total_play_secs = entry.total_play_secs.saturating_add(secs);
                         entry.last_played_unix = Some(now_unix());

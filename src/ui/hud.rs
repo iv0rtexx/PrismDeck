@@ -287,7 +287,7 @@ impl PrismDeckApp {
             .config
             .entries
             .iter()
-            .filter(|e| self.running_ids_cache.contains(&e.id))
+            .filter(|e| e.category == EntryCategory::Game && self.running_ids_cache.contains(&e.id))
             .map(|e| {
                 let start = self
                     .session_unix_cache
@@ -316,6 +316,7 @@ impl PrismDeckApp {
 
         if active_running.is_empty() && toast_active.is_none() && !show_search && !show_tiles {
             self.now_playing_rect = None;
+            self.aux_strip_rect = None;
             return;
         }
 
@@ -355,7 +356,7 @@ impl PrismDeckApp {
         };
         let constrain = Rect::from_min_max(Pos2::new(8.0, 8.0), Pos2::new(vp_w - 8.0, vp_h - 8.0));
 
-        egui::Area::new(egui::Id::new("prismdeck_aux_strip"))
+        let aux_resp = egui::Area::new(egui::Id::new("prismdeck_aux_strip"))
             .pivot(pivot)
             .fixed_pos(base_pos)
             .constrain_to(constrain)
@@ -754,6 +755,7 @@ impl PrismDeckApp {
                     }
                 });
             });
+        self.aux_strip_rect = Some(aux_resp.response.rect);
     }
 
     /// Renders a live Windows DWM thumbnail preview card in Liquid Glass over a hovered
@@ -1145,10 +1147,19 @@ impl PrismDeckApp {
         top_games.sort_by_key(|a| std::cmp::Reverse(a.1));
         top_games.truncate(5);
         let max_secs = top_games.first().map(|g| g.1).unwrap_or(1).max(1);
-        let total_secs: u64 = self.config.entries.iter().map(|e| e.total_play_secs).sum();
+        let total_secs: u64 = self
+            .config
+            .entries
+            .iter()
+            .filter(|e| e.category == EntryCategory::Game)
+            .map(|e| e.total_play_secs)
+            .sum();
 
         let mut day_map = self.config.daily_play_secs.clone();
         for e in &self.config.entries {
+            if e.category != EntryCategory::Game {
+                continue;
+            }
             if let Some(lp) = e.last_played_unix {
                 let k = crate::storage::unix_to_date_key(lp);
                 day_map.entry(k).or_insert(e.total_play_secs.min(3600));

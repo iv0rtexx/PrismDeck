@@ -1182,7 +1182,7 @@ impl PrismDeckApp {
 
     pub(crate) fn inward_tooltip_rect(&self, slot: Pos2, pill: Rect, box_size: Vec2) -> Rect {
         let (vp_w, vp_h) = self.vp_size();
-        match self.dock_edge {
+        let mut rect = match self.dock_edge {
             DockEdge::Bottom => {
                 let cx = slot.x.clamp(box_size.x * 0.5 + 12.0, vp_w - box_size.x * 0.5 - 12.0);
                 Rect::from_center_size(Pos2::new(cx, pill.min.y - 12.0 - box_size.y * 0.5), box_size)
@@ -1195,7 +1195,30 @@ impl PrismDeckApp {
                 let cy = slot.y.clamp(box_size.y * 0.5 + 12.0, vp_h - box_size.y * 0.5 - 12.0);
                 Rect::from_center_size(Pos2::new(pill.min.x - 12.0 - box_size.x * 0.5, cy), box_size)
             }
+        };
+        // Avoid overlapping the floating Glass Tiles / Date / Now Playing pill
+        if let Some(aux) = self.aux_strip_rect {
+            if rect.intersects(aux.expand(4.0)) {
+                rect = match self.dock_edge {
+                    DockEdge::Bottom => {
+                        let new_cy = (aux.min.y - 8.0 - box_size.y * 0.5)
+                            .max(box_size.y * 0.5 + 8.0);
+                        Rect::from_center_size(Pos2::new(rect.center().x, new_cy), box_size)
+                    }
+                    DockEdge::Left => {
+                        let new_cx = (aux.max.x + 8.0 + box_size.x * 0.5)
+                            .min(vp_w - box_size.x * 0.5 - 8.0);
+                        Rect::from_center_size(Pos2::new(new_cx, rect.center().y), box_size)
+                    }
+                    DockEdge::Right => {
+                        let new_cx = (aux.min.x - 8.0 - box_size.x * 0.5)
+                            .max(box_size.x * 0.5 + 8.0);
+                        Rect::from_center_size(Pos2::new(new_cx, rect.center().y), box_size)
+                    }
+                };
+            }
         }
+        rect
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1779,9 +1802,10 @@ impl PrismDeckApp {
             };
             let title_galley = painter.layout_no_wrap(title_text, FontId::proportional(12.5), Color32::WHITE);
 
+            let is_game = entry.category == EntryCategory::Game;
             let sub_text = if show_roulette_tip {
                 tr(self.config.language, "Click to launch now", "انقر للتشغيل الآن")
-            } else if is_running {
+            } else if is_running && is_game {
                 let elapsed_sess = self
                     .session_unix_cache
                     .get(&entry.id)
@@ -1793,7 +1817,13 @@ impl PrismDeckApp {
                     tr(self.config.language, "Playing", "قيد اللعب"),
                     format_session_timer(elapsed_sess)
                 )
-            } else if entry.category == EntryCategory::Game || entry.total_play_secs > 0 {
+            } else if is_running {
+                format!(
+                    "{}  |  {}",
+                    entry.category.label(self.config.language),
+                    tr(self.config.language, "Running", "يعمل")
+                )
+            } else if is_game {
                 let eff_tags = entry.effective_tags();
                 let tag_part = if eff_tags.is_empty() {
                     String::new()
@@ -1816,7 +1846,15 @@ impl PrismDeckApp {
                     note_part
                 )
             } else {
-                tr(self.config.language, "Launcher", "مشغّل")
+                let note_part = if entry.notes.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "  |  {}",
+                        crate::ui::helpers::truncate_str(entry.notes.trim(), 28)
+                    )
+                };
+                format!("{}{}", entry.category.label(self.config.language), note_part)
             };
             let sub_color = if show_roulette_tip {
                 Color32::from_rgb(250, 204, 21)
@@ -1832,10 +1870,14 @@ impl PrismDeckApp {
                 title_galley.size().y + sub_galley.size().y + 14.0,
             );
             let bg = self.inward_tooltip_rect(Pos2::new(cx, cy), pill, box_size);
+            let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("prismdeck_icon_tooltip"),
+            ));
 
-            painter.rect_filled(bg.translate(Vec2::new(0.0, 2.0)).expand(2.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(4, 6, 14, (36.0 * self.opacity) as u8));
-            painter.rect_filled(bg, CornerRadius::same(11), Color32::from_rgba_unmultiplied(15, 20, 34, (216.0 * self.opacity) as u8));
-            painter.rect_stroke(
+            tip_painter.rect_filled(bg.translate(Vec2::new(0.0, 2.0)).expand(2.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(4, 6, 14, (36.0 * self.opacity) as u8));
+            tip_painter.rect_filled(bg, CornerRadius::same(11), Color32::from_rgba_unmultiplied(15, 20, 34, (224.0 * self.opacity) as u8));
+            tip_painter.rect_stroke(
                 bg,
                 CornerRadius::same(11),
                 Stroke::new(
@@ -1848,8 +1890,8 @@ impl PrismDeckApp {
                 ),
                 StrokeKind::Inside,
             );
-            painter.galley(Pos2::new(bg.center().x - title_galley.size().x * 0.5, bg.min.y + 6.0), title_galley, Color32::WHITE);
-            painter.galley(Pos2::new(bg.center().x - sub_galley.size().x * 0.5, bg.max.y - sub_galley.size().y - 6.0), sub_galley, sub_color);
+            tip_painter.galley(Pos2::new(bg.center().x - title_galley.size().x * 0.5, bg.min.y + 6.0), title_galley, Color32::WHITE);
+            tip_painter.galley(Pos2::new(bg.center().x - sub_galley.size().x * 0.5, bg.max.y - sub_galley.size().y - 6.0), sub_galley, sub_color);
         }
 
         (moving || stagger_t < 1.0, resp.clicked(), resp.secondary_clicked(), resp.hovered())
