@@ -5,4 +5,4 @@ contact_links:
     about: Check if your bug is already fixed in a newer beta build.
   - name: VirusTotal Scan (v1.4.0-beta.2)
     url: https://www.virustotal.com/gui/file/c36b6ac2c2a4e959ca792b100a99fc31dda032d3ee8eae194f89305cd6247c7f
-    about: SHA-256 lookup for the latest attested v1.4.0-beta.2 MSVC release binary.
+    about: Verified 1/70 scan (69/70 clean, Microsoft Defender clean) for the latest attested MSVC release binary.
