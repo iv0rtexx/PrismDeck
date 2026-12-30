@@ -1,0 +1,17 @@
+# Created for microsoft/winget-pkgs submission
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: iv0rtexx.PrismDeck
+PackageVersion: 1.4.0-beta.4
+InstallerType: portable
+Commands:
+  - prismdeck
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/iv0rtexx/PrismDeck/releases/download/v1.4.0-beta.4/PrismDeck.exe
+    InstallerSha256: 334FF0307110CFAA645BB344E4B9A6B86C005B8389BA1FA2F99030D1B90551BA
+ManifestType: installer
+ManifestVersion: 1.6.0
