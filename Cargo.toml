@@ -2,7 +2,7 @@
 name = "prismdeck"
 version = "1.4.0-beta.4"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "PrismDeck - Native Windows 10/11 liquid-glass game dock launcher"
 build = "build.rs"
 
