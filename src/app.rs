@@ -1010,6 +1010,8 @@ impl PrismDeckApp {
     pub(crate) fn open_file_browser(&mut self, ctx: &Context) {
         self.entry_menu = None;
         self.dock_menu_pos = None;
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
         let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
         if let Some(path) = browse_game_file(hwnd) {
             if !self.is_open {
@@ -1017,6 +1019,8 @@ impl PrismDeckApp {
             }
             self.add_entry_from_path(ctx, &path);
         }
+        self.auto_hide_leave_since = None;
+        self.open_anim_start = Instant::now();
         // Refresh backdrop cleanly after modal Win32 dialog closes
         if self.is_open {
             self.capture_backdrop_now();
@@ -1027,6 +1031,8 @@ impl PrismDeckApp {
     pub(crate) fn open_folder_browser(&mut self, ctx: &Context) {
         self.entry_menu = None;
         self.dock_menu_pos = None;
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
         let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
         if let Some(path) = crate::win_utils::browse_folder(hwnd, "Pin Folder to PrismDeck") {
             if !self.is_open {
@@ -1034,6 +1040,8 @@ impl PrismDeckApp {
             }
             self.add_entry_from_path(ctx, &path);
         }
+        self.auto_hide_leave_since = None;
+        self.open_anim_start = Instant::now();
         // Refresh backdrop cleanly after modal Win32 dialog closes
         if self.is_open {
             self.capture_backdrop_now();
@@ -1065,6 +1073,12 @@ impl PrismDeckApp {
     }
 
     pub(crate) fn run_nexus_import(&mut self, ctx: &Context) {
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         let lang = self.config.language;
         match crate::nexus_import::scan_nexus_items(&self.config.entries) {
             crate::nexus_import::NexusImportOutcome::NotInstalled => {
@@ -1094,12 +1108,19 @@ impl PrismDeckApp {
                 self.scan_picker_from_autodetect = false;
                 self.dock_menu_pos = None;
                 self.entry_menu = None;
+                focus_window(self.hwnd_raw.load(Ordering::Relaxed));
             }
         }
         ctx.request_repaint();
     }
 
     pub(crate) fn run_playnite_import(&mut self, ctx: &Context) {
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         let lang = self.config.language;
         match crate::playnite_import::scan_playnite_items(&self.config.entries) {
             crate::playnite_import::PlayniteImportOutcome::NotInstalled => {
@@ -1129,6 +1150,7 @@ impl PrismDeckApp {
                 self.scan_picker_from_autodetect = false;
                 self.dock_menu_pos = None;
                 self.entry_menu = None;
+                focus_window(self.hwnd_raw.load(Ordering::Relaxed));
             }
         }
         ctx.request_repaint();
@@ -1232,6 +1254,12 @@ impl PrismDeckApp {
         if self.scanning_pc.swap(true, Ordering::SeqCst) {
             return;
         }
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         let lang = self.config.language;
         self.toast = Some((
             i18n::tr(lang, "Scanning PC for games...", "جارٍ فحص الجهاز بحثاً عن الألعاب..."),
@@ -1251,9 +1279,11 @@ impl PrismDeckApp {
                     *r = Some(found);
                 }
                 scanning_flag.store(false, Ordering::SeqCst);
-                if is_window_visible(hwnd_sc.load(Ordering::Relaxed)) {
-                    ctx_bg.request_repaint();
+                let hw = hwnd_sc.load(Ordering::Relaxed);
+                if hw != 0 && !is_window_visible(hw) {
+                    show_window_after_capture(hw);
                 }
+                ctx_bg.request_repaint();
             })
             .ok();
         ctx.request_repaint();
@@ -1263,6 +1293,12 @@ impl PrismDeckApp {
         if self.scanning_pc.swap(true, Ordering::SeqCst) {
             return;
         }
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         let lang = self.config.language;
         self.toast = Some((
             i18n::tr(lang, "Scanning PC for installed apps...", "جارٍ فحص التطبيقات المثبّتة..."),
@@ -1282,9 +1318,11 @@ impl PrismDeckApp {
                     *r = Some(found);
                 }
                 scanning_flag.store(false, Ordering::SeqCst);
-                if is_window_visible(hwnd_sc.load(Ordering::Relaxed)) {
-                    ctx_bg.request_repaint();
+                let hw = hwnd_sc.load(Ordering::Relaxed);
+                if hw != 0 && !is_window_visible(hw) {
+                    show_window_after_capture(hw);
                 }
+                ctx_bg.request_repaint();
             })
             .ok();
         ctx.request_repaint();
@@ -1295,9 +1333,15 @@ impl PrismDeckApp {
         let Some(found) = pending else {
             return;
         };
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         if found.is_empty() {
             self.toast = Some((
-                "PC scan complete - no new games found".to_string(),
+                "PC scan complete - no new items found".to_string(),
                 Instant::now(),
             ));
         } else {
@@ -1310,9 +1354,7 @@ impl PrismDeckApp {
             self.toast = None;
             focus_window(self.hwnd_raw.load(Ordering::Relaxed));
         }
-        if self.is_open || self.opacity > 0.015 {
-            ctx.request_repaint();
-        }
+        ctx.request_repaint();
     }
 
     pub(crate) fn drain_detected_games(&mut self, ctx: &Context) {
@@ -1329,6 +1371,12 @@ impl PrismDeckApp {
         if self.pending_detected_games.is_empty() {
             return;
         }
+        if !self.is_open {
+            self.set_open(true, ctx);
+        }
+        self.auto_hide_leave_since = None;
+        self.cursor_entered_since_open = false;
+        self.open_anim_start = Instant::now();
         let items = std::mem::take(&mut self.pending_detected_games);
         self.entry_menu = None;
         self.dock_menu_pos = None;
@@ -2788,6 +2836,9 @@ impl eframe::App for PrismDeckApp {
             && self.entry_menu.is_none()
             && self.dock_menu_pos.is_none()
             && self.scan_picker.is_none()
+            && !self.scanning_pc.load(Ordering::Relaxed)
+            && !self.pending_browse
+            && !self.pending_browse_folder
             && !self.playtime_dashboard_open
             && self.open_stack.is_none()
             && !self.dragging_anchor
