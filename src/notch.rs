@@ -149,7 +149,7 @@ pub struct NotchState {
     pub last_clock_poll: Option<Instant>,
     pub focus_just_completed: bool,
     pub fault_count: u32,
-    // Automated RX 580 @ 180Hz benchmark state (`--bench-notch`)
+    // Automated 180Hz benchmark state (`--bench-notch`)
     pub bench_mode: bool,
     pub bench_start: Option<Instant>,
     pub bench_stage: u32,
