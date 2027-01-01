@@ -200,10 +200,11 @@ pub fn create_notch_windows(
         )
         .ok()?;
 
-        // Owned by `hit_hwnd` so visual glass always renders cleanly ABOVE the hit window
-        // (zero extra Win11 blur HWND rectangle bug!).
+        // Owned by `hit_hwnd` so visual glass always renders cleanly ABOVE the hit window.
+        // Use `WS_EX_NOREDIRECTIONBITMAP` for DirectComposition (zero redundant white GDI surface);
+        // `enable_layered_fallback` switches to `WS_EX_LAYERED` ONLY if GPU init falls back to software DIB.
         let vis_hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("PrismDeckNotchVisualCls"),
             w!("PrismDeck Notch"),
             WS_POPUP,
@@ -242,6 +243,17 @@ pub fn create_notch_windows(
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         Some((hit_hwnd, vis_hwnd))
+    }
+}
+
+pub fn enable_layered_fallback(hwnd: HWND) {
+    if hwnd.is_invalid() || hwnd.0 as isize == 0 {
+        return;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let cleared = ex & !(WS_EX_NOREDIRECTIONBITMAP.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cleared | (WS_EX_LAYERED.0 as isize));
     }
 }
 

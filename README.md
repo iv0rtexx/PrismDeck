@@ -17,6 +17,7 @@
 
 <p align="center">
   <img src="docs/preview-demo.gif" alt="PrismDeck 1.5-beta live demo — Flowing Aurora Liquid Notch, Side-by-Side Lyrics, Notch Studio, Discord Voice RPC &amp; Moderation, Notifications History, Calm Smoked Pearl Glass, and Clips Shelf" width="84%" />
+  <br/><sub>Watch crisp 1280×720 H.264 MP4: <a href="docs/preview-demo.mp4">docs/preview-demo.mp4</a> (2.97 MiB)</sub>
 </p>
 
 <p align="center">

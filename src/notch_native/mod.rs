@@ -38,8 +38,8 @@ use crate::notch_native::render::{
     NotchPanel, NotchToast, CUSTOM_QUICK_HEX,
 };
 use crate::notch_native::window::{
-    apply_capture_affinity, create_notch_windows, set_keyboard_focus_mode, set_windows_visible,
-    HitMask,
+    apply_capture_affinity, create_notch_windows, enable_layered_fallback, set_keyboard_focus_mode,
+    set_windows_visible, HitMask,
 };
 use crate::storage::{AppConfig, NotchShape, NotchTheme, TodoItem};
 use crate::win_utils::{
@@ -54,9 +54,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
-    WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    DefWindowProcW, DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_CHAR,
+    WM_DROPFILES, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER,
 };
 
 const VP_W: f32 = 700.0;
@@ -461,6 +462,16 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
     let Ok(mut renderer) = Renderer::new(vis_hwnd, x_px, y_px, w_px, h_px, dpi) else {
         return;
     };
+    if !renderer.is_gpu {
+        // Software UpdateLayeredWindowIndirect fallback needs WS_EX_LAYERED instead of WS_EX_NOREDIRECTIONBITMAP.
+        enable_layered_fallback(vis_hwnd);
+    }
+    // Keep a gentle 1000ms heartbeat timer so win32kfull.sys always sees active queue reads
+    // and never falsely triggers `IsHungAppWindow` / DWM Ghost "not responding" when idle.
+    let alive_timer_id: usize = 0x5044_0001;
+    unsafe {
+        let _ = SetTimer(hit_hwnd, alive_timer_id, 1000, None);
+    }
 
     // Background SMTC + Lyrics state (both run automatically!)
     let smtc_slot: Arc<Mutex<NowPlayingInfo>> = Arc::new(Mutex::new(NowPlayingInfo::default()));
@@ -585,11 +596,24 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
     let mut telemetry = MotionTelemetry::default();
     let mut dirty = true;
 
+    // Alertable input wait: wakes instantly on any Win32 message AND marks thread alive to win32k.
+    let wait_msg_or_timeout = |ms: u32| unsafe {
+        let _ = MsgWaitForMultipleObjectsEx(
+            None,
+            ms,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        );
+    };
+
     loop {
         // 1. Pump Win32 messages (instant zero-latency mouse/keyboard!)
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_TIMER {
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -681,7 +705,7 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
             dirty = true;
         }
         if !should_show {
-            std::thread::sleep(Duration::from_millis(250));
+            wait_msg_or_timeout(250);
             continue;
         }
 
@@ -1853,15 +1877,18 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
         // 9. Adaptive pacing: full 180 Hz when animating (vblank-paced on GPU), near-zero CPU when idle!
         if wm || hm || om || tm || pm || dragging_hue || dragging_seek {
             if !renderer.is_gpu {
-                std::thread::sleep(Duration::from_millis(5));
+                wait_msg_or_timeout(5);
             }
         } else if aurora || call_live || (media.playing && !stealth) || stealth_hover_at.is_some() {
-            std::thread::sleep(Duration::from_millis(12));
+            wait_msg_or_timeout(12);
         } else if cursor_in_any || hover_leave_at.is_some() {
-            std::thread::sleep(Duration::from_millis(10));
+            wait_msg_or_timeout(10);
         } else {
-            std::thread::sleep(Duration::from_millis(20));
+            wait_msg_or_timeout(20);
         }
+    }
+    unsafe {
+        let _ = KillTimer(hit_hwnd, alive_timer_id);
     }
 }
 
