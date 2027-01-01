@@ -49,7 +49,7 @@ All notable changes to **PrismDeck** are documented in this file.
 - **60–84% GPU & ~55% CPU Reduction While Moving / Scrolling (`src/liquid_glass.rs`, `src/capture.rs`, `src/app.rs`):**
   - **2-Tier Cached Separable Blur FBO:** Replaced per-frame 13-tap trig Vogel disc blur + dispersion with half-res + quarter-res cached bilinear Gaussian FBOs rebuilt only when the backdrop changes (`1–2` texture fetches/pixel on hover/scroll frames instead of `15` fetches + ~`40` trig/exp ops; safe fallback when FBOs unavailable).
   - **64-bit Content-Hash Frame Deduplication:** Fast sampled FNV-1a fingerprint skips redundant GPU texture uploads, blur passes, and wakeups when desktop pixels are unchanged, plus relaxed unchanged `PrintWindow` fallback from `1.0s` → `3.0s`.
-  - **Cross-Refresh 60 FPS Frame Pacer (`30 FPS` Eco):** Prevents `eframe 0.31` / `winit` on `120–240 Hz` monitors from locking continuous hover sweeps to full refresh (measured `180 FPS` → `60 FPS` on RX 580 @ 180 Hz; `13.5%` → `4.2%` GPU, `6.0%` → `2.4%` CPU) while keeping clicks, keys, dragging, and `SW_HIDE` unthrottled.
+  - **Cross-Refresh 60 FPS Frame Pacer (`30 FPS` Eco):** Prevents `eframe 0.31` / `winit` on `120–240 Hz` monitors from locking continuous hover sweeps to full refresh (measured `180 FPS` → `60 FPS` at 180 Hz; `13.5%` → `4.2%` GPU, `6.0%` → `2.4%` CPU) while keeping clicks, keys, dragging, and `SW_HIDE` unthrottled.
 
 ### Fixed
 - **Epic Games Launcher v2 (`com.epicgames.eglv2`) & EA Scanner Fixes (`src/scanner.rs`, `src/storage.rs`):**
