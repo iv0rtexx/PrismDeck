@@ -38,8 +38,8 @@ use crate::notch_native::render::{
     NotchPanel, NotchToast, CUSTOM_QUICK_HEX,
 };
 use crate::notch_native::window::{
-    apply_capture_affinity, create_notch_windows, enable_layered_fallback, set_keyboard_focus_mode,
-    set_windows_visible, HitMask,
+    apply_capture_affinity, create_notch_windows, enable_layered_fallback, keep_notch_topmost,
+    set_keyboard_focus_mode, set_windows_visible, HitMask,
 };
 use crate::storage::{AppConfig, NotchShape, NotchTheme, TodoItem};
 use crate::win_utils::{
@@ -55,9 +55,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW,
-    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_CHAR,
-    WM_DROPFILES, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER,
+    SetTimer, TranslateMessage, HTTRANSPARENT, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, WM_CHAR, WM_DROPFILES, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_TIMER,
 };
 
 const VP_W: f32 = 700.0;
@@ -372,7 +372,11 @@ unsafe extern "system" fn hit_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe extern "system" fn visual_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wp, lp)
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
 }
 
 fn notch_monitor_placement() -> (i32, i32, i32, i32, f32) {
@@ -572,6 +576,7 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
     let mut last_clk_poll: Option<Instant> = None;
     let mut clock_text = current_clock_12h();
     let mut last_fs_check = Instant::now();
+    let mut last_topmost_keep = Instant::now();
     let mut fs_hidden = false;
     let mut last_visible = true;
     let mut last_streams = show_in_streams;
@@ -707,6 +712,11 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
         if !should_show {
             wait_msg_or_timeout(250);
             continue;
+        }
+        // Keep Notch pinned above the desktop (recovers automatically after Win+D / Show Desktop!)
+        if last_topmost_keep.elapsed() >= Duration::from_millis(900) {
+            last_topmost_keep = Instant::now();
+            keep_notch_topmost(hit_hwnd, vis_hwnd);
         }
 
         // 4. Automatic 12h clock & Focus timer

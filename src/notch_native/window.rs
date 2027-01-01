@@ -201,10 +201,16 @@ pub fn create_notch_windows(
         .ok()?;
 
         // Owned by `hit_hwnd` so visual glass always renders cleanly ABOVE the hit window.
-        // Use `WS_EX_NOREDIRECTIONBITMAP` for DirectComposition (zero redundant white GDI surface);
-        // `enable_layered_fallback` switches to `WS_EX_LAYERED` ONLY if GPU init falls back to software DIB.
+        // Combine `WS_EX_NOREDIRECTIONBITMAP` (no white GDI surface in DWM) with
+        // `WS_EX_LAYERED | WS_EX_TRANSPARENT` so 100% of mouse events pass straight through
+        // to `hit_hwnd` (where alpha=1 receives clicks) or apps underneath (where alpha=0)!
         let vis_hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE,
             w!("PrismDeckNotchVisualCls"),
             w!("PrismDeck Notch"),
             WS_POPUP,
@@ -285,6 +291,39 @@ pub fn set_keyboard_focus_mode(hit_hwnd: HWND, want_focus: bool) {
             let _ = SetFocus(hit_hwnd);
         } else {
             SetWindowLongPtrW(hit_hwnd, GWL_EXSTYLE, ex | bit);
+        }
+    }
+}
+
+pub fn keep_notch_topmost(hit_hwnd: HWND, vis_hwnd: HWND) {
+    unsafe {
+        if !hit_hwnd.is_invalid() && hit_hwnd.0 as isize != 0 {
+            if !IsWindowVisible(hit_hwnd).as_bool() {
+                let _ = ShowWindow(hit_hwnd, SW_SHOWNOACTIVATE);
+            }
+            let _ = SetWindowPos(
+                hit_hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+        if !vis_hwnd.is_invalid() && vis_hwnd.0 as isize != 0 {
+            if !IsWindowVisible(vis_hwnd).as_bool() {
+                let _ = ShowWindow(vis_hwnd, SW_SHOWNOACTIVATE);
+            }
+            let _ = SetWindowPos(
+                vis_hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
         }
     }
 }
