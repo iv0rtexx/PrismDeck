@@ -70,6 +70,7 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     scan_riot_games(&mut found, &mut log);
     scan_xbox_games(&mut found, &mut log);
     scan_known_games_db(&mut found, &mut log);
+    scan_standalone_games(&mut found, &mut log);
 
     log.push(format!("raw candidates total: {}", found.len()));
     let mut out = Vec::new();
@@ -1824,6 +1825,13 @@ fn scan_known_games_db(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanL
     }
 
     for dir in candidate_dirs {
+        let dlow = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if is_skipped_standalone_name(&dlow) {
+            continue;
+        }
         if let Some((game_name, exe)) = match_known_game_in_dir(&dir, &db) {
             if let Some(mut entry) = resolve_dropped_path(&exe) {
                 entry.title = game_name;
@@ -1837,6 +1845,278 @@ fn scan_known_games_db(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanL
     log.push(format!(
         "known_db: loaded {} specs, found {} standalone game(s)",
         db.len(),
+        out.len() - before
+    ));
+}
+
+fn is_skipped_standalone_name(name_low: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "$recycle.bin",
+        "system volume information",
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "users",
+        "temp",
+        "tmp",
+        "recovery",
+        "perflogs",
+        "msocache",
+        "config.msi",
+        "steam",
+        "steamlibrary",
+        "steamcmd",
+        "epic games",
+        "riot games",
+        "battle.net",
+        "xboxgames",
+        "games",
+        "my games",
+        "pc games",
+        "installed games",
+        "standalone games",
+        "old games",
+        "amg games",
+        "ankergames",
+        "fitgirl",
+        "steamrip",
+        "saved games",
+        "playnite",
+        "bitlab",
+        "rust",
+        "downloads",
+        "documents",
+        "music",
+        "videos",
+        "movies",
+        "pictures",
+        "photos",
+        "backups",
+        "backup",
+        "lost",
+        "win10",
+        "win11",
+        "source",
+        "dev",
+        "tools",
+        "redist",
+        "_redist",
+        "_commonredist",
+        "common redist",
+        "~common redist",
+    ];
+    if name_low.starts_with('.') || EXACT.contains(&name_low) {
+        return true;
+    }
+    const SUBSTR: &[&str] = &[
+        "graphics mod",
+        "tfc installer",
+        "latestinstaller",
+        "gamesavemanager",
+        "mumuplayer",
+        "txgameassistant",
+        "xboxchecker",
+        "questxbox",
+        "wonderful moment",
+        "netmarble",
+        "steamcmd",
+        "redist",
+        "fsr3",
+        "backup_",
+        "backup ",
+        "lost partition",
+        "tportable",
+        "lmstudio",
+        "lm studio",
+        "webtoon",
+    ];
+    SUBSTR.iter().any(|s| name_low.contains(s))
+}
+
+fn has_release_game_tag(name_low: &str) -> bool {
+    const TAGS: &[&str] = &[
+        "-ankergames",
+        "-steamrip",
+        "steamrip.com",
+        "-ofme",
+        "-fitgirl",
+        "[fitgirl",
+        "-dodi",
+        "-elamigos",
+        "-codex",
+        "-rune",
+        "-tenoke",
+        "-razor1911",
+        "-plaza",
+        "-skidrow",
+        "-flt",
+        "the complete edition",
+        "goty edition",
+        "wifi4games",
+    ];
+    TAGS.iter().any(|t| name_low.contains(t))
+}
+
+fn has_game_engine_marker(dir: &Path, depth: u32, budget: &mut usize) -> bool {
+    if depth > 3 || *budget == 0 {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let p = ent.path();
+        let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+        if p.is_dir() {
+            if matches!(
+                name.as_str(),
+                "redist"
+                    | "_redist"
+                    | "_commonredist"
+                    | "common redist"
+                    | "~common redist"
+                    | "directx"
+                    | "vcredist"
+                    | "md5"
+                    | "support"
+                    | "mods"
+                    | "mod"
+                    | "backup"
+                    | "backup crack"
+                    | "downloads"
+                    | "node_modules"
+            ) || name.contains("downgrade")
+            {
+                continue;
+            }
+            if name.ends_with("_data") && name.len() > 6 {
+                return true;
+            }
+            if name == "win64" || name == "win32" {
+                let parent = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if parent == "binaries" {
+                    return true;
+                }
+            }
+            if has_game_engine_marker(&p, depth + 1, budget) {
+                return true;
+            }
+        } else if matches!(
+            name.as_str(),
+            "steam_api64.dll"
+                | "steam_api.dll"
+                | "steam_emu.ini"
+                | "onlinefix64.dll"
+                | "onlinefix.ini"
+                | "eossdk-win64-shipping.dll"
+                | "galaxy64.dll"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Broad, zero-false-positive standalone game scanner covering games NOT in `known_games.json`
+/// (e.g. portable/repack/indie folders across drives `D..=Z` and dedicated game containers).
+fn scan_standalone_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+    let before = out.len();
+    let mut dirs: Vec<(PathBuf, bool)> = Vec::new(); // (path, is_dedicated_game_container)
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+
+    let mut push_dir = |p: PathBuf, in_container: bool| {
+        if !p.is_dir() {
+            return;
+        }
+        let dname = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if is_skipped_standalone_name(&dname) {
+            return;
+        }
+        let key = p.to_string_lossy().to_ascii_lowercase();
+        if seen_dirs.insert(key) {
+            dirs.push((p, in_container));
+        }
+    };
+
+    const CONTAINERS: &[&str] = &[
+        "Games",
+        "My Games",
+        "PC Games",
+        "Installed Games",
+        "Standalone Games",
+        "Old games",
+        "amg games",
+        "FitGirl",
+        "SteamRIP",
+        r"AnkerGames\Games",
+        r"AnkerGames\AnkerGames\Games",
+    ];
+    for drive in b'C'..=b'Z' {
+        for c in CONTAINERS {
+            let root = PathBuf::from(format!("{}:\\{}", drive as char, c));
+            if let Ok(rd) = fs::read_dir(&root) {
+                for ent in rd.flatten() {
+                    push_dir(ent.path(), true);
+                }
+            }
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let user_games = PathBuf::from(profile).join("Games");
+        if let Ok(rd) = fs::read_dir(&user_games) {
+            for ent in rd.flatten() {
+                push_dir(ent.path(), true);
+            }
+        }
+    }
+
+    // Top-level folders on non-system drives (D..=Z)
+    for drive in b'D'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\", drive as char));
+        if let Ok(rd) = fs::read_dir(&root) {
+            for ent in rd.flatten() {
+                push_dir(ent.path(), false);
+            }
+        }
+    }
+
+    for (dir, in_container) in dirs {
+        let name_low = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let strong_game = in_container
+            || has_release_game_tag(&name_low)
+            || {
+                let mut budget = 350usize;
+                has_game_engine_marker(&dir, 0, &mut budget)
+            };
+        if !strong_game {
+            continue;
+        }
+        let Some(mut entry) = detect_standalone_game_dir(&dir) else {
+            continue;
+        };
+        entry.category = EntryCategory::Game;
+        entry.working_dir = Some(dir.to_string_lossy().to_string());
+        if !is_blocked_non_game_title(&entry.title) {
+            out.push(("Standalone", entry));
+        }
+    }
+
+    log.push(format!(
+        "standalone: found {} game(s)",
         out.len() - before
     ));
 }
@@ -1902,8 +2182,27 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
                 }
                 if !matches!(
                     name.as_str(),
-                    "support" | "redist" | "_commonredist" | "battleye" | "easyanticheat" | "directx" | "vcredist"
-                ) {
+                    "support"
+                        | "redist"
+                        | "_redist"
+                        | "_commonredist"
+                        | "common redist"
+                        | "~common redist"
+                        | "battleye"
+                        | "easyanticheat"
+                        | "directx"
+                        | "vcredist"
+                        | "md5"
+                        | "tld_dlc"
+                        | "bonus"
+                        | "soundtrack"
+                        | "artbook"
+                        | "extras"
+                        | "backup crack"
+                        | "crack"
+                ) && !name.contains("redist")
+                    && !name.contains("downgrade")
+                {
                     collect_exes_recursive(&p, 1, &mut candidates);
                 }
             } else if is_candidate_exe(&p) {
@@ -1916,28 +2215,50 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
         return None;
     }
 
-    // Require strong game signals if checking a generic folder:
-    // - Unreal Binaries/Win64 executable
-    // - Unity *_Data folder
-    // - OR an exe >= 8 MB (or inside a known game path)
+    let dir_norm = normalize_title(
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default(),
+    );
     let best = candidates
         .into_iter()
         .max_by_key(|p| {
             let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
             let path_l = p.to_string_lossy().to_ascii_lowercase();
-            let shipping_bonus = if path_l.contains("win64-shipping") {
-                200_000_000
-            } else {
-                0
-            };
-            sz.saturating_add(shipping_bonus)
+            let stem_l = p
+                .file_stem()
+                .map(|n| normalize_title(&n.to_string_lossy()))
+                .unwrap_or_default();
+            let mut score: i64 = sz.min(180_000_000) as i64;
+            if path_l.contains("win64-shipping") {
+                score += 220_000_000;
+            } else if path_l.contains("\\binaries\\win64\\") {
+                score += 90_000_000;
+            } else if path_l.contains("\\binaries\\win32\\") {
+                score += 80_000_000;
+            }
+            if !stem_l.is_empty() && stem_l.len() >= 3 && dir_norm.contains(&stem_l) {
+                score += 75_000_000;
+            }
+            if stem_l == "launcher" || stem_l.ends_with("launcher") {
+                score -= 40_000_000;
+            }
+            if stem_l.contains("probe") || stem_l.contains("config") {
+                score -= 100_000_000;
+            }
+            if stem_l.ends_with("trial") {
+                score -= 50_000_000;
+            }
+            score
         })?;
 
     let size = fs::metadata(&best).map(|m| m.len()).unwrap_or(0);
     let path_l = best.to_string_lossy().to_ascii_lowercase();
     let strong_signal = has_unity_data
         || path_l.contains("\\binaries\\win64\\")
+        || path_l.contains("\\binaries\\win32\\")
         || path_l.contains("\\games\\")
+        || path_l.contains("\\old games\\")
         || path_l.contains("\\steamapps\\")
         || path_l.contains("\\epic games\\")
         || path_l.contains("\\riot games\\")
@@ -1946,7 +2267,8 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
         || path_l.contains("fitgirl")
         || path_l.contains("steamrip")
         || path_l.contains("ankergames")
-        || size >= 12 * 1024 * 1024;
+        || path_l.contains("-ofme")
+        || size >= 8 * 1024 * 1024;
 
     if strong_signal {
         Some(best)
@@ -1956,7 +2278,7 @@ fn find_primary_game_exe(dir: &Path) -> Option<PathBuf> {
 }
 
 fn collect_exes_recursive(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    if depth > 3 {
+    if depth > 4 {
         return;
     }
     if let Ok(entries) = fs::read_dir(dir) {
@@ -1971,8 +2293,28 @@ fn collect_exes_recursive(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
                     .unwrap_or_default();
                 if matches!(
                     dname.as_str(),
-                    "support" | "redist" | "_commonredist" | "battleye" | "easyanticheat" | "directx" | "vcredist"
-                ) {
+                    "support"
+                        | "redist"
+                        | "_redist"
+                        | "_commonredist"
+                        | "common redist"
+                        | "~common redist"
+                        | "battleye"
+                        | "easyanticheat"
+                        | "directx"
+                        | "vcredist"
+                        | "md5"
+                        | "tld_dlc"
+                        | "bonus"
+                        | "soundtrack"
+                        | "artbook"
+                        | "extras"
+                        | "prereq"
+                        | "backup crack"
+                        | "crack"
+                ) || dname.contains("redist")
+                    || dname.contains("downgrade")
+                {
                     continue;
                 }
                 collect_exes_recursive(&p, depth + 1, out);
@@ -2034,6 +2376,23 @@ fn is_candidate_exe(p: &Path) -> bool {
         "updater",
         "uninstall",
         "quicksfv",
+        "ue3redist",
+        "physx",
+        "dxwebsetup",
+        "directx",
+        "epicwebhelper",
+        "crashreportclient",
+        "gow3-probe",
+        "ndp48",
+        "ndp47",
+        "ndp46",
+        "localsend",
+        "imagemagick",
+        "telegram",
+        "lm studio",
+        "lmstudio",
+        "code sorter",
+        "tokenseg",
         "qbittorrent",
         "storemi",
         "vpn",
@@ -2121,20 +2480,77 @@ pub(crate) fn is_blocked_non_game_title(title: &str) -> bool {
 
 fn clean_game_folder_title(folder: &str, exe: &Path) -> String {
     let mut s = folder.to_string();
+    // Strip common scene/repack/host suffixes case-insensitively
     for noise in [
-        "[FitGirl Repack]",
-        "SteamRIP.com",
-        "-SteamRIP.com",
-        "-AnkerGames",
-        "AnkerGames",
-        "(Win-noUAC)",
+        "[fitgirl repack]",
+        "-steamrip.com",
+        "steamrip.com",
+        "-steamrip",
+        "-ankergames",
+        "ankergames",
+        "-ofme",
+        "-fitgirl",
+        "-dodi",
+        "-elamigos",
+        "-codex",
+        "-rune",
+        "-tenoke",
+        "-razor1911",
+        "-plaza",
+        "-skidrow",
+        "-flt",
+        "(win-nouac)",
+        "[www.wifi4games.com]",
+        " - the complete edition",
+        " - goty edition",
+        "_win_en_v136-full",
+        "_win_en_full-rip",
     ] {
-        s = s.replace(noise, "");
+        let low = s.to_ascii_lowercase();
+        if let Some(pos) = low.find(noise) {
+            let end = pos + noise.len();
+            s.replace_range(pos..end, "");
+        }
     }
-    let s = s.replace(['_', '.'], " ");
-    let trimmed = s.trim().trim_matches(|c: char| c == '-' || c == ' ');
-    if trimmed.len() >= 2 && trimmed.len() <= 38 {
-        trimmed.to_string()
+    // Strip trailing `.v313` / `-v1.2` version tokens
+    let mut s = s.replace(['_', '.'], " ");
+    if !s.contains(" - ") {
+        s = s.replace('-', " ");
+    }
+    let mut words: Vec<&str> = s
+        .split_whitespace()
+        .filter(|w| {
+            let wl = w.to_ascii_lowercase();
+            !(wl.starts_with('v') && wl.len() >= 2 && wl[1..].bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    // Strip trailing version / site-ID numbers (e.g. `Outbound-3335`, `We Were Here Forever-339`, `Hollow Knight v1.5.78.11833`, `Doki Doki-220`)
+    if words.len() >= 2 {
+        while words.len() >= 2 {
+            let last = words[words.len() - 1];
+            let prev = words[words.len() - 2];
+            let last_digits = last.bytes().all(|b| b.is_ascii_digit());
+            if last_digits && (last.len() >= 3 || (words.len() >= 3 && prev.bytes().all(|b| b.is_ascii_digit()))) {
+                words.pop();
+            } else {
+                break;
+            }
+        }
+        // Also remove lone trailing `1` left over from `v1.5.78.11833` after stripping `5 78 11833`
+        if words.len() >= 3 && words[words.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+            let orig_l = folder.to_ascii_lowercase();
+            if orig_l.contains(" v1.") || orig_l.contains(" v2.") || orig_l.contains("-v1.") || orig_l.contains(".v1.") {
+                words.pop();
+            }
+        }
+    }
+    let trimmed = words
+        .join(" ")
+        .trim()
+        .trim_matches(|c: char| c == '-' || c == ' ')
+        .to_string();
+    if trimmed.len() >= 2 && trimmed.len() <= 48 {
+        trimmed
     } else {
         clean_title(exe.file_name().and_then(|n| n.to_str()).unwrap_or(folder))
     }
