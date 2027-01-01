@@ -25,6 +25,7 @@ mod storage;
 mod theme_pack;
 mod tiles;
 mod ui;
+mod updater;
 mod win_utils;
 
 use app::PrismDeckApp;

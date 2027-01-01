@@ -428,6 +428,9 @@ pub(crate) struct PrismDeckApp {
     pub(crate) ambient_hover_t: f32,
     pub(crate) last_ambient_fs_check: Instant,
     pub(crate) ambient_fs_suppressed: bool,
+    pub(crate) update_status: crate::updater::UpdateStatus,
+    pub(crate) update_result_slot: Arc<Mutex<Option<(crate::updater::UpdateStatus, bool)>>>,
+    pub(crate) update_auto_checked: bool,
 }
 
 impl PrismDeckApp {
@@ -822,6 +825,9 @@ impl PrismDeckApp {
             ambient_hover_t: 0.0,
             last_ambient_fs_check: now,
             ambient_fs_suppressed: false,
+            update_status: crate::updater::UpdateStatus::Idle,
+            update_result_slot: Arc::new(Mutex::new(None)),
+            update_auto_checked: false,
         }
     }
 
@@ -1339,6 +1345,88 @@ impl PrismDeckApp {
                 ctx_bg.request_repaint();
             })
             .ok();
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn start_update_check(&mut self, ctx: &Context, manual: bool) {
+        if matches!(self.update_status, crate::updater::UpdateStatus::Checking) {
+            return;
+        }
+        self.update_status = crate::updater::UpdateStatus::Checking;
+        let slot = Arc::clone(&self.update_result_slot);
+        let ctx_bg = ctx.clone();
+        std::thread::spawn(move || {
+            let status = crate::updater::check_latest_release();
+            if let Ok(mut g) = slot.lock() {
+                *g = Some((status, manual));
+            }
+            ctx_bg.request_repaint();
+        });
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn drain_update_check(&mut self, ctx: &Context) {
+        if !self.update_auto_checked
+            && matches!(self.update_status, crate::updater::UpdateStatus::Idle)
+            && self.app_start.elapsed() >= Duration::from_secs(4)
+        {
+            self.update_auto_checked = true;
+            self.start_update_check(ctx, false);
+        }
+        let pending = self.update_result_slot.lock().ok().and_then(|mut g| g.take());
+        let Some((status, manual)) = pending else {
+            return;
+        };
+        let lang = self.config.language;
+        match status {
+            crate::updater::UpdateStatus::UpdateAvailable(info) => {
+                let msg = if info.same_tag_rebuild {
+                    crate::i18n::tr(
+                        lang,
+                        &format!("New {} rebuild available — Settings → About", info.display_name),
+                        &format!("تحديث جديد متاح ({}) — الإعدادات ← حول", info.display_name),
+                    )
+                } else {
+                    crate::i18n::tr(
+                        lang,
+                        &format!("Update available: {} — Settings → About", info.display_name),
+                        &format!("تحديث متاح: {} — الإعدادات ← حول", info.display_name),
+                    )
+                };
+                self.toast = Some((msg, Instant::now()));
+                self.update_status = crate::updater::UpdateStatus::UpdateAvailable(info);
+            }
+            crate::updater::UpdateStatus::UpToDate {
+                checked_tag,
+                published_date,
+            } => {
+                if manual {
+                    self.toast = Some((
+                        crate::i18n::tr(
+                            lang,
+                            "You're on the latest version",
+                            "أنت على أحدث إصدار",
+                        ),
+                        Instant::now(),
+                    ));
+                }
+                self.update_status = crate::updater::UpdateStatus::UpToDate {
+                    checked_tag,
+                    published_date,
+                };
+            }
+            crate::updater::UpdateStatus::Error(err) => {
+                if manual {
+                    self.update_status = crate::updater::UpdateStatus::Error(err);
+                } else {
+                    // Stay quiet if offline during the automatic launch check.
+                    self.update_status = crate::updater::UpdateStatus::Idle;
+                }
+            }
+            other => {
+                self.update_status = other;
+            }
+        }
         ctx.request_repaint();
     }
 
@@ -2644,6 +2732,7 @@ impl eframe::App for PrismDeckApp {
         self.last_frame_time = now;
 
         self.drain_shell_and_playtime(ctx);
+        self.drain_update_check(ctx);
         self.drain_scan_results(ctx);
         self.drain_detected_games(ctx);
         self.notch_native

@@ -18,11 +18,16 @@ type WinHttpSendRequestFn =
 type WinHttpReceiveResponseFn = unsafe extern "system" fn(HInternet, *mut c_void) -> i32;
 type WinHttpQueryDataAvailableFn = unsafe extern "system" fn(HInternet, *mut u32) -> i32;
 type WinHttpReadDataFn = unsafe extern "system" fn(HInternet, *mut c_void, u32, *mut u32) -> i32;
+type WinHttpSetTimeoutsFn = unsafe extern "system" fn(HInternet, i32, i32, i32, i32) -> i32;
+type WinHttpQueryHeadersFn =
+    unsafe extern "system" fn(HInternet, u32, PCWSTR, *mut c_void, *mut u32, *mut u32) -> i32;
 type WinHttpCloseHandleFn = unsafe extern "system" fn(HInternet) -> i32;
 
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443;
+const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
 struct WinHttp {
     open: WinHttpOpenFn,
@@ -32,6 +37,8 @@ struct WinHttp {
     receive_response: WinHttpReceiveResponseFn,
     query_available: WinHttpQueryDataAvailableFn,
     read_data: WinHttpReadDataFn,
+    set_timeouts: Option<WinHttpSetTimeoutsFn>,
+    query_headers: Option<WinHttpQueryHeadersFn>,
     close_handle: WinHttpCloseHandleFn,
 }
 
@@ -48,23 +55,37 @@ impl WinHttp {
                 receive_response: std::mem::transmute::<FarProc, WinHttpReceiveResponseFn>(GetProcAddress(lib, s!("WinHttpReceiveResponse"))?),
                 query_available: std::mem::transmute::<FarProc, WinHttpQueryDataAvailableFn>(GetProcAddress(lib, s!("WinHttpQueryDataAvailable"))?),
                 read_data: std::mem::transmute::<FarProc, WinHttpReadDataFn>(GetProcAddress(lib, s!("WinHttpReadData"))?),
+                set_timeouts: GetProcAddress(lib, s!("WinHttpSetTimeouts"))
+                    .map(|p| std::mem::transmute::<FarProc, WinHttpSetTimeoutsFn>(p)),
+                query_headers: GetProcAddress(lib, s!("WinHttpQueryHeaders"))
+                    .map(|p| std::mem::transmute::<FarProc, WinHttpQueryHeadersFn>(p)),
                 close_handle: std::mem::transmute::<FarProc, WinHttpCloseHandleFn>(GetProcAddress(lib, s!("WinHttpCloseHandle"))?),
             })
         }
     }
 
     fn https_get(&self, host: &str, path: &str, bearer: Option<&str>) -> Result<Vec<u8>, String> {
+        let extra = bearer.map(|k| format!("Authorization: Bearer {k}\r\nAccept: application/json\r\n"));
+        self.https_get_with_headers(host, path, extra.as_deref(), 8 * 1024 * 1024)
+    }
+
+    fn https_get_with_headers(
+        &self,
+        host: &str,
+        path: &str,
+        headers: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
         let host_w: Vec<u16> = host.encode_utf16().chain(Some(0)).collect();
         let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        let ua_w: Vec<u16> = "PrismDeck/1.3".encode_utf16().chain(Some(0)).collect();
+        let ua_w: Vec<u16> = format!("PrismDeck/{}", env!("CARGO_PKG_VERSION"))
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let get_w: Vec<u16> = "GET".encode_utf16().chain(Some(0)).collect();
 
-        let headers_w: Option<Vec<u16>> = bearer.map(|k| {
-            format!("Authorization: Bearer {k}\r\nAccept: application/json\r\n")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect()
-        });
+        let headers_w: Option<Vec<u16>> =
+            headers.map(|h| h.encode_utf16().chain(Some(0)).collect());
 
         unsafe {
             let session = (self.open)(
@@ -76,6 +97,9 @@ impl WinHttp {
             );
             if session.is_null() {
                 return Err("WinHTTP open failed".into());
+            }
+            if let Some(set_to) = self.set_timeouts {
+                let _ = set_to(session, 5000, 5000, 5000, 7000);
             }
 
             let conn = (self.connect)(session, PCWSTR(host_w.as_ptr()), INTERNET_DEFAULT_HTTPS_PORT, 0);
@@ -109,11 +133,29 @@ impl WinHttp {
                 (self.close_handle)(req);
                 (self.close_handle)(conn);
                 (self.close_handle)(session);
-                return Err("Request failed (check internet & API key)".into());
+                return Err("Network request failed".into());
+            }
+
+            if let Some(qh) = self.query_headers {
+                let mut status: u32 = 0;
+                let mut len: u32 = std::mem::size_of::<u32>() as u32;
+                let ok_hdr = qh(
+                    req,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    PCWSTR::null(),
+                    (&mut status as *mut u32).cast(),
+                    &mut len,
+                    ptr::null_mut(),
+                );
+                if ok_hdr != 0 && !(200..300).contains(&status) {
+                    (self.close_handle)(req);
+                    (self.close_handle)(conn);
+                    (self.close_handle)(session);
+                    return Err(format!("HTTP {status}"));
+                }
             }
 
             let mut out = Vec::new();
-            const MAX_BYTES: usize = 8 * 1024 * 1024;
             loop {
                 let mut avail: u32 = 0;
                 if (self.query_available)(req, &mut avail) == 0 || avail == 0 {
@@ -128,7 +170,7 @@ impl WinHttp {
                     break;
                 }
                 out.extend_from_slice(&buf[..read as usize]);
-                if out.len() > MAX_BYTES {
+                if out.len() > max_bytes {
                     break;
                 }
             }
@@ -141,7 +183,13 @@ impl WinHttp {
     }
 }
 
-fn percent_encode(s: &str) -> String {
+pub(crate) fn https_get_public(host: &str, path: &str, accept: &str) -> Result<Vec<u8>, String> {
+    let http = WinHttp::load().ok_or_else(|| "winhttp.dll unavailable".to_string())?;
+    let hdrs = format!("Accept: {accept}\r\n");
+    http.https_get_with_headers(host, path, Some(&hdrs), 2 * 1024 * 1024)
+}
+
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

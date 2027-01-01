@@ -1298,19 +1298,27 @@ pub fn save_theme_json_file(owner_hwnd: isize, default_file_name: &str) -> Optio
     }
 }
 
-/// Opens the official GitHub Releases page manually in the default browser (zero background HTTP).
-pub fn open_releases_page() {
+/// Opens an `https://` URL in the user's default browser (strict HTTPS allow-check).
+pub fn open_https_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
     unsafe {
-        let url = HSTRING::from(RELEASES_URL);
+        let u = HSTRING::from(url);
         let _ = ShellExecuteW(
             HWND::default(),
             w!("open"),
-            PCWSTR(url.as_ptr()),
+            PCWSTR(u.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
     }
+}
+
+/// Opens the official GitHub Releases page manually in the default browser.
+pub fn open_releases_page() {
+    open_https_url(RELEASES_URL);
 }
 
 /// Lists immediate subkey names under `HKLM\<subkey_path>` (used for GOG & Ubisoft game scanners).

@@ -18,8 +18,9 @@ use crate::ui::menus::{
     align_label, color_swatch_dot, glass_divider, side_chip, GlassMenuStyle,
 };
 use crate::win_utils::{
-    apply_stream_visibility, focus_window, open_data_folder, open_releases_page,
-    rebind_global_hotkey, set_autostart_enabled,
+    apply_stream_visibility, focus_window, monitor_dpi_scale_for_point, open_data_folder,
+    open_https_url, open_releases_page, primary_work_area, rebind_global_hotkey,
+    set_autostart_enabled,
 };
 use egui::{
     Align2, Color32, Context, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Sense, Stroke,
@@ -435,13 +436,19 @@ impl PrismDeckApp {
         ];
 
         ui.spacing_mut().item_spacing.y = 3.0;
+        let has_update = matches!(
+            self.update_status,
+            crate::updater::UpdateStatus::UpdateAvailable(_)
+        );
         for (tab, en, ar) in tabs {
             let active = self.settings_search.trim().is_empty() && self.settings_tab == tab;
+            let show_dot = tab == SettingsTab::About && has_update;
             if sidebar_tab_btn(
                 ui,
                 tab,
                 &tr(lang, en, ar),
                 active,
+                show_dot,
                 accent_col,
                 style.text,
                 style.muted,
@@ -2645,14 +2652,93 @@ impl PrismDeckApp {
     fn draw_tab_about(
         &mut self,
         ui: &mut egui::Ui,
-        _ctx: &Context,
+        ctx: &Context,
         lang: Language,
         is_rtl: bool,
         style: &GlassMenuStyle,
         act: &mut PanelActions,
     ) {
+        if matches!(self.update_status, crate::updater::UpdateStatus::Checking) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        // ── OPTIONAL BANNER: UPDATE AVAILABLE ────────────────────────────────
+        if let crate::updater::UpdateStatus::UpdateAvailable(info) = self.update_status.clone() {
+            section_header(
+                ui,
+                style,
+                &tr(lang, "UPDATE AVAILABLE", "تحديث متاح"),
+                is_rtl,
+                true,
+            );
+            glass_card(
+                ui,
+                style,
+                &if info.same_tag_rebuild {
+                    format!(
+                        "{} ({})",
+                        info.display_name,
+                        tr(lang, "New rebuild", "إصدار محدّث")
+                    )
+                } else {
+                    info.display_name.clone()
+                },
+                is_rtl,
+                |ui| {
+                    let size_txt = if info.size_bytes > 0 {
+                        format!("  •  {:.2} MiB", info.size_bytes as f64 / 1_048_576.0)
+                    } else {
+                        String::new()
+                    };
+                    align_label(
+                        ui,
+                        is_rtl,
+                        egui::RichText::new(format!("{}{}", info.published_date, size_txt))
+                            .size(10.0)
+                            .color(style.muted),
+                    );
+                    align_label(
+                        ui,
+                        is_rtl,
+                        egui::RichText::new(&info.summary_line)
+                            .size(10.6)
+                            .color(style.text),
+                    );
+                    ui.add_space(6.0);
+                    let gap = 6.0;
+                    let w = ((ui.available_width() - gap) * 0.5).max(70.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        if side_chip(
+                            ui,
+                            &tr(lang, "Download Update", "تحميل التحديث"),
+                            true,
+                            w,
+                        ) {
+                            open_https_url(&info.download_url);
+                            act.clicked_inside = true;
+                        }
+                        if secondary_chip(
+                            ui,
+                            &tr(lang, "Release Notes", "ملاحظات الإصدار"),
+                            w,
+                            style.is_light,
+                        ) {
+                            open_https_url(&info.html_url);
+                            act.clicked_inside = true;
+                        }
+                    });
+                },
+            );
+        }
+
+        let stats_first = !matches!(
+            self.update_status,
+            crate::updater::UpdateStatus::UpdateAvailable(_)
+        );
+
         // ── SECTION 1: STATS ─────────────────────────────────────────────────
-        section_header(ui, style, &tr(lang, "STATS", "الإحصائيات"), is_rtl, true);
+        section_header(ui, style, &tr(lang, "STATS", "الإحصائيات"), is_rtl, stats_first);
 
         let games = self
             .config
@@ -2752,18 +2838,110 @@ impl PrismDeckApp {
                 .size(10.2)
                 .color(style.muted),
             );
+            let status_line: Option<(String, Color32)> = match &self.update_status {
+                crate::updater::UpdateStatus::Checking => Some((
+                    tr(lang, "Checking for updates…", "جارٍ التحقق من التحديثات…"),
+                    style.muted,
+                )),
+                crate::updater::UpdateStatus::UpToDate { published_date, .. } => {
+                    let msg = if published_date.is_empty() {
+                        tr(lang, "Up to date", "أنت على أحدث إصدار")
+                    } else {
+                        tr(
+                            lang,
+                            &format!("Up to date  •  {published_date}"),
+                            &format!("أنت على أحدث إصدار  •  {published_date}"),
+                        )
+                    };
+                    Some((msg, Color32::from_rgb(74, 222, 128)))
+                }
+                crate::updater::UpdateStatus::Error(err) => Some((
+                    tr(
+                        lang,
+                        &format!("Update check failed: {err}"),
+                        &format!("تعذر التحقق: {err}"),
+                    ),
+                    Color32::from_rgb(248, 113, 113),
+                )),
+                _ => None,
+            };
+            if let Some((txt, col)) = status_line {
+                align_label(ui, is_rtl, egui::RichText::new(txt).size(9.9).color(col));
+            }
             ui.add_space(6.0);
             let gap = 6.0;
             let w = ((ui.available_width() - gap) * 0.5).max(70.0);
+            let is_checking = matches!(self.update_status, crate::updater::UpdateStatus::Checking);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 if secondary_chip(ui, &tr(lang, "Data Folder", "مجلد البيانات"), w, style.is_light) {
                     open_data_folder();
                     act.clicked_inside = true;
                 }
+                let upd_label = if is_checking {
+                    tr(lang, "Checking…", "جارٍ التحقق…")
+                } else {
+                    tr(lang, "Check Updates", "التحقق من التحديث")
+                };
+                if secondary_chip(ui, &upd_label, w, style.is_light) && !is_checking {
+                    self.start_update_check(ctx, true);
+                    act.clicked_inside = true;
+                }
+            });
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 if secondary_chip(
                     ui,
-                    &tr(lang, "Check Updates", "التحقق من التحديث"),
+                    &tr(lang, "Report Bug", "إبلاغ عن مشكلة"),
+                    w,
+                    style.is_light,
+                ) {
+                    let work = primary_work_area();
+                    let dpi = monitor_dpi_scale_for_point(
+                        (work.left + work.right) / 2,
+                        (work.top + work.bottom) / 2,
+                    );
+                    let mon_res = format!(
+                        "{}x{}",
+                        (work.right - work.left).abs(),
+                        (work.bottom - work.top).abs()
+                    );
+                    let notch_summary = format!(
+                        "{:?} / {}",
+                        self.config.notch_shape,
+                        if self.config.notch_click_to_open {
+                            "Click"
+                        } else {
+                            "Hover"
+                        }
+                    );
+                    let url = crate::updater::build_bug_report_url(
+                        &crate::updater::BugReportContext {
+                            version: format!("v{}", env!("CARGO_PKG_VERSION")),
+                            windows_label: crate::updater::detect_windows_label(),
+                            dpi_label: crate::updater::dpi_dropdown_label(dpi).to_string(),
+                            monitor_res: mon_res,
+                            stream_mode_label: if self.config.show_in_streams {
+                                "On (PrintWindow blur)".to_string()
+                            } else {
+                                "Off (4fps BitBlt blur)".to_string()
+                            },
+                            theme_name: self.config.glass_theme.label_for(Language::En),
+                            dock_edge_name: format!("{:?}", self.config.dock_edge),
+                            notch_summary,
+                            language_code: match lang {
+                                Language::En => "EN".to_string(),
+                                Language::Ar => "AR".to_string(),
+                            },
+                        },
+                    );
+                    open_https_url(&url);
+                    act.clicked_inside = true;
+                }
+                if secondary_chip(
+                    ui,
+                    &tr(lang, "Releases Page", "صفحة الإصدارات"),
                     w,
                     style.is_light,
                 ) {
@@ -3543,7 +3721,7 @@ impl PrismDeckApp {
                 act.clicked_inside = true;
             }
         }
-        if matches("Data Folder Updates Quit Playtime Dashboard Stats", "مجلد البيانات التحديث إغلاق وقت اللعب إحصائيات", "about version") {
+        if matches("Data Folder Updates Quit Playtime Dashboard Stats Bug Report Issue", "مجلد البيانات التحديث إغلاق وقت اللعب إحصائيات إبلاغ مشكلة", "about version") {
             hits += 1;
             if side_chip(ui, &tr(lang, "Open About & Stats", "فتح حول والإحصائيات"), false, ui.available_width()) {
                 self.settings_tab = SettingsTab::About;
@@ -4507,6 +4685,7 @@ fn sidebar_tab_btn(
     tab: SettingsTab,
     label: &str,
     active: bool,
+    show_badge_dot: bool,
     accent: Color32,
     text_col: Color32,
     muted_col: Color32,
@@ -4582,6 +4761,18 @@ fn sidebar_tab_btn(
     draw_sidebar_vector_icon(ui.painter(), icon_center, tab, if active { accent } else { col });
     ui.painter()
         .text(text_pos, align, label, FontId::proportional(11.6), col);
+    if show_badge_dot {
+        let dot_x = if is_rtl {
+            rect.min.x + 12.0
+        } else {
+            rect.max.x - 12.0
+        };
+        let dot_c = Pos2::new(dot_x, rect.center().y);
+        ui.painter()
+            .circle_filled(dot_c, 5.2, Color32::from_rgba_unmultiplied(56, 189, 248, 60));
+        ui.painter()
+            .circle_filled(dot_c, 3.0, Color32::from_rgb(56, 189, 248));
+    }
     resp.clicked()
 }
 
