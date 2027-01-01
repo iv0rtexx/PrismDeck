@@ -658,26 +658,6 @@ impl PrismDeckApp {
         let broken_entry_ids = scanner::detect_broken_entry_ids(&config.entries);
         let detected_games_slot: Arc<Mutex<Option<Vec<scanner::ScannedCandidate>>>> =
             Arc::new(Mutex::new(None));
-        if config.auto_detect_games {
-            let existing = config.entries.clone();
-            let ignored = config.ignored_detected_paths.clone();
-            let slot_bg = Arc::clone(&detected_games_slot);
-            let hwnd_bg = Arc::clone(&hwnd_raw);
-            let ctx_bg = cc.egui_ctx.clone();
-            let _ = std::thread::Builder::new()
-                .name("prismdeck-autodetect".to_string())
-                .spawn(move || {
-                    let found = scanner::scan_fast_manifests(&existing, &ignored);
-                    if !found.is_empty() {
-                        if let Ok(mut g) = slot_bg.lock() {
-                            *g = Some(found);
-                        }
-                        if is_window_visible(hwnd_bg.load(Ordering::Relaxed)) {
-                            ctx_bg.request_repaint();
-                        }
-                    }
-                });
-        }
         let initial_active_tag = config.active_collection.clone();
         crate::win_utils::sync_autostart_path_if_enabled();
         let initial_auto_hide = config.auto_hide_edge;
@@ -1442,10 +1422,12 @@ impl PrismDeckApp {
         self.cursor_entered_since_open = false;
         self.open_anim_start = Instant::now();
         if found.is_empty() {
-            self.toast = Some((
-                "PC scan complete - no new items found".to_string(),
-                Instant::now(),
-            ));
+            let msg = if self.scan_kind_apps {
+                crate::i18n::tr(self.config.language, "No new apps found", "لم يتم العثور على تطبيقات جديدة")
+            } else {
+                crate::i18n::tr(self.config.language, "No new games found", "لم يتم العثور على ألعاب جديدة")
+            };
+            self.toast = Some((msg, Instant::now()));
         } else {
             // NEVER auto-add: open the interactive Review & Import picker tab!
             self.entry_menu = None;

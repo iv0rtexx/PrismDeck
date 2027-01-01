@@ -313,9 +313,6 @@ fn push_app_candidate(
     if !target_path.is_file() {
         return;
     }
-    if entry.category == EntryCategory::Game {
-        return;
-    }
     if entry.category != EntryCategory::Launcher {
         entry.category = EntryCategory::App;
     }
@@ -558,63 +555,6 @@ where
             .cmp(&b.entry.title.to_ascii_lowercase())
     });
     log.push(format!("final app candidates returned: {}", out.len()));
-    log.flush();
-    out
-}
-
-/// Fast, zero-overhead manifest-only scanner (Steam `.acf`, Epic `.item`, GOG, Ubisoft,
-/// EA, Battle.net, Riot, Xbox). Filters out existing entries, user-dismissed `ignored_paths`,
-/// launchers, and non-game tools. Pre-tags candidates offline.
-pub fn scan_fast_manifests(existing: &[GameEntry], ignored_paths: &[String]) -> Vec<ScannedCandidate> {
-    let mut log = ScanLog::new("fast");
-    let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
-    let mut seen_targets: HashSet<String> = existing
-        .iter()
-        .map(|e| e.target.to_ascii_lowercase())
-        .collect();
-    for ig in ignored_paths {
-        seen_targets.insert(ig.trim().to_ascii_lowercase());
-    }
-    let mut seen_titles: HashSet<String> = existing
-        .iter()
-        .map(|e| normalize_title(&e.title))
-        .collect();
-
-    scan_steam(&mut found, &mut log);
-    scan_epic(&mut found, &mut log);
-    scan_gog(&mut found, &mut log);
-    scan_ubisoft(&mut found, &mut log);
-    scan_ea_games(&mut found, &mut log);
-    scan_battlenet_games(&mut found, &mut log);
-    scan_riot_games(&mut found, &mut log);
-    scan_xbox_games(&mut found, &mut log);
-
-    let mut out = Vec::new();
-    for (source, mut entry) in found {
-        if entry.category != EntryCategory::Game || is_blocked_non_game_title(&entry.title) {
-            continue;
-        }
-        let t_key = entry.target.to_ascii_lowercase();
-        let n_key = normalize_title(&entry.title);
-        if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
-            continue;
-        }
-        seen_targets.insert(t_key);
-        seen_titles.insert(n_key);
-        crate::auto_categorize::categorize_new_entry(&mut entry);
-        out.push(ScannedCandidate {
-            entry,
-            source,
-            selected: true,
-        });
-    }
-    out.sort_by(|a, b| {
-        a.entry
-            .title
-            .to_ascii_lowercase()
-            .cmp(&b.entry.title.to_ascii_lowercase())
-    });
-    log.push(format!("fast candidates returned: {}", out.len()));
     log.flush();
     out
 }

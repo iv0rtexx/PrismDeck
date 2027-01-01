@@ -1958,7 +1958,7 @@ impl PrismDeckApp {
         lang: Language,
         is_rtl: bool,
         style: &GlassMenuStyle,
-        accent_col: Color32,
+        _accent_col: Color32,
         act: &mut PanelActions,
     ) {
         // ── SECTION 1: DISCOVERY & PINNING ───────────────────────────────────
@@ -1973,44 +1973,9 @@ impl PrismDeckApp {
         glass_card(
             ui,
             style,
-            &tr(lang, "Scan & Auto-Detect", "الفحص والاكتشاف"),
+            &tr(lang, "Scan Library", "فحص المكتبة"),
             is_rtl,
             |ui| {
-                let mut auto_det = self.config.auto_detect_games;
-                if pill_toggle(
-                    ui,
-                    &mut auto_det,
-                    &tr(lang, "Auto-Detect New Games", "اكتشاف الألعاب الجديدة تلقائياً"),
-                    accent_col,
-                    style.text,
-                    is_rtl,
-                ) {
-                    self.config.auto_detect_games = auto_det;
-                    let _ = save_config(&self.config);
-                    act.clicked_inside = true;
-                }
-
-                let det_n = self.pending_detected_games.len();
-                if det_n > 0 {
-                    ui.add_space(4.0);
-                    if side_chip(
-                        ui,
-                        &tr(
-                            lang,
-                            &format!("Review Detected Games (+{det_n})"),
-                            &format!("مراجعة الألعاب المكتشفة (+{det_n})"),
-                        ),
-                        true,
-                        ui.available_width(),
-                    ) {
-                        self.open_detected_games_picker(ctx);
-                        act.clicked_inside = true;
-                        act.instant_close = true;
-                        act.keep_open = false;
-                    }
-                }
-
-                ui.add_space(5.0);
                 let gap = 6.0;
                 let w = ((ui.available_width() - gap) * 0.5).max(70.0);
                 ui.horizontal(|ui| {
@@ -3702,8 +3667,8 @@ impl PrismDeckApp {
             }
         }
         if matches(
-            "Scan Games Scan Apps Auto-Detect Auto-Tag Check Paths SteamGridDB Profiles Stacks Nexus Playnite Pin Folder Separator",
-            "فحص الألعاب فحص التطبيقات اكتشاف تصنيف المسارات ملفات مجموعات استيراد تثبيت مجلد فاصل",
+            "Scan Games Scan Apps Auto-Tag Check Paths SteamGridDB Profiles Stacks Nexus Playnite Pin Folder Separator",
+            "فحص الألعاب فحص التطبيقات تصنيف المسارات ملفات مجموعات استيراد تثبيت مجلد فاصل",
             "library key api url workspace",
         ) {
             hits += 1;
