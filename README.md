@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.virustotal.com/gui/file/65f184a8cb1f8b5737271e99324a8132773d3068fb023c37321d6854c1959b12"><img src="https://img.shields.io/badge/VirusTotal-1.5--beta-38BDF8?style=flat-square" alt="VirusTotal 1.5-beta" /></a>
+  <a href="https://www.virustotal.com/gui/file/6d3a27d3d0412d0413333203e9c9c0bc1c0829ab398e3479e2e521ba8a545fcc"><img src="https://img.shields.io/badge/VirusTotal-1.5--beta-38BDF8?style=flat-square" alt="VirusTotal 1.5-beta" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D4?style=flat-square" alt="Windows 10/11" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-64748B?style=flat-square" alt="GPL-3.0 License" /></a>
@@ -204,7 +204,7 @@ Every release binary is compiled on GitHub Actions (`windows-latest` MSVC) with 
 
 | Version | Result | File Info |
 | --- | --- | --- |
-| **`1.5-beta` (`v1.5.0-beta.1`)** | **[Scan / View](https://www.virustotal.com/gui/file/65f184a8cb1f8b5737271e99324a8132773d3068fb023c37321d6854c1959b12)** | Rebuilt 2027-01-01 · `8.79 MiB` (`9,221,120` bytes) |
+| **`1.5-beta` (`v1.5.0-beta.1`)** | **[Scan / View](https://www.virustotal.com/gui/file/6d3a27d3d0412d0413333203e9c9c0bc1c0829ab398e3479e2e521ba8a545fcc)** | Rebuilt 2027-01-01 · `8.8 MiB` (`9,223,168` bytes) |
 | **`1.4-beta` (`v1.4.0-beta.4`)** | **[`1/70` (SecureAge only)](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | Verified 2026-12-31 · `7.07 MB` |
 | **`v1.4.0-beta.2`** | **[`0/70` Clean](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | Verified 2026-12-30 · `6.84 MB` |
 | **`v1.3.0-beta.8`** | **[`0/70` Clean](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf)** | Verified 2026-12-29 · `4.76 MB` |
