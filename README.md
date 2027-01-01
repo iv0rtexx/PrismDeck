@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/status-1.5--beta-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/f743f31afac065d00f3958441c681ced262461fd5d64556c4530bef26a1e39df"><img src="https://img.shields.io/badge/VirusTotal-1.5--beta-38BDF8?style=flat-square" alt="VirusTotal 1.5-beta" /></a>
+  <a href="https://www.virustotal.com/gui/file/f743f31afac065d00f3958441c681ced262461fd5d64556c4530bef26a1e39df"><img src="https://img.shields.io/badge/VirusTotal-0%2F69%20Clean-22C55E?style=flat-square" alt="VirusTotal 0/69 Clean" /></a>
   <a href="https://rustyard.store/apps/prismdeck/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
@@ -182,7 +182,7 @@ Every release binary is compiled cleanly on GitHub Actions (`windows-latest` MSV
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **1.5-beta (1.5.0-beta.1, latest)** | GitHub Actions MSVC (attested) | **[Scan / View on VirusTotal](https://www.virustotal.com/gui/file/f743f31afac065d00f3958441c681ced262461fd5d64556c4530bef26a1e39df)** | Rebuilt after Notch hang fix (8.79 MiB, 9,219,072 bytes) · Previous build 32439a9 was  /70 clean |
+| **`1.5-beta` (`v1.5.0-beta.1`, latest)** | GitHub Actions MSVC (attested) | **[`0/69` (Verified 2027-01-01)](https://www.virustotal.com/gui/file/f743f31afac065d00f3958441c681ced262461fd5d64556c4530bef26a1e39df)** | Clean across all 69 engines (`8.79 MiB`, `9,219,072` bytes) |
 | **`1.4-beta` (`v1.4.0-beta.4`, prev)** | GitHub Actions MSVC (attested) | **[`1/70` (Verified 2026-12-31)](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | 69/70 clean — only `SecureAge` (`7.07 MB`) |
 | **`v1.4.0-beta.2`** | GitHub Actions MSVC (attested) | **[`0/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | Clean across all 70 engines (`6.84 MB`) |
 | **`v1.3.0-beta.8`** | GitHub Actions MSVC (attested) | **[`0/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf)** | Clean across all 70 engines (`4.76 MB`) |
