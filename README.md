@@ -206,7 +206,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **`1.5-beta` (`v1.5.0-beta.1`, latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | Pending fresh scan | Attested MSVC build generated on tag push — link updated after scan |
+| **`1.5-beta` (`v1.5.0-beta.1`, latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[Lookup on VirusTotal](https://www.virustotal.com/gui/file/a32439a9c2f5ca5de9cc0524025ffef5863fd72019d1d129aec18f8c4ee20e32)** | Pending fresh scan (`8.79 MiB`, `9,218,560` bytes, `a32439a9...ee20e32`) |
 | **`1.4-beta` (`v1.4.0-beta.4`, prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[Lookup on VirusTotal](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | Previous release (`334ff030...b90551ba`) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`0/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | **Clean across all 70 engines!** Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast &amp; SecureAge all clean (`6.84 MB`, `7,171,584` bytes) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/c36b6ac2c2a4e959ca792b100a99fc31dda032d3ee8eae194f89305cd6247c7f)** | **69/70 clean** — Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast: Clean · Only `SecureAge` (`6.84 MB`, `7,170,560` bytes) |
@@ -216,7 +216,7 @@ PrismDeck makes **zero background network requests**. The only network code in t
 | **`v1.3.0-beta.7`** | GitHub Actions MSVC | **[`1/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/5814a8619dc0fd6d76ad5d0bd0c770a2327c8b7b7abf3d9c4237acabfc7f1428)** | Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Bkav Pro: Clean · Only `SecureAge` (`4.75 MB`) |
 | **`v1.3.0-beta.2`** | GitHub Actions MSVC | **[`2/70` (Verified 2026-12-29)](https://www.virustotal.com/gui/file/e702f0d5c5353551760267e5ae6ef27c5416725cb5cfde1b26f6bfbd8a390d31)** | Defender, CrowdStrike, Bkav Pro: Clean (`peexe`, `64bits`) |
 
-Verify locally (`v1.4.0-beta.4` GitHub Release `PrismDeck.exe` SHA-256: `334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba`):
+Verify locally (`v1.5.0-beta.1` GitHub Release `PrismDeck.exe` SHA-256: `a32439a9c2f5ca5de9cc0524025ffef5863fd72019d1d129aec18f8c4ee20e32`):
 ```powershell
 Get-FileHash .\PrismDeck.exe -Algorithm SHA256
 ```
