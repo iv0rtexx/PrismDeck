@@ -186,6 +186,10 @@ pub enum GlassTheme {
     #[default]
     Adaptive,
     Aurora,
+    Nebula,
+    Sunset,
+    Oceanic,
+    Sakura,
     Prism,
     Violet,
     Rose,
@@ -196,10 +200,29 @@ pub enum GlassTheme {
 }
 
 impl GlassTheme {
+    pub fn flow_mode(self) -> f32 {
+        match self {
+            GlassTheme::Aurora => 1.0,
+            GlassTheme::Nebula => 2.0,
+            GlassTheme::Sunset => 3.0,
+            GlassTheme::Oceanic => 4.0,
+            GlassTheme::Sakura => 5.0,
+            _ => 0.0,
+        }
+    }
+
+    pub fn is_flowing(self) -> bool {
+        self.flow_mode() > 0.5
+    }
+
     pub fn label_for(self, lang: crate::i18n::Language) -> String {
         let (en, ar) = match self {
             GlassTheme::Adaptive => ("Auto", "تلقائي"),
             GlassTheme::Aurora => ("Aurora", "أورورا"),
+            GlassTheme::Nebula => ("Nebula", "سديم"),
+            GlassTheme::Sunset => ("Sunset", "غروب"),
+            GlassTheme::Oceanic => ("Ocean", "محيط"),
+            GlassTheme::Sakura => ("Sakura", "ساكورا"),
             GlassTheme::Prism => ("Cyan", "سماوي"),
             GlassTheme::Violet => ("Violet", "بنفسجي"),
             GlassTheme::Rose => ("Rose", "وردي"),
@@ -215,12 +238,16 @@ impl GlassTheme {
         match self {
             GlassTheme::Adaptive => [0.09, 0.12, 0.20],
             GlassTheme::Aurora => [0.28, 0.72, 0.98],
+            GlassTheme::Nebula => [0.58, 0.34, 0.98],
+            GlassTheme::Sunset => [0.98, 0.44, 0.36],
+            GlassTheme::Oceanic => [0.08, 0.72, 0.80],
+            GlassTheme::Sakura => [0.92, 0.46, 0.70],
             GlassTheme::Prism => [0.14, 0.68, 0.98],
             GlassTheme::Violet => [0.56, 0.34, 0.98],
             GlassTheme::Rose => [0.96, 0.36, 0.62],
             GlassTheme::Emerald => [0.14, 0.82, 0.60],
             GlassTheme::Amber => [0.98, 0.68, 0.18],
-            GlassTheme::Frost => [0.88, 0.93, 0.99],
+            GlassTheme::Frost => [0.54, 0.62, 0.72],
             GlassTheme::Custom => hsl_to_rgb(custom_hue, 0.82, 0.56),
         }
     }
@@ -513,6 +540,35 @@ pub enum AmbientHideMode {
     FullyHidden,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AmbientPillPlacement {
+    /// Sits flush against the anchored desktop edge (0px floating gap).
+    #[default]
+    Flush,
+    /// Floats calmly slightly above/away from the edge.
+    Floating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AmbientPillTrigger {
+    /// Only reveals the dock when hovering directly on the ambient pill itself.
+    #[default]
+    PillOnly,
+    /// Reveals the dock when hovering anywhere along the anchored screen edge.
+    FullEdge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AmbientPillShow {
+    /// Always tucked calmly along the edge whenever the dock is hidden.
+    #[default]
+    Always,
+    /// Appears only while music/audio is playing (0% GPU when silent).
+    MusicOnly,
+    /// Stays completely invisible until the cursor approaches the center pill spot.
+    HoverSpot,
+}
+
 /// Color palette for Music-Reactive Light on both the dock bezel and Ambient Edge Pill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AudioColorMode {
@@ -574,6 +630,163 @@ impl AudioColorMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IconHoverEffect {
+    #[default]
+    Bar,
+    Glow,
+    Ring,
+    Frame,
+    Prism,
+}
+
+impl IconHoverEffect {
+    pub const ALL: [IconHoverEffect; 5] = [
+        IconHoverEffect::Bar,
+        IconHoverEffect::Glow,
+        IconHoverEffect::Ring,
+        IconHoverEffect::Frame,
+        IconHoverEffect::Prism,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IconHoverEffect::Bar => "Bar",
+            IconHoverEffect::Glow => "Glow",
+            IconHoverEffect::Ring => "Ring",
+            IconHoverEffect::Frame => "Frame",
+            IconHoverEffect::Prism => "Prism",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NotchShape {
+    /// Hardware-style flush attached cutout (`nw=0, ne=0, sw=24, se=24`).
+    #[default]
+    Attached,
+    /// Detached floating capsule pill (`y=8px`, all 4 corners rounded `26px`).
+    Island,
+    /// Wide low-profile top glass bar (`16px` bottom corners).
+    Bar,
+}
+
+impl NotchShape {
+    pub const ALL: [NotchShape; 3] = [NotchShape::Attached, NotchShape::Island, NotchShape::Bar];
+
+    pub fn label(self, is_ar: bool) -> &'static str {
+        match (self, is_ar) {
+            (NotchShape::Attached, false) => "Notch",
+            (NotchShape::Attached, true) => "نوتش",
+            (NotchShape::Island, false) => "Island",
+            (NotchShape::Island, true) => "جزيرة",
+            (NotchShape::Bar, false) => "Bar",
+            (NotchShape::Bar, true) => "شريط",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NotchTheme {
+    /// PrismDeck signature: translucent slate + cyan/violet optical refraction.
+    #[default]
+    PrismGlass,
+    /// Dark smoked obsidian glass + crisp ice specular rim.
+    Obsidian,
+    /// Deep forest-teal translucent glass (moody green refraction).
+    EmeraldMist,
+    /// Warm rose-crimson frosted glass.
+    RoseSunset,
+    /// Warm espresso-amber glowing glass.
+    AmberSmoke,
+    /// Cosmic indigo + orchid inner light.
+    VioletNebula,
+    /// Bright daylight frosted glass with dark crisp ink.
+    CrystalFrost,
+    /// Animated slow-shifting iridescent glass sheen.
+    Aurora,
+    /// Deep cobalt-to-aqua ocean glass.
+    Ocean,
+    /// Soft blush-to-lavender sakura glass.
+    Sakura,
+    /// Vivid cyber lime-to-teal glass.
+    Cyber,
+    /// User-picked custom color tint + accent (configured live inside Notch Studio).
+    Custom,
+}
+
+impl NotchTheme {
+    pub const ALL: [NotchTheme; 12] = [
+        NotchTheme::PrismGlass,
+        NotchTheme::Obsidian,
+        NotchTheme::EmeraldMist,
+        NotchTheme::RoseSunset,
+        NotchTheme::AmberSmoke,
+        NotchTheme::VioletNebula,
+        NotchTheme::CrystalFrost,
+        NotchTheme::Aurora,
+        NotchTheme::Ocean,
+        NotchTheme::Sakura,
+        NotchTheme::Cyber,
+        NotchTheme::Custom,
+    ];
+
+    pub fn label(self, is_ar: bool) -> &'static str {
+        match (self, is_ar) {
+            (NotchTheme::PrismGlass, false) => "Prism",
+            (NotchTheme::PrismGlass, true) => "بريزم",
+            (NotchTheme::Obsidian, false) => "Carbon",
+            (NotchTheme::Obsidian, true) => "كربون",
+            (NotchTheme::EmeraldMist, false) => "Emerald",
+            (NotchTheme::EmeraldMist, true) => "زمرد",
+            (NotchTheme::RoseSunset, false) => "Rose",
+            (NotchTheme::RoseSunset, true) => "وردي",
+            (NotchTheme::AmberSmoke, false) => "Amber",
+            (NotchTheme::AmberSmoke, true) => "عنبر",
+            (NotchTheme::VioletNebula, false) => "Violet",
+            (NotchTheme::VioletNebula, true) => "بنفسجي",
+            (NotchTheme::CrystalFrost, false) => "Pearl",
+            (NotchTheme::CrystalFrost, true) => "لؤلؤي",
+            (NotchTheme::Aurora, false) => "Aurora",
+            (NotchTheme::Aurora, true) => "شفق",
+            (NotchTheme::Ocean, false) => "Ocean",
+            (NotchTheme::Ocean, true) => "محيط",
+            (NotchTheme::Sakura, false) => "Sakura",
+            (NotchTheme::Sakura, true) => "ساكورا",
+            (NotchTheme::Cyber, false) => "Cyber",
+            (NotchTheme::Cyber, true) => "سايبر",
+            (NotchTheme::Custom, false) => "Custom",
+            (NotchTheme::Custom, true) => "مخصص",
+        }
+    }
+
+    /// Returns `(tint_rgb, glow_rgb, accent_rgb, rim_rgb, fill_alpha, is_light)`.
+    pub fn palette(self) -> ([u8; 3], [u8; 3], [u8; 3], [u8; 3], u8, bool) {
+        match self {
+            NotchTheme::PrismGlass => ([12, 22, 44], [56, 189, 248], [56, 189, 248], [196, 234, 255], 188, false),
+            NotchTheme::Obsidian => ([13, 18, 30], [100, 148, 200], [147, 197, 253], [219, 234, 254], 196, false),
+            NotchTheme::EmeraldMist => ([9, 34, 30], [52, 211, 153], [52, 211, 153], [178, 248, 218], 188, false),
+            NotchTheme::RoseSunset => ([42, 14, 28], [251, 113, 133], [251, 113, 133], [254, 210, 220], 188, false),
+            NotchTheme::AmberSmoke => ([40, 24, 12], [251, 191, 36], [251, 191, 36], [254, 234, 160], 188, false),
+            NotchTheme::VioletNebula => ([24, 14, 50], [192, 132, 252], [192, 132, 252], [234, 216, 255], 188, false),
+            NotchTheme::CrystalFrost => ([118, 134, 158], [108, 156, 206], [37, 99, 235], [178, 194, 218], 204, true),
+            NotchTheme::Aurora => ([12, 20, 38], [94, 234, 212], [129, 140, 248], [224, 242, 254], 182, false),
+            NotchTheme::Ocean => ([8, 28, 56], [14, 165, 233], [45, 212, 191], [186, 230, 253], 188, false),
+            NotchTheme::Sakura => ([48, 22, 42], [244, 114, 182], [249, 168, 212], [252, 231, 243], 186, false),
+            NotchTheme::Cyber => ([10, 30, 28], [163, 230, 53], [45, 212, 191], [217, 249, 157], 188, false),
+            NotchTheme::Custom => ([14, 22, 38], [56, 189, 248], [56, 189, 248], [210, 232, 255], 188, false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TodoItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -592,6 +805,14 @@ pub struct AppConfig {
     pub auto_hide_delay_ms: u32,
     #[serde(default)]
     pub ambient_hide_mode: AmbientHideMode,
+    #[serde(default)]
+    pub ambient_pill_placement: AmbientPillPlacement,
+    #[serde(default)]
+    pub ambient_pill_trigger: AmbientPillTrigger,
+    #[serde(default = "default_ambient_trigger_half_px")]
+    pub ambient_trigger_half_px: u32,
+    #[serde(default)]
+    pub ambient_pill_show: AmbientPillShow,
     #[serde(default = "default_true")]
     pub audio_reactive: bool,
     #[serde(default = "default_audio_reactive_intensity")]
@@ -652,6 +873,44 @@ pub struct AppConfig {
     pub profiles: Vec<DockProfile>,
     #[serde(default)]
     pub active_profile: String,
+    #[serde(default)]
+    pub active_look_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub apply_look_wallpaper: bool,
+    #[serde(default)]
+    pub original_wallpaper_path: Option<String>,
+    #[serde(default)]
+    pub dot_matrix_clock: bool,
+    #[serde(default)]
+    pub icon_hover_effect: IconHoverEffect,
+    #[serde(default)]
+    pub show_companion: bool,
+    #[serde(default = "default_true")]
+    pub notch_enabled: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_true")]
+    pub notch_lyrics_enabled: bool,
+    #[serde(default)]
+    pub notch_shape: NotchShape,
+    #[serde(default)]
+    pub notch_theme: NotchTheme,
+    #[serde(default = "default_notch_custom_hex")]
+    pub notch_custom_hex: String,
+    #[serde(default)]
+    pub notch_24h_clock: bool,
+    #[serde(default)]
+    pub notch_stealth: bool,
+    #[serde(default)]
+    pub notch_click_to_open: bool,
+    #[serde(default = "default_notch_unit_one")]
+    pub notch_flow_mode: u8,
+    #[serde(default = "default_notch_unit_one")]
+    pub notch_glass_density: u8,
+    #[serde(default = "default_true")]
+    pub notch_hide_in_games: bool,
+    #[serde(default)]
+    pub todos_by_profile: std::collections::HashMap<String, Vec<TodoItem>>,
     #[serde(default)]
     pub entries: Vec<GameEntry>,
 }
@@ -903,6 +1162,10 @@ impl Default for AppConfig {
             auto_hide_edge: false,
             auto_hide_delay_ms: default_auto_hide_delay_ms(),
             ambient_hide_mode: AmbientHideMode::EdgePill,
+            ambient_pill_placement: AmbientPillPlacement::Flush,
+            ambient_pill_trigger: AmbientPillTrigger::PillOnly,
+            ambient_trigger_half_px: default_ambient_trigger_half_px(),
+            ambient_pill_show: AmbientPillShow::Always,
             audio_reactive: true,
             audio_reactive_intensity: default_audio_reactive_intensity(),
             audio_reactive_sensitivity: default_audio_reactive_sensitivity(),
@@ -933,6 +1196,25 @@ impl Default for AppConfig {
             active_collection: None,
             profiles: Vec::new(),
             active_profile: "Gaming".to_string(),
+            active_look_id: None,
+            apply_look_wallpaper: false,
+            original_wallpaper_path: None,
+            dot_matrix_clock: false,
+            icon_hover_effect: IconHoverEffect::Bar,
+            show_companion: false,
+            notch_enabled: true,
+            reduced_motion: false,
+            notch_lyrics_enabled: true,
+            notch_shape: NotchShape::Attached,
+            notch_theme: NotchTheme::PrismGlass,
+            notch_custom_hex: default_notch_custom_hex(),
+            notch_24h_clock: false,
+            notch_stealth: false,
+            notch_click_to_open: false,
+            notch_flow_mode: 1,
+            notch_glass_density: 1,
+            notch_hide_in_games: true,
+            todos_by_profile: std::collections::HashMap::new(),
             entries: Vec::new(),
         }
     }
@@ -940,6 +1222,18 @@ impl Default for AppConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_notch_custom_hex() -> String {
+    "#38BDF8".to_string()
+}
+
+fn default_notch_unit_one() -> u8 {
+    1
+}
+
+fn default_ambient_trigger_half_px() -> u32 {
+    92
 }
 
 fn default_auto_hide_delay_ms() -> u32 {
@@ -1003,8 +1297,86 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Permanent config path under `%LOCALAPPDATA%\PrismDeck\games.json` so downloading
+/// a new release folder preserves every game, app, profile, stack, stat, and setting!
 pub fn config_path() -> PathBuf {
-    exe_dir().join("games.json")
+    app_local_data_dir().join("games.json")
+}
+
+/// Non-destructively copies a user's richest existing `games.json` (most entries, tie-broken
+/// by newest timestamp) from beside the executable or sibling `PrismDeck*` folders into
+/// `%LOCALAPPDATA%\PrismDeck\games.json` whenever the permanent file is missing OR empty (0 entries)!
+fn migrate_legacy_games_json_if_needed(dst: &Path) {
+    let existing_count = if dst.exists() {
+        fs::read_to_string(dst)
+            .ok()
+            .and_then(|t| serde_json::from_str::<AppConfig>(t.trim_start_matches('\u{feff}')).ok())
+            .map(|c| c.entries.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if dst.exists() && existing_count > 0 {
+        return;
+    }
+
+    let mut best: Option<(usize, std::time::SystemTime, PathBuf)> = None;
+    let mut consider = |candidate: PathBuf| {
+        if candidate == dst || !candidate.is_file() {
+            return;
+        }
+        let Ok(raw) = fs::read_to_string(&candidate) else { return };
+        let Ok(parsed) = serde_json::from_str::<AppConfig>(raw.trim_start_matches('\u{feff}')) else { return };
+        let count = parsed.entries.len();
+        if count == 0 && dst.exists() {
+            return;
+        }
+        let mtime = fs::metadata(&candidate)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let replace = best
+            .as_ref()
+            .map(|(bc, bt, _)| count > *bc || (count == *bc && mtime > *bt))
+            .unwrap_or(true);
+        if replace {
+            best = Some((count, mtime, candidate));
+        }
+    };
+
+    let exe = exe_dir();
+    consider(exe.join("games.json"));
+    consider(exe.join("games.json.bak"));
+    if let Some(parent) = exe.parent() {
+        if let Ok(read) = fs::read_dir(parent) {
+            for ent in read.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if name.starts_with("prismdeck") {
+                        consider(p.join("games.json"));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, _, src)) = best {
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if dst.exists() {
+            let _ = fs::copy(dst, dst.with_extension("json.empty.bak"));
+        }
+        let _ = fs::copy(&src, dst);
+        let src_bak = src.with_extension("json.bak");
+        if src_bak.is_file() {
+            let _ = fs::copy(&src_bak, dst.with_extension("json.bak"));
+        }
+    }
 }
 
 pub fn icon_cache_dir() -> PathBuf {
@@ -1284,6 +1656,7 @@ fn load_and_migrate_sgdb_key<P, U>(
 
 pub fn load_config() -> AppConfig {
     let cfg_path = config_path();
+    migrate_legacy_games_json_if_needed(&cfg_path);
     let key_path = sgdb_key_path();
     let mut cfg = load_config_from(&cfg_path);
     load_and_migrate_sgdb_key(
@@ -1806,6 +2179,28 @@ mod tests {
         assert!(loaded.show_in_streams);
         assert_eq!(loaded.glass_theme, GlassTheme::Aurora);
         assert_eq!(loaded.gamepad_summon_mask, 800);
+
+        // Verify V34-V36 options round-trip cleanly without losing any fields
+        let mut custom = loaded.clone();
+        custom.glass_theme = GlassTheme::Nebula;
+        custom.notch_click_to_open = true;
+        custom.notch_flow_mode = 2;
+        custom.notch_glass_density = 0;
+        custom.ambient_pill_placement = AmbientPillPlacement::Floating;
+        custom.ambient_pill_trigger = AmbientPillTrigger::FullEdge;
+        custom.ambient_trigger_half_px = 160;
+        custom.ambient_pill_show = AmbientPillShow::HoverSpot;
+        let saved = serde_json::to_string_pretty(&custom).expect("serialize v36 options");
+        fs::write(&cfg_path, saved).expect("write v36 fixture");
+        let reloaded = load_config_from(&cfg_path);
+        assert_eq!(reloaded.glass_theme, GlassTheme::Nebula);
+        assert!(reloaded.notch_click_to_open);
+        assert_eq!(reloaded.notch_flow_mode, 2);
+        assert_eq!(reloaded.notch_glass_density, 0);
+        assert_eq!(reloaded.ambient_pill_placement, AmbientPillPlacement::Floating);
+        assert_eq!(reloaded.ambient_pill_trigger, AmbientPillTrigger::FullEdge);
+        assert_eq!(reloaded.ambient_trigger_half_px, 160);
+        assert_eq!(reloaded.ambient_pill_show, AmbientPillShow::HoverSpot);
 
         let g = &loaded.entries[0];
         assert_eq!(g.id, "steam_252950");

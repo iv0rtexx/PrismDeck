@@ -4,6 +4,27 @@ All notable changes to **PrismDeck** are documented in this file.
 
 ## [Unreleased]
 
+## [1.5.0-beta.1] - 2027-01-01 (`1.5-beta`)
+
+### Added
+- **Independent Native Win32 + DirectComposition Notch (`src/notch_native/`):** Dedicated OS thread running Direct3D 11 + Direct2D + DirectWrite + DirectComposition — zero black box in screenshots (`Win+Shift+S`, OBS, ShareX), full 180 Hz smoothness even when the dock is hidden, and automatic hide during games.
+- **Notch Studio & Moving Liquid Colors (`src/notch_native/render.rs`, `src/storage.rs`):** 12 themes (`Prism`, `Carbon`, `Emerald`, `Rose`, `Amber`, `Violet`, `Pearl`, `Aurora`, `Ocean`, `Sakura`, `Cyber`, `Custom` rainbow picker), dual-tone flowing swatches, **`Color Flow: Still | Drift | Vivid`**, **`Glass: Sheer | Frosted | Solid`**, **`Open mode: Hover | Click`**, and right-click toggle to a sleek liquid-glass thin strip.
+- **Side-by-Side Music + Auto-Synced Lyrics & Audio Switcher (`src/notch_native/`, `src/hub_engine.rs`):** Compact wide layout with album art, seek bar, multi-session audio switcher (`< 1/2 >`), Lyrics toggle, and smooth monotonic LRCLIB sync supporting Arabic RTL & English.
+- **5-Second Auto-Dismiss Notifications + History Panel + Real App Icons (`src/notch_native/notifications.rs`):** Strict 5.0s toast countdown bar tucked cleanly inside the rounded glass edge, unread badge bell button, scrollable 40-item history panel, click-to-open source app, and async WinRT/Win32 real app icon extraction.
+- **Live Discord Voice RPC & Moderation Menu (`src/discord_voice.rs`, `src/notch_native/`):** Channel members with dual sonar speaking rings, Mute/Deafen/Leave controls, last-joined channel rejoin, and right-click moderation menu (Local Mute, Server Mute/Deafen, Move, Disconnect, Kick with optional bot token).
+- **Flush Theme-Matched Liquid Glass Ambient Edge Pill (`src/ui/dock.rs`, `src/capture.rs`, `src/app.rs`):** Real GLSL 330 SDF liquid glass shader matching your active dock theme, **`Flush` (`0px` edge gap) | `Floating`**, **`Show: Always | Music | On Hover`**, **`Reveal: Center Only | Full Edge`**, and adjustable **`Trigger Width` slider (`80–1200 px`, default `184 px`)**.
+- **5 Animated Flowing Dock Glass Themes (`src/liquid_glass.rs`, `src/ui/settings.rs`):** Added **Nebula**, **Sunset**, **Ocean**, and **Sakura** alongside **Aurora** under **`Moving Flow (Animated)`** (automatically clearing stale static hex overrides so moving colors appear immediately).
+- **Complete Settings Menu Remaster & Search Cards (`src/ui/settings.rs`, `src/ui/menus.rs`):** Calm obsidian surfaces, uniform icons, animated toggles/sidebar indicators, full Settings cards directly in Search results, toned smoked silver-blue light themes (`Frost`, `Cloud`, `Daylight`, Notch `Pearl`), and automatic Windows Run-key startup path sync (`sync_autostart_path_if_enabled`).
+
+### Fixed
+- Eliminated Windows "Not Responding" ghost stalls by offloading `poll_call_status`, `read_clipboard_preview` (`450ms` throttled), `scan_local_clips`, `lookup_app_icon_pbgra` (with negative cache), and mic/output toggles off the Notch Win32 message-pump thread.
+- Fixed async toast/history `icon_key` freezing to `0` before background icon extraction completed.
+- Fixed Settings `egui` `RwLock` self-deadlock (`has_focus()` moved outside `data_mut`).
+- Fixed pixelated dock rounded end caps (removed `CornerRadius::ZERO` overflow bands, feathered outer specular rim with `fwidth(d)` AA) and tightened scroll clip padding with frosted floating chevron capsules.
+- Fixed `opacity` spring snapping early at `0.15` (`spring_step_norm` with `0.004` epsilon) and added smooth fade-in/fade-out on the Ambient Edge Pill.
+- Fixed `FullyHidden` mode falling back to full-screen bottom edge trigger when `Center Only` was selected.
+- Zero compiler warnings (`-D warnings` clean across all 43 source files).
+
 ## [1.4.0-beta.4] - 2026-12-30
 
 ### Added

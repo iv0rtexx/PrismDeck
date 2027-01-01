@@ -243,6 +243,37 @@ vec3 auroraPalette(float t) {
     return clamp(a + b * cos(6.28318 * (c * t + d)), 0.0, 1.0);
 }
 
+// Smooth domain-warped 3-color flowing liquid palette:
+// 1 = Aurora, 2 = Nebula (indigo/magenta/cyan), 3 = Sunset (coral/amber/plum),
+// 4 = Oceanic (teal/cerulean/seafoam), 5 = Sakura (plum/rose/lavender)
+vec3 flowPalette(float mode, float coord, float ny, float t) {
+    float warp = 0.18 * sin(ny * 3.14159 + t * 0.62) + 0.14 * cos(coord * 4.5 - t * 0.44);
+    float w1 = 0.5 + 0.5 * sin(6.28318 * (coord * 0.78 + t * 0.155 + warp));
+    float w2 = 0.5 + 0.5 * sin(6.28318 * (coord * 0.62 - t * 0.118 + ny * 0.34 + 0.34));
+    if (mode > 4.5) {
+        vec3 c0 = vec3(0.42, 0.20, 0.54);
+        vec3 c1 = vec3(0.96, 0.44, 0.70);
+        vec3 c2 = vec3(0.76, 0.62, 0.98);
+        return mix(mix(c0, c1, w1), c2, w2 * 0.62);
+    } else if (mode > 3.5) {
+        vec3 c0 = vec3(0.04, 0.44, 0.60);
+        vec3 c1 = vec3(0.10, 0.76, 0.94);
+        vec3 c2 = vec3(0.24, 0.94, 0.78);
+        return mix(mix(c0, c1, w1), c2, w2 * 0.62);
+    } else if (mode > 2.5) {
+        vec3 c0 = vec3(0.98, 0.40, 0.38);
+        vec3 c1 = vec3(1.00, 0.72, 0.24);
+        vec3 c2 = vec3(0.68, 0.26, 0.74);
+        return mix(mix(c0, c1, w1), c2, w2 * 0.58);
+    } else if (mode > 1.5) {
+        vec3 c0 = vec3(0.32, 0.20, 0.86);
+        vec3 c1 = vec3(0.92, 0.28, 0.84);
+        vec3 c2 = vec3(0.16, 0.84, 1.00);
+        return mix(mix(c0, c1, w1), c2, w2 * 0.64);
+    }
+    return auroraPalette(t * 0.145 + coord * 0.68 + warp * 0.52);
+}
+
 float microHash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -255,7 +286,9 @@ void main() {
     vec2 p = px - u_pill_center;
 
     float d = sdRoundRect(p, u_pill_half, u_radius);
-    float fillMask = 1.0 - smoothstep(-1.0, 1.0, d);
+    // Screen-space derivative anti-aliasing keeps rounded end caps razor-smooth at every DPI scale.
+    float aa = max(fwidth(d), 0.75);
+    float fillMask = 1.0 - smoothstep(-aa, aa, d);
 
     // Grounded ambient drop shadow
     float dShadow = sdRoundRect(p - vec2(0.0, 5.0), u_pill_half + vec2(1.5), u_radius + 1.5);
@@ -271,10 +304,12 @@ void main() {
         0.0,
         1.0
     );
-    float themeGlowStr = max(u_accent_str, u_tint_amount * (0.28 + 0.24 * u_aurora));
+    float isFlow = step(0.5, u_aurora);
+    float themeGlowStr = max(u_accent_str, u_tint_amount * (0.28 + 0.26 * isFlow));
     vec3 themeGlowCol = (u_accent_str > 0.05) ? u_accent : u_tint_color;
-    if (u_aurora > 0.5 && u_accent_str <= 0.05) {
-        themeGlowCol = auroraPalette(u_time * 0.08 + coordNorm * 0.55);
+    if (isFlow > 0.5 && u_accent_str <= 0.05) {
+        float nyGlow = (p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5;
+        themeGlowCol = flowPalette(u_aurora, coordNorm, nyGlow, u_time);
     }
     vec3 audioCol = (u_audio_custom > 0.5)
         ? mix(u_audio_col_a, u_audio_col_b, 0.5 + 0.5 * sin(coordNorm * 3.14159 + u_time * 0.85 - u_audio_balance * 1.4))
@@ -369,20 +404,25 @@ void main() {
             ? mix(vec3(0.08, 0.10, 0.15), vec3(0.18, 0.21, 0.28), smoothstep(0.12, 0.85, bgLuma))
             : mix(vec3(0.06, 0.08, 0.14), vec3(0.16, 0.19, 0.28), smoothstep(0.15, 0.85, bgLuma));
         vec3 activeTint = u_tint_color;
-        if (u_aurora > 0.5 && u_eco_mode <= 0.5) {
-            float flow = u_time * 0.085 + coordNorm * 0.62 + (p.y / max(u_pill_half.y, 1.0)) * 0.08;
-            activeTint = auroraPalette(flow);
+        if (isFlow > 0.5 && u_eco_mode <= 0.5) {
+            float nyFlow = (p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5;
+            activeTint = flowPalette(u_aurora, coordNorm, nyFlow, u_time);
         }
-        vec3 targetTint = mix(baseGlass, activeTint, clamp(u_tint_amount * (0.95 + 0.15 * u_aurora), 0.0, 1.0));
+        vec3 targetTint = mix(baseGlass, activeTint, clamp(u_tint_amount * (0.95 + 0.18 * isFlow), 0.0, 1.0));
         float baseMix = (u_acrylic > 0.5)
             ? mix(0.46, 0.62, smoothstep(0.10, 0.85, bgLuma))
             : mix(0.28, 0.44, smoothstep(0.10, 0.85, bgLuma));
         if (u_is_light > 0.5) {
-            targetTint = mix(vec3(0.86, 0.90, 0.95), activeTint, 0.46);
-            baseMix = mix(0.42, 0.58, clamp(u_tint_amount, 0.0, 1.0));
+            // Calm smoked silver-blue frosted glass (zero blinding pure white!)
+            targetTint = mix(vec3(0.46, 0.52, 0.62), activeTint, 0.36);
+            baseMix = mix(0.32, 0.48, clamp(u_tint_amount, 0.0, 1.0));
         } else {
             float brightBgBoost = smoothstep(0.55, 0.95, bgLuma) * 0.24;
             baseMix = mix(baseMix, 0.72, u_tint_amount * 0.50) + brightBgBoost;
+            if (isFlow > 0.5) {
+                // Keep moving aesthetic colors clearly visible & lush on dark wallpapers.
+                baseMix = max(baseMix, 0.50);
+            }
         }
         if (u_eco_mode > 0.5) {
             baseMix = max(baseMix, 0.74);
@@ -391,7 +431,7 @@ void main() {
 
         // Top curved dome sheen
         float normY = clamp((p.y / max(u_pill_half.y, 1.0)) * 0.5 + 0.5, 0.0, 1.0);
-        float sheenScale = (u_acrylic > 0.5 || u_eco_mode > 0.5) ? 0.50 : 1.0;
+        float sheenScale = (u_is_light > 0.5) ? 0.28 : ((u_acrylic > 0.5 || u_eco_mode > 0.5) ? 0.50 : 1.0);
         float topInv = max(1.0 - normY, 0.0);
         float topSheen = topInv * topInv * sqrt(topInv) * 0.15 * sheenScale;
         glass += mix(vec3(0.90, 0.95, 1.0), activeTint, 0.28 * u_tint_amount) * topSheen;
@@ -422,7 +462,7 @@ void main() {
         float sweepPos = fract(u_time * 0.085);
         float st = (coordNorm - sweepPos) * 5.0;
         float sweep = exp(-st * st) * fresnel * 0.38;
-        vec3 prismGlint = (u_aurora > 0.5)
+        vec3 prismGlint = (isFlow > 0.5)
             ? activeTint
             : mix(vec3(0.68, 0.90, 1.0), vec3(0.96, 0.72, 1.0), coordNorm);
 
@@ -434,12 +474,15 @@ void main() {
         glass += mix(vec3(0.84, 0.92, 1.0), activeTint, 0.3 * u_tint_amount) * cGlare * 0.16;
         float cRim = (u_cursor_active > 0.005) ? (exp(-c2 * c2) * u_cursor_active * fresnel * 0.52) : 0.0;
 
-        float outerEdge = smoothstep(-2.0, -0.25, d) * fillMask;
-        vec3 rimCol = vec3(1.0) * (fresnel * (0.24 + 0.42 * keyLight) + cRim)
+        // Feather the outer specular rim cleanly inside the boundary so bright white highlights
+        // never slam directly into the alpha cutoff pixel on curved caps.
+        float outerEdge = smoothstep(-2.4, -0.9, d) * (1.0 - smoothstep(-0.9, 0.0, d));
+        vec3 softSpecCol = mix(vec3(1.0), vec3(0.84, 0.89, 0.96), u_is_light * 0.72);
+        vec3 rimCol = softSpecCol * (fresnel * (0.24 + 0.42 * keyLight) + cRim)
                     + mix(vec3(0.55, 0.78, 1.0), activeTint, 0.55 * u_tint_amount) * (fresnel * bounceLight * 0.28)
                     + prismGlint * sweep;
 
-        vec3 edgeTint = mix(vec3(0.92, 0.96, 1.0), activeTint, clamp(u_tint_amount * 0.85 + u_aurora * 0.35, 0.0, 0.85));
+        vec3 edgeTint = mix(vec3(0.92, 0.96, 1.0), activeTint, clamp(u_tint_amount * 0.85 + isFlow * 0.35, 0.0, 0.85));
         if (u_accent_str > 0.02) {
             edgeTint = mix(edgeTint, u_accent, u_accent_str * 0.88);
         } else if (u_snapped > 0.5) {
@@ -490,7 +533,7 @@ void main() {
         glass += u_accent * (rippleGlow + u_accent_str * 0.16 * fresnel);
 
         vec3 premulGlass = clamp(glass, 0.0, 1.0);
-        outRgb = mix(outRgb, premulGlass, fillMask);
+        outRgb = outRgb * (1.0 - fillMask) + premulGlass * fillMask;
         outA = mix(outA, 1.0, fillMask);
     }
 

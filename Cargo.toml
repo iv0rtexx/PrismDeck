@@ -1,6 +1,6 @@
 [package]
 name = "prismdeck"
-version = "1.4.0-beta.4"
+version = "1.5.0-beta.1"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "PrismDeck - Native Windows 10/11 liquid-glass game dock launcher"
@@ -12,20 +12,38 @@ egui = { version = "0.31.1", default-features = false, features = ["default_font
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-image = { version = "0.25", default-features = false, features = ["ico", "png", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "bmp", "jpeg"] }
 windows = { version = "0.58.0", features = [
+    "ApplicationModel",
+    "Foundation_Collections",
+    "Foundation_Numerics",
+    "Media_Control",
+    "Storage_Streams",
+    "UI_Notifications",
+    "UI_Notifications_Management",
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",

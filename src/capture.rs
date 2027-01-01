@@ -23,7 +23,9 @@ use crate::app::SharedState;
 use crate::liquid_glass::{capture_screen_rect_rgba, capture_window_region_rgba, BackdropFrame};
 use crate::sessions::{poll_tracked_sessions, TrackedSession};
 use crate::storage::DockEdge;
-use crate::ui::helpers::{is_cursor_at_dock_edge, VP_HORIZ_H, VP_HORIZ_W};
+use crate::ui::helpers::{
+    is_cursor_at_dock_center_spot, is_cursor_at_dock_edge, VP_HORIZ_H, VP_HORIZ_W,
+};
 use crate::win_utils::{
     cursor_pos, find_window_under_rect, foreground_exe_name, foreground_hwnd_raw,
     hide_window_for_capture, is_window_visible, monitor_bounds_for_point,
@@ -59,6 +61,7 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
             let mut edge_rearmed = true;
             let mut edge_dwell_since: Option<std::time::Instant> = None;
             let mut hidden_park_stage: u8 = 0;
+            let mut clear_game_streak: u32 = 0;
             let mut pill_gpu_sampler: Option<crate::tiles::PdhGpuSampler> = None;
             let mut pill_heavy_gpu = false;
 
@@ -72,6 +75,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     ambient_pill_active,
                     ambient_want_pill,
                     ambient_pill_suppressed,
+                    ambient_pill_trigger,
+                    ambient_trigger_half_px,
+                    ambient_pill_show,
                     tracked_game_exes,
                     hidden_at,
                     show_in_streams,
@@ -98,6 +104,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             s.ambient_pill_active,
                             s.ambient_want_pill,
                             s.ambient_pill_suppressed,
+                            s.ambient_pill_trigger,
+                            s.ambient_trigger_half_px,
+                            s.ambient_pill_show,
                             s.tracked_game_exes.clone(),
                             s.hidden_at,
                             s.show_in_streams,
@@ -123,6 +132,9 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         false,
                         false,
                         false,
+                        crate::storage::AmbientPillTrigger::PillOnly,
+                        92u32,
+                        crate::storage::AmbientPillShow::Always,
                         Vec::new(),
                         None,
                         true,
@@ -328,16 +340,82 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                     // forces `check_redraw_requests` back to `ControlFlow::WaitUntil(+1h)` -> 0.0% CPU,
                     // while any subsequent `request_repaint()` still wakes the window instantaneously.
                     if window_hidden {
-                        let elapsed = hidden_at.map(|t| t.elapsed()).unwrap_or_default();
-                        if hidden_park_stage == 0 && elapsed >= Duration::from_millis(120) {
-                            hidden_park_stage = 1;
-                            h.ctx.request_repaint_after(Duration::from_secs(3600));
-                        } else if hidden_park_stage == 1 && elapsed >= Duration::from_millis(500) {
-                            hidden_park_stage = 2;
-                            h.ctx.request_repaint_after(Duration::from_secs(3599));
+                        let keep_music_poll = ambient_want_pill
+                            && !ambient_pill_suppressed
+                            && ambient_pill_show == crate::storage::AmbientPillShow::MusicOnly;
+                        if !keep_music_poll {
+                            let elapsed = hidden_at.map(|t| t.elapsed()).unwrap_or_default();
+                            if hidden_park_stage == 0 && elapsed >= Duration::from_millis(120) {
+                                hidden_park_stage = 1;
+                                h.ctx.request_repaint_after(Duration::from_secs(3600));
+                            } else if hidden_park_stage == 1 && elapsed >= Duration::from_millis(500) {
+                                hidden_park_stage = 2;
+                                h.ctx.request_repaint_after(Duration::from_secs(3599));
+                            }
+                        } else {
+                            hidden_park_stage = 0;
                         }
                     } else {
                         hidden_park_stage = 0;
+                    }
+
+                    // Cropped live backdrop refresh for the slim liquid-glass Ambient Edge Pill
+                    // (~0.65s interval, tiny rect strictly around the pill) so GLSL frost blurs live pixels!
+                    if ambient_pill_active && !game_mode_active && ticks.is_multiple_of(8) {
+                        let hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                        if let Some(win_rc) = window_rect_physical(hwnd) {
+                            let win_w_phys = (win_rc.2 - win_rc.0).max(1);
+                            let win_h_phys = (win_rc.3 - win_rc.1).max(1);
+                            let cap_rc = compute_pill_capture_rect(
+                                win_rc,
+                                win_w_phys,
+                                win_h_phys,
+                                vp_log,
+                                pill_opt,
+                                48.0,
+                            );
+                            if !show_in_streams {
+                                let pw = (cap_rc.2 - cap_rc.0).max(1);
+                                let ph = (cap_rc.3 - cap_rc.1).max(1);
+                                let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
+                                if let Some(frame) = capture_screen_rect_rgba(cap_rc.0, cap_rc.1, pw, ph, v) {
+                                    let sig = (frame.width, frame.height, frame.screen_x, frame.screen_y, frame.content_hash);
+                                    if last_frame_sig != Some(sig) {
+                                        last_frame_sig = Some(sig);
+                                        if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                            *slot = Some(frame);
+                                        }
+                                        wake = true;
+                                    }
+                                }
+                            } else if let Some((under_hwnd, _sig)) = find_window_under_rect(hwnd, cap_rc) {
+                                let base_copy = h.base_monitor_slot.lock().ok().and_then(|g| g.clone());
+                                let v = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
+                                if let Some(frame) = capture_window_region_rgba(under_hwnd, cap_rc, v, base_copy.as_ref()) {
+                                    let sig = (frame.width, frame.height, frame.screen_x, frame.screen_y, frame.content_hash);
+                                    if last_frame_sig != Some(sig) {
+                                        last_frame_sig = Some(sig);
+                                        if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                            *slot = Some(frame);
+                                        }
+                                        wake = true;
+                                    }
+                                }
+                            } else {
+                                let base_copy = h.base_monitor_slot.lock().ok().and_then(|g| g.clone());
+                                if let Some(mut b) = base_copy {
+                                    let sig = (b.width, b.height, b.screen_x, b.screen_y, b.content_hash);
+                                    if last_frame_sig != Some(sig) {
+                                        last_frame_sig = Some(sig);
+                                        b.version = h.backdrop_ver.fetch_add(1, Ordering::Relaxed) + 1;
+                                        if let Ok(mut slot) = h.backdrop_slot.lock() {
+                                            *slot = Some(b);
+                                        }
+                                        wake = true;
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Lightweight heavy-GPU monitor for Ambient Edge Pill (~0.5 Hz ONLY when pill mode is ON).
@@ -370,24 +448,32 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                         }
                     }
 
-                    // Auto-restore the Ambient Edge Pill the instant the user Alt-Tabs out of or
-                    // closes a fullscreen / borderless / tracked foreground game or heavy GPU load ends (~1 Hz, 0% GPU!).
+                    // Auto-restore the Ambient Edge Pill only after 2 consecutive non-game checks (~2s)
+                    // so brief Unreal/overlay focus flickers inside games never flash the pill back!
                     if !is_open && ambient_want_pill && ambient_pill_suppressed && window_hidden && ticks.is_multiple_of(10) {
                         let own_hwnd = h.hwnd_raw.load(Ordering::Relaxed);
                         if !pill_heavy_gpu
                             && !crate::win_utils::is_game_active_foreground(own_hwnd, &tracked_game_exes)
                         {
-                            if let Ok(mut s) = h.shared.lock() {
-                                s.ambient_pill_suppressed = false;
+                            clear_game_streak = clear_game_streak.saturating_add(1);
+                            if clear_game_streak >= 2 {
+                                clear_game_streak = 0;
+                                if let Ok(mut s) = h.shared.lock() {
+                                    s.ambient_pill_suppressed = false;
+                                }
+                                show_window_after_capture(own_hwnd);
+                                h.ctx.request_repaint();
                             }
-                            show_window_after_capture(own_hwnd);
-                            h.ctx.request_repaint();
+                        } else {
+                            clear_game_streak = 0;
                         }
+                    } else if !ambient_pill_suppressed {
+                        clear_game_streak = 0;
                     }
 
                     // Ambient Edge Auto-Hide (10 Hz wake-up budget, zero global hooks, ~0% idle GPU):
                     // Works in BOTH `FullyHidden` (`SW_HIDE`) and `EdgePill` (slim living handle pill)
-                    // modes; honors `auto_hide_delay_ms` dwell and game suppression.
+                    // modes; honors `auto_hide_delay_ms` dwell and ALWAYS blocks during games!
                     if auto_hide_edge && (window_hidden || ambient_pill_active) {
                         let cooldown_ok = hidden_at
                             .map(|t| t.elapsed() >= Duration::from_millis(400))
@@ -400,38 +486,108 @@ pub(crate) fn spawn_bg_thread(h: BgThreadHandles) {
                             } else {
                                 (6.0 * dpi).round() as i32
                             };
-                            let game_blocking = if ambient_want_pill {
-                                ambient_pill_suppressed
-                                    || crate::win_utils::is_game_active_foreground(
-                                        h.hwnd_raw.load(Ordering::Relaxed),
-                                        &tracked_game_exes,
-                                    )
-                            } else {
-                                auto_game_mode
-                                    && suppress_edge_in_fullscreen
-                                    && crate::win_utils::is_fullscreen_app_active()
-                            };
+                            let own_hwnd = h.hwnd_raw.load(Ordering::Relaxed);
+                            let game_blocking = ambient_pill_suppressed
+                                || crate::win_utils::is_game_active_foreground(own_hwnd, &tracked_game_exes)
+                                || (auto_game_mode && suppress_edge_in_fullscreen && crate::win_utils::is_fullscreen_app_active());
                             let at_edge = if game_blocking {
                                 false
                             } else {
                                 is_cursor_at_dock_edge(pt.x, pt.y, mon, dock_edge, trigger_px)
                             };
-                            // In EdgePill mode, hovering directly over the glowing pill also counts!
-                            let over_pill = ambient_pill_active
+                            let half_span_log = ambient_trigger_half_px.clamp(40, 600) as f32;
+                            let at_center_spot = if game_blocking {
+                                false
+                            } else {
+                                let half_span = (half_span_log * dpi).round() as i32;
+                                is_cursor_at_dock_center_spot(
+                                    pt.x,
+                                    pt.y,
+                                    mon,
+                                    anchor_phys,
+                                    dock_edge,
+                                    half_span,
+                                    trigger_px,
+                                )
+                            };
+                            // Hovering directly over the ambient pill (honors custom Trigger Width!).
+                            let over_pill = !game_blocking
+                                && ambient_pill_active
                                 && pill_opt
-                                    .zip(window_rect_physical(h.hwnd_raw.load(Ordering::Relaxed)))
+                                    .zip(window_rect_physical(own_hwnd))
                                     .map(|(pr, wrc)| {
                                         let win_w = (wrc.2 - wrc.0).max(1) as f32;
                                         let win_h = (wrc.3 - wrc.1).max(1) as f32;
                                         let lx = (pt.x - wrc.0) as f32 * (vp_log[0] / win_w);
                                         let ly = (pt.y - wrc.1) as f32 * (vp_log[1] / win_h);
-                                        lx >= pr[0] - 12.0
-                                            && lx <= pr[2] + 12.0
-                                            && ly >= pr[1] - 12.0
-                                            && ly <= pr[3] + 12.0
+                                        if let Ok(mut cp) = h.cursor_local.lock() {
+                                            *cp = Some([lx, ly]);
+                                        }
+                                        let cx = (pr[0] + pr[2]) * 0.5;
+                                        let cy = (pr[1] + pr[3]) * 0.5;
+                                        let pill_hw = ((pr[2] - pr[0]) * 0.5).max(half_span_log);
+                                        let pill_hh = ((pr[3] - pr[1]) * 0.5).max(half_span_log);
+                                        match dock_edge {
+                                            DockEdge::Bottom => {
+                                                (lx - cx).abs() <= pill_hw + 6.0
+                                                    && ly >= pr[1] - 6.0
+                                                    && ly <= pr[3] + 6.0
+                                            }
+                                            DockEdge::Left | DockEdge::Right => {
+                                                (ly - cy).abs() <= pill_hh + 6.0
+                                                    && lx >= pr[0] - 6.0
+                                                    && lx <= pr[2] + 6.0
+                                            }
+                                        }
                                     })
                                     .unwrap_or(false);
-                            let hit = at_edge || over_pill;
+                            if ambient_pill_active && over_pill != last_inside {
+                                last_inside = over_pill;
+                                h.cursor_inside_local.store(over_pill, Ordering::Relaxed);
+                                wake = true;
+                            }
+                            // For `AmbientPillShow::HoverSpot`: peek pill ONLY near the configured center spot!
+                            if !game_blocking && ambient_pill_show == crate::storage::AmbientPillShow::HoverSpot {
+                                let spot_half = (half_span_log * dpi).round() as i32;
+                                let spot_depth = (14.0 * dpi).round() as i32;
+                                let in_spot = is_cursor_at_dock_center_spot(
+                                    pt.x,
+                                    pt.y,
+                                    mon,
+                                    anchor_phys,
+                                    dock_edge,
+                                    spot_half,
+                                    spot_depth,
+                                );
+                                let changed = if let Ok(mut s) = h.shared.lock() {
+                                    let prev = s.ambient_spot_hovered;
+                                    s.ambient_spot_hovered = in_spot || over_pill;
+                                    s.ambient_spot_hovered != prev
+                                } else {
+                                    false
+                                };
+                                if changed {
+                                    h.ctx.request_repaint();
+                                }
+                            }
+                            // STRICT trigger check across ALL hide modes (`EdgePill`, `FullyHidden`, `MusicOnly`):
+                            // When `PillOnly` (default) is selected, hovering away from the center/pill
+                            // along the bottom/left/right edge NEVER triggers the dock!
+                            let hit = if ambient_pill_active {
+                                match ambient_pill_trigger {
+                                    crate::storage::AmbientPillTrigger::PillOnly => over_pill,
+                                    crate::storage::AmbientPillTrigger::FullEdge => at_edge || over_pill,
+                                }
+                            } else if ambient_pill_show == crate::storage::AmbientPillShow::HoverSpot {
+                                // In HoverSpot mode, approaching the center spot peeks the *pill*
+                                // first; only hovering/clicking the pill opens the full dock!
+                                false
+                            } else {
+                                match ambient_pill_trigger {
+                                    crate::storage::AmbientPillTrigger::PillOnly => at_center_spot,
+                                    crate::storage::AmbientPillTrigger::FullEdge => at_edge,
+                                }
+                            };
                             if !hit {
                                 edge_rearmed = true;
                                 edge_dwell_since = None;

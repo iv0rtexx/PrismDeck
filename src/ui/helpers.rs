@@ -137,6 +137,29 @@ pub(crate) fn spring_step(
         true
     }
 }
+
+/// High-precision spring for normalized `[0.0..1.0]` opacity values (never snaps early at 0.15!).
+pub(crate) fn spring_step_norm(
+    value: &mut f32,
+    vel: &mut f32,
+    target: f32,
+    stiffness: f32,
+    damping: f32,
+    dt: f32,
+) -> bool {
+    let force = (target - *value) * stiffness;
+    let damp = *vel * damping;
+    *vel += (force - damp) * dt;
+    *value += *vel * dt;
+    let settled = (target - *value).abs() < 0.004 && vel.abs() < 0.02;
+    if settled {
+        *value = target;
+        *vel = 0.0;
+        false
+    } else {
+        true
+    }
+}
 /// Frame-rate independent scroll/switch animation stepper.
 /// Returns `true` while motion is active and `false` once settled (preserving ~0% idle).
 pub(crate) fn step_scroll_anim(
@@ -213,6 +236,35 @@ pub(crate) fn is_cursor_at_dock_edge(
         DockEdge::Right => {
             pt_x >= (mx + mw - t) && pt_y >= (my + corner_y) && pt_y < (my + mh - corner_y)
         }
+    }
+}
+
+/// Strict center-only trigger matching the dock/ambient pill's anchor span (`±half_span_px`),
+/// so hovering elsewhere along the bottom/left/right edge NEVER accidentally reveals the dock.
+pub(crate) fn is_cursor_at_dock_center_spot(
+    pt_x: i32,
+    pt_y: i32,
+    mon: (i32, i32, i32, i32),
+    anchor: (i32, i32),
+    edge: DockEdge,
+    half_span_px: i32,
+    trigger_px: i32,
+) -> bool {
+    let (mx, my, mw, mh) = mon;
+    if mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let inside_x = pt_x >= mx && pt_x < mx + mw;
+    let inside_y = pt_y >= my && pt_y < my + mh;
+    if !inside_x || !inside_y {
+        return false;
+    }
+    let t = trigger_px.max(2);
+    let hs = half_span_px.max(16);
+    match edge {
+        DockEdge::Bottom => pt_y >= (my + mh - t) && (pt_x - anchor.0).abs() <= hs,
+        DockEdge::Left => pt_x < (mx + t) && (pt_y - anchor.1).abs() <= hs,
+        DockEdge::Right => pt_x >= (mx + mw - t) && (pt_y - anchor.1).abs() <= hs,
     }
 }
 
@@ -302,6 +354,13 @@ mod tests {
             assert!(!is_cursor_at_dock_edge(mx + mw - 2, my + mh - 1, mon, DockEdge::Bottom, trig));
             assert!(!is_cursor_at_dock_edge(mx, my + 2, mon, DockEdge::Left, trig));
             assert!(!is_cursor_at_dock_edge(mx + mw - 1, my + 2, mon, DockEdge::Right, trig));
+
+            // Center-only spot MUST reject far left/right bottom edge and accept only the pill center!
+            let anchor = (mx + mw / 2, my + mh);
+            assert!(is_cursor_at_dock_center_spot(mx + mw / 2, my + mh - 1, mon, anchor, DockEdge::Bottom, 92, trig));
+            assert!(!is_cursor_at_dock_center_spot(mx + 200, my + mh - 1, mon, anchor, DockEdge::Bottom, 92, trig));
+            assert!(!is_cursor_at_dock_center_spot(mx + mw - 200, my + mh - 1, mon, anchor, DockEdge::Bottom, 92, trig));
+            assert!(!is_cursor_at_dock_center_spot(mx + mw / 2, my + mh - trig - 4, mon, anchor, DockEdge::Bottom, 92, trig));
         }
     }
 

@@ -373,11 +373,42 @@ pub fn is_window_visible(hwnd_raw: isize) -> bool {
 /// Detects whether a fullscreen Direct3D/Vulkan game or fullscreen busy app is currently
 /// active via `shell32.dll!SHQueryUserNotificationState` (loaded strictly from System32).
 /// Zero admin rights, zero global hooks, < 5 microseconds per call.
+pub fn is_screenshot_overlay_foreground() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Some(exe) = process_exe_name_by_pid(pid) else {
+            return false;
+        };
+        matches!(
+            exe.as_str(),
+            "screenclippinghost.exe"
+                | "snippingtool.exe"
+                | "snipandsketch.exe"
+                | "sharex.exe"
+                | "flameshot.exe"
+                | "lightshot.exe"
+                | "greenshot.exe"
+                | "shellexperiencehost.exe"
+                | "searchhost.exe"
+                | "startmenuexperiencehost.exe"
+                | "textinputhost.exe"
+                | "lockapp.exe"
+        )
+    }
+}
+
 pub fn is_fullscreen_app_active() -> bool {
     use windows::core::{s, w};
     use windows::Win32::System::LibraryLoader::GetProcAddress;
 
-    const QUNS_BUSY: i32 = 2;
     const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
     type FarProc = unsafe extern "system" fn() -> isize;
     type QueryNotifFn = unsafe extern "system" fn(*mut i32) -> i32;
@@ -391,7 +422,9 @@ pub fn is_fullscreen_app_active() -> bool {
     let query: QueryNotifFn = unsafe { std::mem::transmute::<FarProc, QueryNotifFn>(proc) };
     let mut state: i32 = 0;
     let hr = unsafe { query(&mut state) };
-    hr >= 0 && (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN)
+    // Only treat genuine D3D exclusive fullscreen (3) as fullscreen — QUNS_BUSY (2) fires
+    // falsely on ordinary desktop apps, video players, and Windows Focus Assist!
+    hr >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN
 }
 
 #[cfg(not(test))]
@@ -423,7 +456,20 @@ fn is_borderless_game_window_impl(
             | "vivaldi.exe"
             | "discord.exe"
             | "code.exe"
+            | "antigravity.exe"
             | "windowsterminal.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "cmd.exe"
+            | "notepad.exe"
+            | "spotify.exe"
+            | "sonora.exe"
+            | "vlc.exe"
+            | "telegram.exe"
+            | "whatsapp.exe"
+            | "steam.exe"
+            | "steamwebhelper.exe"
+            | "epicgameslauncher.exe"
     ) {
         return false;
     }
@@ -463,7 +509,20 @@ pub(crate) fn is_borderless_game_window(
             | "vivaldi.exe"
             | "discord.exe"
             | "code.exe"
+            | "antigravity.exe"
             | "windowsterminal.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "cmd.exe"
+            | "notepad.exe"
+            | "spotify.exe"
+            | "sonora.exe"
+            | "vlc.exe"
+            | "telegram.exe"
+            | "whatsapp.exe"
+            | "steam.exe"
+            | "steamwebhelper.exe"
+            | "epicgameslauncher.exe"
     ) {
         return false;
     }
@@ -512,17 +571,28 @@ pub fn is_game_active_foreground(own_hwnd: isize, tracked_game_exes: &[String]) 
         let win_h = rc.bottom - rc.top;
         let mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
         let mon_h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        // Check client area for UE5 borderless games (e.g. Marvel Rivals) — skip normal maximized desktop windows!
+        const WS_MAXIMIZE_BIT: u32 = 0x0100_0000;
+        let is_maximized = (style & WS_MAXIMIZE_BIT) == WS_MAXIMIZE_BIT;
+        let mut client_rc = RECT::default();
+        let client_covers = !is_maximized
+            && windows::Win32::UI::WindowsAndMessaging::GetClientRect(fg, &mut client_rc).is_ok()
+            && (client_rc.right - client_rc.left) >= mon_w - 4
+            && (client_rc.bottom - client_rc.top) >= mon_h - 4;
+        let eff_has_caption = has_caption && !client_covers;
+        let eff_w = if client_covers { mon_w } else { win_w };
+        let eff_h = if client_covers { mon_h } else { win_h };
         #[cfg(not(test))]
         {
-            is_borderless_game_window_impl(&exe_lower, has_caption, win_w, win_h, mon_w, mon_h)
+            is_borderless_game_window_impl(&exe_lower, eff_has_caption, eff_w, eff_h, mon_w, mon_h)
         }
         #[cfg(test)]
         {
             is_borderless_game_window(
                 &exe_lower,
-                has_caption,
-                win_w,
-                win_h,
+                eff_has_caption,
+                eff_w,
+                eff_h,
                 mon_w,
                 mon_h,
                 tracked_game_exes,
@@ -531,7 +601,7 @@ pub fn is_game_active_foreground(own_hwnd: isize, tracked_game_exes: &[String]) 
     }
 }
 
-fn process_exe_name_by_pid(pid: u32) -> Option<String> {
+pub(crate) fn process_exe_name_by_pid(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 520];
@@ -1122,6 +1192,14 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
             return Err("Failed to write startup entry".to_string());
         }
         Ok(())
+    }
+}
+
+/// If the user already opted into "Start with Windows", refresh the Run registry entry
+/// so Windows always launches the current `PrismDeck.exe` instead of an older folder.
+pub fn sync_autostart_path_if_enabled() {
+    if is_autostart_enabled() {
+        let _ = set_autostart_enabled(true);
     }
 }
 

@@ -6,12 +6,17 @@ mod auto_categorize;
 mod capture;
 mod cover_art;
 mod discord_ipc;
+mod discord_voice;
 mod dwm_preview;
 mod gamepad;
+mod hub_engine;
 mod i18n;
 mod icons;
 mod liquid_glass;
+mod looks;
+mod motion;
 mod nexus_import;
+mod notch_native;
 mod playnite_import;
 mod scanner;
 mod sessions;
@@ -86,13 +91,23 @@ fn main() -> eframe::Result<()> {
         let _ = out.flush();
         return Ok(());
     }
+    let safe_mode = cli_args.iter().any(|a| a == "--safe");
+    let bench_notch = cli_args.iter().any(|a| a == "--bench-notch");
 
     // Prevent duplicate instances; launching again simply toggles the active dock!
-    if !acquire_single_instance_or_wake() {
+    if !bench_notch && !acquire_single_instance_or_wake() {
         return Ok(());
     }
 
-    let config = load_config();
+    let mut config = load_config();
+    if safe_mode {
+        config.notch_enabled = false;
+        config.reduced_motion = true;
+        config.audio_reactive = false;
+    }
+    if bench_notch {
+        config.notch_enabled = true;
+    }
     let edge = config.dock_edge;
     let (work, dpi) = match config.bottom_anchor {
         Some(ref a) => (
@@ -162,7 +177,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "PrismDeck",
         options,
-        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new(cc, config)))),
+        Box::new(move |cc| Ok(Box::new(PrismDeckApp::new_with_bench(cc, config, bench_notch)))),
     )
 }
 

@@ -15,6 +15,7 @@ pub enum SoundPack {
     Arcade,
 }
 
+#[allow(dead_code)]
 impl SoundPack {
     pub const ALL: [SoundPack; 3] = [SoundPack::Glass, SoundPack::Soft, SoundPack::Arcade];
 

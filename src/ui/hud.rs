@@ -474,53 +474,82 @@ impl PrismDeckApp {
                                 } else {
                                     Color32::from_rgba_unmultiplied(178, 198, 224, muted_a)
                                 };
-                                let cpu_c = if is_light {
-                                    Color32::from_rgba_unmultiplied(3, 105, 161, alpha)
+                                let acc_rgb = crate::storage::parse_hex_rgb(&self.config.appearance.accent_hex)
+                                    .unwrap_or([56, 189, 248]);
+                                let acc_c = Color32::from_rgba_unmultiplied(acc_rgb[0], acc_rgb[1], acc_rgb[2], alpha);
+                                let div_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(15, 23, 42, (42.0 * self.opacity) as u8)
                                 } else {
-                                    Color32::from_rgba_unmultiplied(125, 211, 252, alpha)
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, (32.0 * self.opacity) as u8)
                                 };
-                                let ram_c = if is_light {
-                                    Color32::from_rgba_unmultiplied(109, 40, 217, alpha)
+                                let track_c = if is_light {
+                                    Color32::from_rgba_unmultiplied(15, 23, 42, (36.0 * self.opacity) as u8)
                                 } else {
-                                    Color32::from_rgba_unmultiplied(196, 181, 253, alpha)
-                                };
-                                let gpu_c = if is_light {
-                                    Color32::from_rgba_unmultiplied(4, 120, 87, alpha)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(110, 231, 183, alpha)
-                                };
-                                let net_c = if is_light {
-                                    Color32::from_rgba_unmultiplied(180, 83, 9, alpha)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(253, 224, 71, alpha)
-                                };
-                                let sep_c = if is_light {
-                                    Color32::from_rgba_unmultiplied(15, 23, 42, (90.0 * self.opacity) as u8)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * self.opacity) as u8)
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, (34.0 * self.opacity) as u8)
                                 };
                                 let mut need_sep = false;
                                 let mut draw_sep = |ui: &mut egui::Ui| {
                                     if need_sep && !is_vert {
-                                        ui.label(egui::RichText::new("·").size(11.0).color(sep_c));
+                                        let (dr, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+                                        ui.painter().line_segment(
+                                            [Pos2::new(dr.center().x, dr.top()), Pos2::new(dr.center().x, dr.bottom())],
+                                            Stroke::new(1.0_f32, div_c),
+                                        );
                                     }
                                     need_sep = true;
+                                };
+                                let draw_stat = |ui: &mut egui::Ui, label: &str, pct: Option<f32>, fallback: &str| {
+                                    let val_txt = pct.map(|p| format!("{p:.0}%")).unwrap_or_else(|| fallback.to_string());
+                                    let frac = pct.map(|p| (p / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+                                    let bar_c = if frac > 0.85 {
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, alpha)
+                                    } else {
+                                        acc_c
+                                    };
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.5;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.5;
+                                            ui.label(egui::RichText::new(label).size(8.4).color(muted_c));
+                                            ui.label(egui::RichText::new(val_txt).size(10.6).strong().color(text_c));
+                                        });
+                                        let (tr, _) = ui.allocate_exact_size(Vec2::new(34.0, 2.2), Sense::hover());
+                                        ui.painter().rect_filled(tr, CornerRadius::same(1), track_c);
+                                        if frac > 0.01 {
+                                            let fw = (tr.width() * frac).max(2.0);
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_size(tr.min, Vec2::new(fw, tr.height())),
+                                                CornerRadius::same(1),
+                                                bar_c,
+                                            );
+                                        }
+                                    });
                                 };
 
                                 if tiles_cfg.show_clock && !snap.time_text.is_empty() {
                                     draw_sep(ui);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 5.0;
-                                        ui.label(
-                                            egui::RichText::new(&snap.time_text)
-                                                .strong()
-                                                .size(11.5)
-                                                .color(text_c),
-                                        );
+                                        // Always render the dock clock in crisp dot-matrix LED style.
+                                        {
+                                            let sz = crate::ui::quick_hub::dot_matrix_size(
+                                                &snap.time_text,
+                                                1.9,
+                                            );
+                                            let (r, _) = ui.allocate_exact_size(sz, Sense::hover());
+                                            crate::ui::quick_hub::paint_dot_matrix(
+                                                ui.painter(),
+                                                r.min,
+                                                &snap.time_text,
+                                                1.9,
+                                                text_c,
+                                                22,
+                                            );
+                                        }
                                         if !snap.date_text.is_empty() {
                                             ui.label(
                                                 egui::RichText::new(&snap.date_text)
-                                                    .size(10.5)
+                                                    .size(9.8)
                                                     .color(muted_c),
                                             );
                                         }
@@ -528,65 +557,29 @@ impl PrismDeckApp {
                                 }
                                 if tiles_cfg.show_cpu {
                                     draw_sep(ui);
-                                    let val = snap
-                                        .cpu_pct
-                                        .map(|p| format!("{p:.0}%"))
-                                        .unwrap_or_else(|| "…".to_string());
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} {val}",
-                                            tr(lang, "CPU", "معالج")
-                                        ))
-                                        .size(10.8)
-                                        .color(cpu_c),
-                                    );
+                                    draw_stat(ui, &tr(lang, "CPU", "معالج"), snap.cpu_pct, "…");
                                 }
                                 if tiles_cfg.show_ram {
                                     draw_sep(ui);
-                                    let val = snap
-                                        .ram_pct
-                                        .map(|p| format!("{p:.0}%"))
-                                        .unwrap_or_else(|| "…".to_string());
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} {val}",
-                                            tr(lang, "RAM", "ذاكرة")
-                                        ))
-                                        .size(10.8)
-                                        .color(ram_c),
-                                    );
+                                    draw_stat(ui, &tr(lang, "RAM", "ذاكرة"), snap.ram_pct, "…");
                                 }
                                 if tiles_cfg.show_gpu {
                                     draw_sep(ui);
-                                    let val = snap
-                                        .gpu_pct
-                                        .map(|p| format!("{p:.0}%"))
-                                        .unwrap_or_else(|| "N/A".to_string());
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} {val}",
-                                            tr(lang, "GPU", "رسوميات")
-                                        ))
-                                        .size(10.8)
-                                        .color(gpu_c),
-                                    );
+                                    draw_stat(ui, &tr(lang, "GPU", "رسوميات"), snap.gpu_pct, "—");
                                 }
                                 if tiles_cfg.show_net {
                                     draw_sep(ui);
-                                    let txt = if snap.net_ready {
-                                        format!(
-                                            "↓{} ↑{}",
-                                            crate::tiles::format_net_rate(snap.net_down_bps),
-                                            crate::tiles::format_net_rate(snap.net_up_bps),
-                                        )
-                                    } else {
-                                        "↓… ↑…".to_string()
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(txt)
-                                            .size(10.5)
-                                            .color(net_c),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        if snap.net_ready {
+                                            ui.label(egui::RichText::new("↓").size(9.5).color(acc_c));
+                                            ui.label(egui::RichText::new(crate::tiles::format_net_rate(snap.net_down_bps)).size(10.0).color(text_c));
+                                            ui.label(egui::RichText::new("↑").size(9.5).color(muted_c));
+                                            ui.label(egui::RichText::new(crate::tiles::format_net_rate(snap.net_up_bps)).size(10.0).color(text_c));
+                                        } else {
+                                            ui.label(egui::RichText::new("↓— ↑—").size(9.8).color(muted_c));
+                                        }
+                                    });
                                 }
                             };
                             if is_vert {

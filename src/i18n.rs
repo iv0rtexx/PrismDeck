@@ -19,6 +19,10 @@ impl Language {
 /// Loads a Windows system font with Arabic glyph coverage (Segoe UI -> Tahoma -> Arial)
 /// so egui renders Arabic cleanly with zero bundled font bloat.
 pub fn setup_fonts(ctx: &Context) {
+    const DISPLAY_CANDIDATES: &[&str] = &[
+        "C:\\Windows\\Fonts\\SegUIVar.ttf",
+        "C:\\Windows\\Fonts\\seguisb.ttf",
+    ];
     const CANDIDATES: &[&str] = &[
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "C:\\Windows\\Fonts\\tahoma.ttf",
@@ -38,6 +42,19 @@ pub fn setup_fonts(ctx: &Context) {
     };
 
     let mut fonts = FontDefinitions::default();
+    for path in DISPLAY_CANDIDATES {
+        if let Ok(dbytes) = fs::read(path) {
+            if !dbytes.is_empty() {
+                fonts
+                    .font_data
+                    .insert("prism_display".to_owned(), Arc::new(FontData::from_owned(dbytes)));
+                if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                    fam.insert(0, "prism_display".to_owned());
+                }
+                break;
+            }
+        }
+    }
     fonts
         .font_data
         .insert("win_ui_ar".to_owned(), Arc::new(FontData::from_owned(bytes)));

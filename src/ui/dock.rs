@@ -109,13 +109,13 @@ impl PrismDeckApp {
             .unwrap_or(accent_rgb);
         let tint_amount = match theme {
             GlassTheme::Adaptive if ap.glass_tint_hex.trim().is_empty() => self.config.glass_tint * 0.25,
-            GlassTheme::Aurora => self.config.glass_tint.max(0.45),
+            t if t.is_flowing() => self.config.glass_tint.max(0.48),
             _ => self.config.glass_tint,
         };
         let eff_radius = ap
             .dock_corner_radius
             .clamp(10.0, 38.0)
-            .min(pill.width().min(pill.height()) * 0.48);
+            .min(pill.width().min(pill.height()) * 0.50);
         let eff_opacity = (self.opacity * ap.glass_opacity.clamp(0.35, 1.0)).clamp(0.0, 1.0);
         let (audio_level, audio_beat, audio_balance) = if self.config.audio_reactive {
             let s = self.audio_monitor.snapshot;
@@ -147,7 +147,7 @@ impl PrismDeckApp {
             tint_amount,
             frost: self.config.glass_frost,
             is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
-            aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
+            aurora: theme.flow_mode(),
             acrylic: if self.config.native_dwm_backdrop { 1.0 } else { 0.0 },
             eco_mode: if self.game_mode_active { 1.0 } else { 0.0 },
             audio_level,
@@ -158,16 +158,9 @@ impl PrismDeckApp {
             audio_custom_palette: if audio_custom_pal { 1.0 } else { 0.0 },
         };
 
-        // Optional custom drop shadow strength & Fresnel rim border overlay
-        if ap.shadow_strength > 0.05 && eff_opacity > 0.05 {
-            let sh_a = (44.0 * ap.shadow_strength.clamp(0.0, 2.0) * eff_opacity).min(130.0) as u8;
-            ui.painter().rect_filled(
-                pill.expand(3.0 * ap.shadow_strength.clamp(0.0, 2.0))
-                    .translate(Vec2::new(0.0, 4.0)),
-                CornerRadius::same(eff_radius.round() as u8),
-                Color32::from_rgba_unmultiplied(0, 0, 0, sh_a),
-            );
-        }
+        // Grounded drop shadow is rendered smoothly by the GLSL SDF shader (`dShadow`).
+        // Avoid painting an extra hard-edged egui rect_filled behind rounded caps.
+        let _ = ap.shadow_strength;
 
         let renderer = Arc::clone(&self.glass_renderer);
         let backdrop = Arc::clone(&self.backdrop_slot);
@@ -183,20 +176,8 @@ impl PrismDeckApp {
         };
         ui.painter().add(cb);
 
-        if ap.rim_border_thickness > 0.05 && eff_opacity > 0.05 {
-            let [rr, rg, rb] = crate::storage::parse_hex_rgb(&ap.rim_glow_hex)
-                .unwrap_or([255, 255, 255]);
-            let rim_a = (52.0 * ap.rim_glow_intensity.clamp(0.0, 2.0) * eff_opacity).min(210.0) as u8;
-            ui.painter().rect_stroke(
-                pill,
-                CornerRadius::same(eff_radius.round() as u8),
-                Stroke::new(
-                    ap.rim_border_thickness.clamp(0.0, 3.0),
-                    Color32::from_rgba_unmultiplied(rr, rg, rb, rim_a),
-                ),
-                StrokeKind::Inside,
-            );
-        }
+        // Do NOT draw a second integer-rounded `egui::rect_stroke` on top of the GLSL SDF shader's
+        // subpixel anti-aliased bevel — that creates double/stepped pixels on the rounded end caps!
     }
 
     /// Builds a GLSL 330 Liquid Glass SDF callback for floating glass panels (e.g. Settings).
@@ -211,7 +192,7 @@ impl PrismDeckApp {
         let tint_rgb = theme.rgb(self.config.glass_custom_hue);
         let tint_amount = match theme {
             GlassTheme::Adaptive => self.config.glass_tint * 0.25,
-            GlassTheme::Aurora => self.config.glass_tint.max(0.45),
+            t if t.is_flowing() => self.config.glass_tint.max(0.48),
             _ => self.config.glass_tint,
         };
         let (vp_w, vp_h) = self.vp_size();
@@ -275,7 +256,7 @@ impl PrismDeckApp {
             tint_amount,
             frost: self.config.glass_frost,
             is_light: if theme == GlassTheme::Frost { 1.0 } else { 0.0 },
-            aurora: if theme == GlassTheme::Aurora { 1.0 } else { 0.0 },
+            aurora: theme.flow_mode(),
             acrylic: if self.config.native_dwm_backdrop { 1.0 } else { 0.0 },
             eco_mode: if self.game_mode_active { 1.0 } else { 0.0 },
             audio_level: 0.0,
@@ -299,11 +280,11 @@ impl PrismDeckApp {
         }
     }
 
-    /// Draws the sleek, stationary **cool-black obsidian Ambient Edge Pill** flush against the
-    /// anchored screen edge (smooth full-HWND rendering with zero resize lag & zero wasted GLSL pass).
-    /// When music plays, twin comet waves glide inward/outward in the user's chosen beat color palette
-    /// with a luminous center crystal flare on every kick.
-    pub(crate) fn draw_ambient_edge_pill(&self, ui: &mut egui::Ui) -> (Rect, bool) {
+    /// Draws the sleek, **theme-matched Liquid Glass Ambient Edge Pill** rendered through the
+    /// real GLSL 330 SDF shader (same blur, refraction, flowing multi-color palettes, Frost
+    /// smoked-glass handling, and tint/frost sliders as the main dock!).
+    /// Sticks flush onto the anchored desktop edge in `Flush` mode (`0px` gap).
+    pub(crate) fn draw_ambient_edge_pill(&mut self, ui: &mut egui::Ui) -> (Rect, bool, bool) {
         let (vp_w, vp_h) = self.vp_size();
         let snap = self.audio_monitor.snapshot;
         let mult = if self.config.audio_reactive {
@@ -318,189 +299,291 @@ impl PrismDeckApp {
         let energy = (level * 0.60 + beat * 0.88).clamp(0.0, 1.0);
         let vertical = is_vertical_edge(self.dock_edge);
 
-        // Stationary cool-black obsidian capsule (zero jumping or resizing!)
-        let base_len = 136.0;
-        let base_thick = 10.0;
-        let edge_gap = 8.0;
+        // Smooth cubic fade-in & fade-out reveal driven by `ambient_pill_alpha`!
+        let a_lin = self.ambient_pill_alpha.clamp(0.0, 1.0);
+        let reveal = 1.0 - (1.0 - a_lin).powi(3);
+        let animating_reveal = a_lin > 0.01 && a_lin < 0.99;
+
+        let is_flush = self.config.ambient_pill_placement
+            == crate::storage::AmbientPillPlacement::Flush;
+        let edge_gap = if is_flush { 0.0_f32 } else { 10.0_f32 };
+        let base_len_rest = if is_flush { 164.0_f32 } else { 154.0_f32 };
+        let base_thick_rest = if is_flush { 11.0_f32 } else { 12.0_f32 };
+
+        // Tight hover test matching the pill itself so hover smoothly widens/lifts the glass capsule!
+        let probe_rect = match self.dock_edge {
+            DockEdge::Bottom => Rect::from_center_size(
+                Pos2::new(vp_w * 0.5, vp_h - edge_gap - base_thick_rest * 0.5),
+                Vec2::new(base_len_rest + 16.0, base_thick_rest + 14.0),
+            ),
+            DockEdge::Left => Rect::from_center_size(
+                Pos2::new(edge_gap + base_thick_rest * 0.5, vp_h * 0.5),
+                Vec2::new(base_thick_rest + 14.0, base_len_rest + 16.0),
+            ),
+            DockEdge::Right => Rect::from_center_size(
+                Pos2::new(vp_w - edge_gap - base_thick_rest * 0.5, vp_h * 0.5),
+                Vec2::new(base_thick_rest + 14.0, base_len_rest + 16.0),
+            ),
+        };
+        let local_ptr = ui.input(|i| i.pointer.hover_pos()).or_else(|| {
+            self.cursor_local
+                .lock()
+                .ok()
+                .and_then(|c| *c)
+                .map(|p| Pos2::new(p[0], p[1]))
+        });
+        let ptr_hov = local_ptr.map(|p| probe_rect.contains(p)).unwrap_or(false);
+        let target_h = if ptr_hov { 1.0_f32 } else { 0.0_f32 };
+        let h_diff = target_h - self.ambient_hover_t;
+        let animating_hover = h_diff.abs() > 0.008;
+        if animating_hover {
+            self.ambient_hover_t = (self.ambient_hover_t + h_diff * 0.24).clamp(0.0, 1.0);
+        } else {
+            self.ambient_hover_t = target_h;
+        }
+        let ht_ease = self.ambient_hover_t;
+
+        let base_len = (base_len_rest + 26.0 * ht_ease) * (0.76 + 0.24 * reveal);
+        let base_thick = (base_thick_rest + 2.5 * ht_ease) * (0.82 + 0.18 * reveal);
+        let slide_off = (1.0 - reveal) * 6.0;
         let pill = match self.dock_edge {
             DockEdge::Bottom => Rect::from_center_size(
-                Pos2::new(vp_w * 0.5, vp_h - edge_gap - base_thick * 0.5),
+                Pos2::new(vp_w * 0.5, vp_h - edge_gap - base_thick * 0.5 + slide_off),
                 Vec2::new(base_len, base_thick),
             ),
             DockEdge::Left => Rect::from_center_size(
-                Pos2::new(edge_gap + base_thick * 0.5, vp_h * 0.5),
+                Pos2::new(edge_gap + base_thick * 0.5 - slide_off, vp_h * 0.5),
                 Vec2::new(base_thick, base_len),
             ),
             DockEdge::Right => Rect::from_center_size(
-                Pos2::new(vp_w - edge_gap - base_thick * 0.5, vp_h * 0.5),
+                Pos2::new(vp_w - edge_gap - base_thick * 0.5 + slide_off, vp_h * 0.5),
                 Vec2::new(base_thick, base_len),
             ),
         };
-        let painter = ui.painter();
-        let radius_f = base_thick * 0.5;
-        let radius = radius_f.ceil() as u8;
+
+        let theme = self.config.glass_theme;
+        let ap = &self.config.appearance;
+        let is_light = theme == GlassTheme::Frost;
+        let tint_rgb = crate::storage::parse_hex_rgb(&ap.glass_tint_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or_else(|| theme.rgb(self.config.glass_custom_hue));
+        let accent_rgb_base = crate::storage::parse_hex_rgb(&ap.accent_hex)
+            .map(|[r, g, b]| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+            .unwrap_or_else(|| {
+                if theme == GlassTheme::Frost {
+                    [0.145, 0.388, 0.922]
+                } else if theme == GlassTheme::Adaptive {
+                    [0.48, 0.72, 0.98]
+                } else {
+                    theme.rgb(self.config.glass_custom_hue)
+                }
+            });
+        let tint_amount = match theme {
+            GlassTheme::Adaptive if ap.glass_tint_hex.trim().is_empty() => self.config.glass_tint * 0.25,
+            t if t.is_flowing() => self.config.glass_tint.max(0.48),
+            _ => self.config.glass_tint,
+        };
         let t = self.app_start.elapsed().as_secs_f32();
-        let (col_a, col_b, use_custom) =
+        let (audio_col_a, audio_col_b, audio_custom_pal) =
             self.config.audio_color_mode.palette_rgb(&self.config.audio_color_custom_hex);
 
-        let hue_col = |u: f32, a: u8| -> Color32 {
-            if use_custom {
-                let mix_t = (u * 0.85 + 0.15 * (t * 1.15 - snap.balance * 1.2).sin() * 0.5 + 0.075).clamp(0.0, 1.0);
-                let r = ((col_a[0] + (col_b[0] - col_a[0]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
-                let g = ((col_a[1] + (col_b[1] - col_a[1]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
-                let b = ((col_a[2] + (col_b[2] - col_a[2]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
-                Color32::from_rgba_unmultiplied(r, g, b, a)
+        // Theme-matched accent helper (follows active deck theme & flowing palettes!)
+        let theme_col = |u: f32, a: f32| -> Color32 {
+            let af = (a * reveal).clamp(0.0, 255.0) as u8;
+            if audio_custom_pal && energy > 0.015 {
+                let mix_t = (u * 0.80 + 0.20 * (t * 0.95 - snap.balance * 1.1).sin() * 0.5 + 0.10).clamp(0.0, 1.0);
+                let r = ((audio_col_a[0] + (audio_col_b[0] - audio_col_a[0]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
+                let g = ((audio_col_a[1] + (audio_col_b[1] - audio_col_a[1]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
+                let b = ((audio_col_a[2] + (audio_col_b[2] - audio_col_a[2]) * mix_t) * 255.0).clamp(0.0, 255.0) as u8;
+                Color32::from_rgba_unmultiplied(r, g, b, af)
+            } else if theme.is_flowing() {
+                let (c1, c2, c3) = match theme {
+                    GlassTheme::Aurora => ([0.14_f32, 0.88, 0.78], [0.36, 0.56, 1.00], [0.82, 0.38, 0.98]),
+                    GlassTheme::Nebula => ([0.58, 0.24, 0.98], [0.94, 0.30, 0.70], [0.24, 0.62, 1.00]),
+                    GlassTheme::Sunset => ([1.00, 0.48, 0.26], [0.96, 0.28, 0.52], [0.58, 0.26, 0.86]),
+                    GlassTheme::Oceanic => ([0.06, 0.66, 0.92], [0.14, 0.86, 0.74], [0.20, 0.38, 0.90]),
+                    _ => ([0.98, 0.54, 0.74], [0.74, 0.56, 0.98], [1.00, 0.70, 0.62]),
+                };
+                let ph = u * 3.4 + t * 0.85;
+                let w1 = 0.5 + 0.5 * ph.sin();
+                let w2 = 0.5 + 0.5 * (ph + 2.094).sin();
+                let w3 = 0.5 + 0.5 * (ph + 4.188).sin();
+                let s = (w1 + w2 + w3).max(0.001);
+                let r = (((c1[0] * w1 + c2[0] * w2 + c3[0] * w3) / s) * 255.0).clamp(0.0, 255.0) as u8;
+                let g = (((c1[1] * w1 + c2[1] * w2 + c3[1] * w3) / s) * 255.0).clamp(0.0, 255.0) as u8;
+                let b = (((c1[2] * w1 + c2[2] * w2 + c3[2] * w3) / s) * 255.0).clamp(0.0, 255.0) as u8;
+                Color32::from_rgba_unmultiplied(r, g, b, af)
             } else {
-                let ht = (u * 0.62 + t * 0.16 - snap.balance * 0.15).fract();
-                let r = ((0.38 + 0.44 * (std::f32::consts::TAU * (ht + 0.05)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
-                let g = ((0.56 + 0.36 * (std::f32::consts::TAU * (ht + 0.34)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
-                let b = ((0.94 + 0.06 * (std::f32::consts::TAU * (ht + 0.68)).cos()) * 255.0).clamp(0.0, 255.0) as u8;
-                Color32::from_rgba_unmultiplied(r, g, b, a)
+                Color32::from_rgba_unmultiplied(
+                    (accent_rgb_base[0] * 255.0).clamp(0.0, 255.0) as u8,
+                    (accent_rgb_base[1] * 255.0).clamp(0.0, 255.0) as u8,
+                    (accent_rgb_base[2] * 255.0).clamp(0.0, 255.0) as u8,
+                    af,
+                )
             }
         };
 
-        // Grounded soft obsidian drop shadow
-        painter.rect_filled(
-            pill.expand(3.0).translate(Vec2::new(0.0, 1.5)),
-            CornerRadius::same(radius.saturating_add(3)),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-        );
-
-        // Smooth capsule-shaped reactive outer halo kissing the obsidian pill
-        if energy > 0.01 {
-            for (expand, a_mul) in [(9.0_f32, 0.10_f32), (5.2, 0.20), (2.4, 0.34)] {
-                let a = (a_mul * energy * 255.0).clamp(0.0, 145.0) as u8;
-                painter.rect_filled(
-                    pill.expand(expand),
-                    CornerRadius::same((radius_f + expand).ceil() as u8),
-                    hue_col(0.35 + expand * 0.025, a),
-                );
-            }
+        // 1. REAL GLSL 330 Liquid Glass SDF shader (matches the dock's exact glass & theme!)
+        let has_shader = self
+            .glass_renderer
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        let radius_f = (base_thick * 0.5).min(pill.width().min(pill.height()) * 0.50);
+        let radius = radius_f.ceil() as u8;
+        if has_shader {
+            let (cursor_local, cursor_active) = match local_ptr {
+                Some(p) if pill.expand(22.0).contains(p) => ([p.x, p.y], 1.0),
+                Some(p) => ([p.x, p.y], 0.0),
+                None => ([pill.center().x, pill.center().y], 0.0),
+            };
+            let backdrop_subrect = {
+                let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+                match (
+                    window_rect_physical(hwnd),
+                    self.backdrop_slot.lock().ok().and_then(|g| {
+                        g.as_ref().map(|f| (f.screen_x, f.screen_y, f.screen_w, f.screen_h))
+                    }),
+                ) {
+                    (Some(wrc), Some((bx, by, bw, bh))) if bw > 0 && bh > 0 => {
+                        let win_w = (wrc.2 - wrc.0).max(1) as f32;
+                        let win_h = (wrc.3 - wrc.1).max(1) as f32;
+                        let sx = win_w / vp_w.max(1.0);
+                        let sy = win_h / vp_h.max(1.0);
+                        let p_l = wrc.0 + (pill.min.x * sx).floor() as i32;
+                        let p_t = wrc.1 + (pill.min.y * sy).floor() as i32;
+                        let p_r = wrc.0 + (pill.max.x * sx).ceil() as i32;
+                        let p_b = wrc.1 + (pill.max.y * sy).ceil() as i32;
+                        if p_l >= bx && p_t >= by && p_r <= bx + bw && p_b <= by + bh {
+                            [
+                                (wrc.0 - bx) as f32 / bw as f32,
+                                (wrc.1 - by) as f32 / bh as f32,
+                                win_w / bw as f32,
+                                win_h / bh as f32,
+                            ]
+                        } else {
+                            [-1.0, -1.0, 0.0, 0.0]
+                        }
+                    }
+                    _ => [-1.0, -1.0, 0.0, 0.0],
+                }
+            };
+            let uniforms = GlassUniforms {
+                rect: pill,
+                radius: radius_f,
+                opacity: (reveal * ap.glass_opacity.clamp(0.45, 1.0)).clamp(0.0, 1.0),
+                time: t,
+                cursor_local,
+                cursor_active,
+                accent_rgb: accent_rgb_base,
+                accent_strength: (0.12 + 0.35 * ht_ease + 0.55 * energy)
+                    * ap.rim_glow_intensity.clamp(0.2, 2.0),
+                ripple_origin: [pill.center().x, pill.center().y],
+                ripple_progress: 0.0,
+                snapped_center: 0.0,
+                backdrop_subrect,
+                tint_rgb,
+                tint_amount,
+                frost: self.config.glass_frost,
+                is_light: if is_light { 1.0 } else { 0.0 },
+                aurora: theme.flow_mode(),
+                acrylic: if self.config.native_dwm_backdrop { 1.0 } else { 0.0 },
+                eco_mode: if self.game_mode_active { 1.0 } else { 0.0 },
+                audio_level: level,
+                audio_beat: beat,
+                audio_balance: snap.balance,
+                audio_color_a: audio_col_a,
+                audio_color_b: audio_col_b,
+                audio_custom_palette: if audio_custom_pal { 1.0 } else { 0.0 },
+            };
+            let renderer = Arc::clone(&self.glass_renderer);
+            let backdrop = Arc::clone(&self.backdrop_slot);
+            ui.painter().add(PaintCallback {
+                rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(vp_w, vp_h)),
+                callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                    if let Ok(mut guard) = renderer.lock() {
+                        if let Some(ref mut r) = *guard {
+                            r.paint(painter.gl(), &info, &uniforms, &backdrop);
+                        }
+                    }
+                })),
+            });
+        } else {
+            let fill = if is_light {
+                Color32::from_rgba_unmultiplied(156, 170, 190, (214.0 * reveal) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(
+                    (tint_rgb[0] * 140.0 + 10.0).clamp(0.0, 255.0) as u8,
+                    (tint_rgb[1] * 140.0 + 12.0).clamp(0.0, 255.0) as u8,
+                    (tint_rgb[2] * 140.0 + 20.0).clamp(0.0, 255.0) as u8,
+                    (224.0 * reveal) as u8,
+                )
+            };
+            ui.painter().rect_filled(pill, CornerRadius::same(radius), fill);
         }
 
-        // Matte cool-black obsidian core body (pure lightweight 2D — zero wasted GLSL pass!)
-        painter.rect_filled(
-            pill,
-            CornerRadius::same(radius),
-            Color32::from_rgba_unmultiplied(7, 9, 14, 240),
-        );
-        // Subtle top-half smoked bevel sheen for crisp hardware depth on dark & light wallpapers
-        let inner_sheen = if vertical {
-            Rect::from_min_max(
-                Pos2::new(pill.min.x + 1.0, pill.min.y + 3.0),
-                Pos2::new(pill.center().x, pill.max.y - 3.0),
-            )
-        } else {
-            Rect::from_min_max(
-                Pos2::new(pill.min.x + 4.0, pill.min.y + 1.0),
-                Pos2::new(pill.max.x - 4.0, pill.center().y),
-            )
-        };
-        painter.rect_filled(
-            inner_sheen,
-            CornerRadius::same((radius_f * 0.5).max(1.0).round() as u8),
-            Color32::from_rgba_unmultiplied(180, 198, 228, 20),
-        );
-
-        // Aesthetic "Aurora Heartbeat" optical core inside the obsidian pill:
-        // Twin glowing comet waves travel smoothly from the center out toward the rounded tips
-        // on every kick, resting over a silky dual-color stereo horizon shimmer.
+        // 2. Calm interior indicator: subtle theme-tinted filament at rest, smooth comet shimmer on beat
+        let painter = ui.painter();
+        let max_span = (if vertical { pill.height() } else { pill.width() } - 22.0).max(16.0);
         if energy > 0.015 {
-            let max_span = if vertical { pill.height() } else { pill.width() } - 16.0;
-            let beat_c = beat.clamp(0.0, 1.25);
-            let comet_pos = (beat_c.min(1.0)).clamp(0.0, 1.0); // 0=center, 1=tips
-            let travel_u = (1.0 - comet_pos * 0.88).clamp(0.08, 1.0);
             let segs = 28usize;
+            let beat_c = beat.clamp(0.0, 1.2);
+            let travel_u = (1.0 - beat_c.min(1.0) * 0.85).clamp(0.10, 1.0);
             for i in 0..segs {
                 let u = (i as f32 + 0.5) / segs as f32;
-                let dist_center = (u * 2.0 - 1.0).abs(); // 0=center, 1=tips
+                let dc = (u * 2.0 - 1.0).abs();
                 let stereo = (left_e * (1.0 - u) + right_e * u).min(1.0);
-                // Ambient breathing bed
-                let bed = (0.18 + 0.42 * stereo) * (1.0 - dist_center * 0.65);
-                // Twin kick comet crests traveling symmetrically outward from center
-                let cd = (dist_center - travel_u) * 3.8;
-                let comet = (-cd * cd).exp() * beat_c;
-                // Center heartbeat flare on initial hit
-                let core = (-(dist_center * 4.5).powi(2)).exp() * (beat_c * 0.85 + level.min(1.0) * 0.25);
-                let lum = (bed + comet * 1.15 + core * 0.55).clamp(0.0, 1.45);
-                let thick = (1.4 + lum * 2.2).clamp(1.4, base_thick - 3.0);
-                let base_c = hue_col(u, (lum * 210.0).clamp(0.0, 255.0) as u8);
-                // Mix subtle white-hot core highlight into the crest
-                let white_mix = (comet * 0.55 + core * 0.30).clamp(0.0, 0.72);
-                let col = Color32::from_rgba_unmultiplied(
-                    (base_c.r() as f32 + (255.0 - base_c.r() as f32) * white_mix) as u8,
-                    (base_c.g() as f32 + (255.0 - base_c.g() as f32) * white_mix) as u8,
-                    (base_c.b() as f32 + (255.0 - base_c.b() as f32) * white_mix) as u8,
-                    base_c.a(),
-                );
+                let bed = (0.18 + 0.36 * stereo) * (1.0 - dc * 0.68);
+                let cd = (dc - travel_u) * 3.8;
+                let comet = (-cd * cd).exp() * beat_c * 0.95;
+                let lum = (bed + comet).clamp(0.0, 1.3);
+                let thick = (1.5 + lum * 1.9).clamp(1.5, base_thick - 4.0);
+                let col = theme_col(u, lum * if is_light { 165.0 } else { 190.0 });
                 let sr = if vertical {
-                    let y0 = pill.min.y + 8.0 + (i as f32 / segs as f32) * max_span;
-                    let y1 = pill.min.y + 8.0 + ((i + 1) as f32 / segs as f32) * max_span;
-                    Rect::from_min_max(
-                        Pos2::new(pill.center().x - thick * 0.5, y0),
-                        Pos2::new(pill.center().x + thick * 0.5, y1 + 0.6),
-                    )
+                    let y0 = pill.min.y + 11.0 + (i as f32 / segs as f32) * max_span;
+                    let y1 = pill.min.y + 11.0 + ((i + 1) as f32 / segs as f32) * max_span;
+                    Rect::from_min_max(Pos2::new(pill.center().x - thick * 0.5, y0), Pos2::new(pill.center().x + thick * 0.5, y1 + 0.5))
                 } else {
-                    let x0 = pill.min.x + 8.0 + (i as f32 / segs as f32) * max_span;
-                    let x1 = pill.min.x + 8.0 + ((i + 1) as f32 / segs as f32) * max_span;
-                    Rect::from_min_max(
-                        Pos2::new(x0, pill.center().y - thick * 0.5),
-                        Pos2::new(x1 + 0.6, pill.center().y + thick * 0.5),
-                    )
+                    let x0 = pill.min.x + 11.0 + (i as f32 / segs as f32) * max_span;
+                    let x1 = pill.min.x + 11.0 + ((i + 1) as f32 / segs as f32) * max_span;
+                    Rect::from_min_max(Pos2::new(x0, pill.center().y - thick * 0.5), Pos2::new(x1 + 0.5, pill.center().y + thick * 0.5))
                 };
                 painter.rect_filled(sr, CornerRadius::same(1), col);
             }
-            // Twin crisp white-hot star-glint orbs riding each comet wave peak
-            let orb_offset = travel_u * (max_span * 0.5);
-            let orb_r = (1.6 + beat_c * 1.4).clamp(1.6, 3.2);
-            let orb_a = (beat_c * 235.0).clamp(0.0, 240.0) as u8;
-            if orb_a > 24 {
-                let (p1, p2) = if vertical {
-                    (
-                        Pos2::new(pill.center().x, pill.center().y - orb_offset),
-                        Pos2::new(pill.center().x, pill.center().y + orb_offset),
-                    )
-                } else {
-                    (
-                        Pos2::new(pill.center().x - orb_offset, pill.center().y),
-                        Pos2::new(pill.center().x + orb_offset, pill.center().y),
-                    )
-                };
-                painter.circle_filled(p1, orb_r + 1.8, hue_col(0.22, orb_a / 3));
-                painter.circle_filled(p2, orb_r + 1.8, hue_col(0.78, orb_a / 3));
-                painter.circle_filled(p1, orb_r * 0.85, Color32::from_rgba_unmultiplied(245, 250, 255, orb_a));
-                painter.circle_filled(p2, orb_r * 0.85, Color32::from_rgba_unmultiplied(245, 250, 255, orb_a));
-            }
         } else {
-            // Stealth obsidian resting glint dash
-            let glint = if vertical {
-                Rect::from_center_size(pill.center(), Vec2::new(1.8, 22.0))
+            // Ultra-calm slim glass handle line inside the pill (softens & widens on hover)
+            let idle_span = max_span * (0.28 + 0.24 * ht_ease);
+            let idle_a = if is_light {
+                56.0 + 78.0 * ht_ease
             } else {
-                Rect::from_center_size(pill.center(), Vec2::new(26.0, 1.8))
+                52.0 + 92.0 * ht_ease
             };
-            painter.rect_filled(
-                glint,
-                CornerRadius::same(1),
-                Color32::from_rgba_unmultiplied(156, 174, 204, 88),
-            );
+            let idle_segs = 12usize;
+            for i in 0..idle_segs {
+                let u = (i as f32 + 0.5) / idle_segs as f32;
+                let dc = (u * 2.0 - 1.0).abs();
+                let fade = (1.0 - dc * dc).clamp(0.0, 1.0);
+                let col = if is_light && !theme.is_flowing() {
+                    Color32::from_rgba_unmultiplied(15, 23, 42, (idle_a * fade * reveal) as u8)
+                } else {
+                    theme_col(u, idle_a * fade)
+                };
+                let sr = if vertical {
+                    let y0 = pill.center().y - idle_span * 0.5 + (i as f32 / idle_segs as f32) * idle_span;
+                    let y1 = pill.center().y - idle_span * 0.5 + ((i + 1) as f32 / idle_segs as f32) * idle_span;
+                    Rect::from_min_max(Pos2::new(pill.center().x - 0.9, y0), Pos2::new(pill.center().x + 0.9, y1 + 0.5))
+                } else {
+                    let x0 = pill.center().x - idle_span * 0.5 + (i as f32 / idle_segs as f32) * idle_span;
+                    let x1 = pill.center().x - idle_span * 0.5 + ((i + 1) as f32 / idle_segs as f32) * idle_span;
+                    Rect::from_min_max(Pos2::new(x0, pill.center().y - 0.9), Pos2::new(x1 + 0.5, pill.center().y + 0.9))
+                };
+                painter.rect_filled(sr, CornerRadius::same(1), col);
+            }
         }
 
-        // Razor-thin graphite/steel rim (shifts into prism color smoothly on beats)
-        let rim_col = if energy > 0.02 {
-            hue_col(0.45, (115.0 + 110.0 * energy).clamp(0.0, 235.0) as u8)
-        } else {
-            Color32::from_rgba_unmultiplied(172, 188, 214, 78)
-        };
-        painter.rect_stroke(
-            pill,
-            CornerRadius::same(radius),
-            Stroke::new(1.0_f32, rim_col),
-            StrokeKind::Inside,
-        );
-
-        let hit_rect = pill.expand(12.0);
+        let hit_rect = pill.expand(6.0);
         let resp = ui.interact(hit_rect, ui.id().with("ambient_edge_pill"), Sense::click());
-        (pill, resp.clicked())
+        (pill, resp.clicked(), animating_reveal || animating_hover || energy > 0.015)
     }
 
     pub(crate) fn paint_glass_pill_shader(
@@ -627,9 +710,9 @@ impl PrismDeckApp {
         if self.open_anim_start.elapsed().as_secs_f32() < 0.85 {
             needs_anim = true;
         }
-        // Throttle Aurora shimmer to ~8 fps instead of spinning 60 fps forever (~8x less GPU!)
-        if self.config.glass_theme == GlassTheme::Aurora && self.is_open && self.opacity > 0.02 {
-            ctx.request_repaint_after(Duration::from_millis(125));
+        // Smooth ~16 fps shimmer for all flowing multi-color liquid themes (Aurora/Nebula/Sunset/Oceanic/Sakura)
+        if self.config.glass_theme.is_flowing() && self.is_open && self.opacity > 0.02 {
+            ctx.request_repaint_after(Duration::from_millis(62));
         }
 
         let games = self.visible_games();
@@ -901,15 +984,17 @@ impl PrismDeckApp {
         let mut slot_index: usize = 0;
         let mut reorder_slots: Vec<(String, EntryCategory, f32, f32)> = Vec::new();
 
+        // Tight clip inset right behind the frosted scroll chevron capsules (eliminates the dead empty cap gap!)
+        let clip_inset = 22.0;
         let clip_rect = if vertical {
             Rect::from_min_max(
-                Pos2::new(0.0, pill.min.y + side_pad - 4.0),
-                Pos2::new(self.vp_size().0, pill.max.y - side_pad + 4.0),
+                Pos2::new(0.0, pill.min.y + clip_inset),
+                Pos2::new(self.vp_size().0, pill.max.y - clip_inset),
             )
         } else {
             Rect::from_min_max(
-                Pos2::new(pill.min.x + side_pad - 4.0, 0.0),
-                Pos2::new(pill.max.x - side_pad + 4.0, self.vp_size().1),
+                Pos2::new(pill.min.x + clip_inset, 0.0),
+                Pos2::new(pill.max.x - clip_inset, self.vp_size().1),
             )
         };
         let _clip_guard_used = max_scroll > 1.0;
@@ -1183,98 +1268,60 @@ impl PrismDeckApp {
             ui.painter().circle_filled(dot_pos, 2.2, core_col);
         }
 
-        // Soft obsidian overflow fade strictly bounded inside the rounded pill corner chord
-        // (never pokes out as sharp blue rectangles past the dock's rounded ends!).
-        let eff_corner_r = self
-            .config
-            .appearance
-            .dock_corner_radius
-            .clamp(10.0, 38.0)
-            .min(visual_pill.width().min(visual_pill.height()) * 0.48);
-        if vertical && max_scroll > 1.0 && menu_open {
-            let fade_h = 34.0;
-            let bands = 12usize;
-            let show_top = self.scroll_offset > 2.0;
-            let show_bot = self.scroll_offset < max_scroll - 2.0;
-            if show_bot {
-                let y_end = visual_pill.max.y - 1.5;
-                for i in 0..bands {
-                    let t0 = i as f32 / bands as f32;
-                    let t1 = (i + 1) as f32 / bands as f32;
-                    let y_a = y_end - fade_h * (1.0 - t0);
-                    let y_b = y_end - fade_h * (1.0 - t1);
-                    let dist = (visual_pill.max.y - y_b).max(0.0);
-                    let inset = pill_corner_chord_inset(dist, eff_corner_r) + 1.5;
-                    let x_a = visual_pill.min.x + inset;
-                    let x_b = visual_pill.max.x - inset;
-                    if x_b > x_a {
-                        let a = (t1 * t1 * 150.0 * self.opacity).round() as u8;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(Pos2::new(x_a, y_a), Pos2::new(x_b, y_b)),
-                            CornerRadius::ZERO,
-                            Color32::from_rgba_unmultiplied(8, 10, 16, a),
-                        );
-                    }
-                }
-            }
-            if show_top {
-                let y_start = visual_pill.min.y + 1.5;
-                for i in 0..bands {
-                    let t0 = i as f32 / bands as f32;
-                    let t1 = (i + 1) as f32 / bands as f32;
-                    let y_a = y_start + fade_h * t0;
-                    let y_b = y_start + fade_h * t1;
-                    let dist = (y_a - visual_pill.min.y).max(0.0);
-                    let inset = pill_corner_chord_inset(dist, eff_corner_r) + 1.5;
-                    let x_a = visual_pill.min.x + inset;
-                    let x_b = visual_pill.max.x - inset;
-                    if x_b > x_a {
-                        let a = ((1.0 - t0) * (1.0 - t0) * 150.0 * self.opacity).round() as u8;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(Pos2::new(x_a, y_a), Pos2::new(x_b, y_b)),
-                            CornerRadius::ZERO,
-                            Color32::from_rgba_unmultiplied(8, 10, 16, a),
-                        );
-                    }
-                }
-            }
-        }
+        // Overflow uses crisp `<` / `>` chevrons + `clip_rect` directly — never paint dark
+        // stair-stepped `CornerRadius::ZERO` bands over the subpixel GLSL rounded caps!
+        let _ = (
+            self.config.appearance.dock_corner_radius,
+            vertical,
+            visual_pill,
+        );
 
-        // Tactile clickable scroll chevrons when library overflows!
+        // Sleek frosted glass scroll chevron capsules tightly framing the clip seam (zero dead empty gap!)
         if max_scroll > 1.0 && !menu_open {
             let can_prev = self.scroll_offset > 2.0;
             let can_next = self.scroll_offset < max_scroll - 2.0;
-            let (prev_pos, next_pos) = if vertical {
+            let (prev_pos, next_pos, cap_sz) = if vertical {
                 (
-                    Pos2::new(visual_pill.center().x, visual_pill.min.y + 13.0),
-                    Pos2::new(visual_pill.center().x, visual_pill.max.y - 13.0),
+                    Pos2::new(visual_pill.center().x, visual_pill.min.y + 16.0),
+                    Pos2::new(visual_pill.center().x, visual_pill.max.y - 16.0),
+                    Vec2::new(34.0, 20.0),
                 )
             } else {
                 (
-                    Pos2::new(visual_pill.min.x + 13.0, visual_pill.center().y),
-                    Pos2::new(visual_pill.max.x - 13.0, visual_pill.center().y),
+                    Pos2::new(visual_pill.min.x + 16.0, visual_pill.center().y),
+                    Pos2::new(visual_pill.max.x - 16.0, visual_pill.center().y),
+                    Vec2::new(20.0, 36.0),
                 )
             };
-            let prev_r = Rect::from_center_size(prev_pos, Vec2::splat(22.0));
-            let next_r = Rect::from_center_size(next_pos, Vec2::splat(22.0));
-            let prev_resp = ui.interact(prev_r, ui.id().with("scroll_prev"), Sense::click());
-            let next_resp = ui.interact(next_r, ui.id().with("scroll_next"), Sense::click());
-            let prev_a = if can_prev { if prev_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
-            let next_a = if can_next { if next_resp.hovered() { 235.0 } else { 155.0 } } else { 42.0 };
-            draw_scroll_chevron(
-                ui.painter(),
-                prev_pos,
-                vertical,
-                true,
-                Color32::from_rgba_unmultiplied(232, 242, 255, (prev_a * self.opacity) as u8),
-            );
-            draw_scroll_chevron(
-                ui.painter(),
-                next_pos,
-                vertical,
-                false,
-                Color32::from_rgba_unmultiplied(232, 242, 255, (next_a * self.opacity) as u8),
-            );
+            let prev_r = Rect::from_center_size(prev_pos, cap_sz);
+            let next_r = Rect::from_center_size(next_pos, cap_sz);
+            let prev_resp = ui.interact(prev_r.expand(3.0), ui.id().with("scroll_prev"), Sense::click());
+            let next_resp = ui.interact(next_r.expand(3.0), ui.id().with("scroll_next"), Sense::click());
+            let draw_cap = |painter: &egui::Painter, r: Rect, pos: Pos2, is_prev: bool, enabled: bool, hov: bool| {
+                let fill_a = if enabled { if hov { 188.0 } else { 132.0 } } else { 64.0 };
+                let rim_a = if enabled { if hov { 132.0 } else { 62.0 } } else { 26.0 };
+                let arrow_a = if enabled { if hov { 248.0 } else { 205.0 } } else { 58.0 };
+                painter.rect_filled(
+                    r,
+                    CornerRadius::same(10),
+                    Color32::from_rgba_unmultiplied(14, 19, 30, (fill_a * self.opacity) as u8),
+                );
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(10),
+                    Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(210, 228, 255, (rim_a * self.opacity) as u8)),
+                    StrokeKind::Inside,
+                );
+                draw_scroll_chevron(
+                    painter,
+                    pos,
+                    vertical,
+                    is_prev,
+                    Color32::from_rgba_unmultiplied(238, 246, 255, (arrow_a * self.opacity) as u8),
+                );
+            };
+            draw_cap(ui.painter(), prev_r, prev_pos, true, can_prev, prev_resp.hovered());
+            draw_cap(ui.painter(), next_r, next_pos, false, can_next, next_resp.hovered());
             if prev_resp.clicked() && can_prev {
                 self.scroll_target = (self.scroll_target - icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
@@ -1282,54 +1329,6 @@ impl PrismDeckApp {
             if next_resp.clicked() && can_next {
                 self.scroll_target = (self.scroll_target + icon_step * 2.0).clamp(0.0, max_scroll);
                 needs_anim = true;
-            }
-
-            // Soft horizontal edge fade strictly bounded by the exact rounded corner curve
-            if !vertical {
-                let fade_w = 26.0;
-                let bands = 12usize;
-                if can_prev {
-                    let x_start = visual_pill.min.x + 1.5;
-                    for i in 0..bands {
-                        let t0 = i as f32 / bands as f32;
-                        let t1 = (i + 1) as f32 / bands as f32;
-                        let x_a = x_start + fade_w * t0;
-                        let x_b = x_start + fade_w * t1;
-                        let dist = (x_a - visual_pill.min.x).max(0.0);
-                        let inset = pill_corner_chord_inset(dist, eff_corner_r) + 1.5;
-                        let y_a = visual_pill.min.y + inset;
-                        let y_b = visual_pill.max.y - inset;
-                        if y_b > y_a {
-                            let a = ((1.0 - t0) * (1.0 - t0) * 118.0 * self.opacity).round() as u8;
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(Pos2::new(x_a, y_a), Pos2::new(x_b, y_b)),
-                                CornerRadius::ZERO,
-                                Color32::from_rgba_unmultiplied(8, 10, 16, a),
-                            );
-                        }
-                    }
-                }
-                if can_next {
-                    let x_end = visual_pill.max.x - 1.5;
-                    for i in 0..bands {
-                        let t0 = i as f32 / bands as f32;
-                        let t1 = (i + 1) as f32 / bands as f32;
-                        let x_a = x_end - fade_w * (1.0 - t0);
-                        let x_b = x_end - fade_w * (1.0 - t1);
-                        let dist = (visual_pill.max.x - x_b).max(0.0);
-                        let inset = pill_corner_chord_inset(dist, eff_corner_r) + 1.5;
-                        let y_a = visual_pill.min.y + inset;
-                        let y_b = visual_pill.max.y - inset;
-                        if y_b > y_a {
-                            let a = (t1 * t1 * 118.0 * self.opacity).round() as u8;
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(Pos2::new(x_a, y_a), Pos2::new(x_b, y_b)),
-                                CornerRadius::ZERO,
-                                Color32::from_rgba_unmultiplied(8, 10, 16, a),
-                            );
-                        }
-                    }
-                }
             }
         }
 
@@ -1407,6 +1406,21 @@ impl PrismDeckApp {
                 });
             }
             ctx.request_repaint();
+        }
+
+        // Optional pixel companion cat (`Mochi`) perched along the top rim of the dock
+        if self.is_open && self.opacity > 0.25 && self.config.show_companion && !vertical {
+            let [ar, ag, ab] = crate::storage::parse_hex_rgb(&self.config.appearance.accent_hex)
+                .unwrap_or([56, 189, 248]);
+            crate::ui::quick_hub::draw_pixel_companion(
+                ui.painter(),
+                visual_pill,
+                self.app_start.elapsed().as_secs_f32(),
+                local_ptr,
+                Color32::from_rgb(ar, ag, ab),
+                self.opacity,
+            );
+            needs_anim = true;
         }
 
         needs_anim
@@ -1809,9 +1823,78 @@ impl PrismDeckApp {
         }
 
         if s > 1.04 || is_roulette_pick {
-            let glow_a = (((s - 1.0) / 0.36).clamp(0.0, 1.0) * 95.0 * self.opacity) as u8;
-            let accent = Color32::from_rgba_unmultiplied(entry.accent_rgb[0], entry.accent_rgb[1], entry.accent_rgb[2], glow_a);
-            painter.circle_filled(icon_rect.center(), size * 0.58, accent);
+            let t = ((s - 1.0) / 0.36).clamp(0.0, 1.0);
+            let er = entry.accent_rgb[0];
+            let eg = entry.accent_rgb[1];
+            let eb = entry.accent_rgb[2];
+            let c = icon_rect.center();
+            let draw_bar = |painter: &egui::Painter| {
+                let bar_w = size * (0.38 + 0.24 * t);
+                let bar_y = icon_rect.bottom() + 4.0;
+                let halo_r = Rect::from_center_size(Pos2::new(c.x, bar_y), Vec2::new(bar_w + 8.0, 5.2));
+                painter.rect_filled(
+                    halo_r,
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(er, eg, eb, (t * 62.0 * self.opacity).min(72.0) as u8),
+                );
+                let bar_r = Rect::from_center_size(Pos2::new(c.x, bar_y), Vec2::new(bar_w, 2.4));
+                painter.rect_filled(
+                    bar_r,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(
+                        (er as u16 + 70).min(255) as u8,
+                        (eg as u16 + 70).min(255) as u8,
+                        (eb as u16 + 70).min(255) as u8,
+                        (t * 215.0 * self.opacity).min(230.0) as u8,
+                    ),
+                );
+            };
+            let draw_frame = |painter: &egui::Painter| {
+                let fr = icon_rect.expand(4.0);
+                painter.rect_filled(
+                    fr,
+                    CornerRadius::same(12),
+                    Color32::from_rgba_unmultiplied(er, eg, eb, (t * 44.0 * self.opacity).min(56.0) as u8),
+                );
+                painter.rect_stroke(
+                    fr,
+                    CornerRadius::same(12),
+                    Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(er, eg, eb, (t * 175.0 * self.opacity).min(195.0) as u8)),
+                    StrokeKind::Inside,
+                );
+                painter.line_segment(
+                    [Pos2::new(fr.left() + 8.0, fr.top() + 1.0), Pos2::new(fr.right() - 8.0, fr.top() + 1.0)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, (t * 145.0 * self.opacity).min(165.0) as u8)),
+                );
+            };
+            match self.config.icon_hover_effect {
+                crate::storage::IconHoverEffect::Bar => {
+                    draw_bar(painter);
+                }
+                crate::storage::IconHoverEffect::Glow => {
+                    let glow_a = (t * 92.0 * self.opacity).min(108.0) as u8;
+                    painter.circle_filled(c, size * 0.56, Color32::from_rgba_unmultiplied(er, eg, eb, glow_a));
+                }
+                crate::storage::IconHoverEffect::Ring => {
+                    painter.circle_stroke(
+                        c,
+                        size * 0.56,
+                        Stroke::new(4.2_f32, Color32::from_rgba_unmultiplied(er, eg, eb, (t * 48.0 * self.opacity).min(60.0) as u8)),
+                    );
+                    painter.circle_stroke(
+                        c,
+                        size * 0.56,
+                        Stroke::new(1.6_f32, Color32::from_rgba_unmultiplied(er, eg, eb, (t * 210.0 * self.opacity).min(225.0) as u8)),
+                    );
+                }
+                crate::storage::IconHoverEffect::Frame => {
+                    draw_frame(painter);
+                }
+                crate::storage::IconHoverEffect::Prism => {
+                    draw_frame(painter);
+                    draw_bar(painter);
+                }
+            }
         }
 
         if is_running {
@@ -2164,6 +2247,7 @@ pub(crate) fn draw_scroll_chevron(painter: &egui::Painter, c: Pos2, vertical: bo
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pill_corner_chord_inset(dist_from_end: f32, radius: f32) -> f32 {
     if dist_from_end >= radius || radius <= 0.0 {
         return 0.0;

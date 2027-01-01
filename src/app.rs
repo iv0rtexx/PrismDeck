@@ -205,6 +205,10 @@ pub(crate) struct SharedState {
     pub(crate) ambient_pill_active: bool,
     pub(crate) ambient_want_pill: bool,
     pub(crate) ambient_pill_suppressed: bool,
+    pub(crate) ambient_pill_trigger: crate::storage::AmbientPillTrigger,
+    pub(crate) ambient_trigger_half_px: u32,
+    pub(crate) ambient_pill_show: crate::storage::AmbientPillShow,
+    pub(crate) ambient_spot_hovered: bool,
     pub(crate) heavy_gpu_active: bool,
     pub(crate) tracked_game_exes: Vec<String>,
     pub(crate) hidden_at: Option<Instant>,
@@ -283,6 +287,7 @@ pub(crate) enum SettingsTab {
     Display,
     Controls,
     Library,
+    Discord,
     About,
 }
 
@@ -392,7 +397,11 @@ pub(crate) struct PrismDeckApp {
     pub(crate) new_profile_buf: String,
     pub(crate) new_stack_buf: String,
     pub(crate) open_stack: Option<(String, Pos2)>,
+    #[allow(dead_code)]
     pub(crate) discord_app_id_buf: String,
+    pub(crate) discord_voice_id_buf: String,
+    pub(crate) discord_voice_secret_buf: String,
+    pub(crate) discord_bot_token_buf: String,
     pub(crate) auto_hide_leave_since: Option<Instant>,
     pub(crate) opened_by_edge: bool,
     pub(crate) cursor_entered_since_open: bool,
@@ -407,13 +416,37 @@ pub(crate) struct PrismDeckApp {
     pub(crate) game_mode_active: bool,
     pub(crate) last_game_mode_check: Instant,
     pub(crate) audio_monitor: crate::audio_react::AudioReactMonitor,
+    pub(crate) hub: crate::hub_engine::HubEngine,
+    pub(crate) telemetry: crate::motion::MotionTelemetry,
+    pub(crate) notch_native: crate::notch_native::NotchServiceHandle,
     pub(crate) ambient_pill_active: bool,
+    pub(crate) ambient_window_flushed: bool,
+    pub(crate) ambient_reveal_at: Option<Instant>,
+    pub(crate) ambient_pill_alpha: f32,
+    pub(crate) ambient_hover_t: f32,
     pub(crate) last_ambient_fs_check: Instant,
     pub(crate) ambient_fs_suppressed: bool,
 }
 
 impl PrismDeckApp {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>, mut config: AppConfig) -> Self {
+    pub(crate) fn new_with_bench(
+        cc: &eframe::CreationContext<'_>,
+        config: AppConfig,
+        bench_notch: bool,
+    ) -> Self {
+        Self::new_inner(cc, config, bench_notch)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn new(cc: &eframe::CreationContext<'_>, config: AppConfig) -> Self {
+        Self::new_inner(cc, config, false)
+    }
+
+    fn new_inner(
+        cc: &eframe::CreationContext<'_>,
+        mut config: AppConfig,
+        bench_notch: bool,
+    ) -> Self {
         i18n::setup_fonts(&cc.egui_ctx);
         let hwnd_val = cc
             .window_handle()
@@ -503,6 +536,9 @@ impl PrismDeckApp {
             show_in_streams: config.show_in_streams,
             auto_hide_edge: config.auto_hide_edge,
             auto_hide_delay_ms: config.auto_hide_delay_ms,
+            ambient_pill_trigger: config.ambient_pill_trigger,
+            ambient_trigger_half_px: config.ambient_trigger_half_px.clamp(40, 600),
+            ambient_pill_show: config.ambient_pill_show,
             auto_game_mode: config.auto_game_mode,
             suppress_edge_in_fullscreen: config.suppress_edge_in_fullscreen,
             game_mode_active: false,
@@ -566,6 +602,13 @@ impl PrismDeckApp {
                     let hw = hwnd_sh.load(Ordering::Relaxed);
                     if wake_window {
                         if hw != 0 {
+                            unsafe {
+                                let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(
+                                    crate::win_utils::hwnd_from_isize(hw),
+                                    windows::Win32::Graphics::Gdi::HRGN::default(),
+                                    true,
+                                );
+                            }
                             show_window_after_capture(hw);
                         }
                         ctx_sh.request_repaint();
@@ -631,6 +674,7 @@ impl PrismDeckApp {
                 });
         }
         let initial_active_tag = config.active_collection.clone();
+        crate::win_utils::sync_autostart_path_if_enabled();
         let initial_auto_hide = config.auto_hide_edge;
         let sgdb_key_buf = String::new();
         let (init_w, init_h) = if is_vertical_edge(edge) {
@@ -641,6 +685,11 @@ impl PrismDeckApp {
 
         let discord_app_id_buf =
             crate::discord_ipc::effective_client_id(&config.discord_client_id);
+        let dv_creds = crate::discord_voice::load_creds_info();
+        let discord_voice_id_buf = dv_creds.client_id;
+        let discord_voice_secret_buf = String::new();
+        let discord_bot_token_buf = String::new();
+        let notch_native = crate::notch_native::NotchServiceHandle::start(&config, bench_notch);
         Self {
             config,
             textures,
@@ -742,6 +791,9 @@ impl PrismDeckApp {
             new_stack_buf: String::new(),
             open_stack: None,
             discord_app_id_buf,
+            discord_voice_id_buf,
+            discord_voice_secret_buf,
+            discord_bot_token_buf,
             auto_hide_leave_since: None,
             opened_by_edge: initial_auto_hide,
             cursor_entered_since_open: false,
@@ -756,7 +808,14 @@ impl PrismDeckApp {
             game_mode_active: false,
             last_game_mode_check: now,
             audio_monitor: crate::audio_react::AudioReactMonitor::new(),
+            hub: crate::hub_engine::HubEngine::new(),
+            telemetry: crate::motion::MotionTelemetry::new(),
+            notch_native,
             ambient_pill_active: false,
+            ambient_window_flushed: false,
+            ambient_reveal_at: None,
+            ambient_pill_alpha: 0.0,
+            ambient_hover_t: 0.0,
             last_ambient_fs_check: now,
             ambient_fs_suppressed: false,
         }
@@ -878,8 +937,15 @@ impl PrismDeckApp {
     }
     pub(crate) fn apply_glass_theme(&mut self, theme: GlassTheme, ctx: &Context) {
         self.config.glass_theme = theme;
+        // Clear static curated-theme hex overrides so moving/flowing glass themes
+        // (Aurora, Nebula, Sunset, Ocean, Sakura) & static swatches always show immediately!
+        self.config.appearance.glass_tint_hex.clear();
+        self.config.appearance.accent_hex.clear();
+        self.config.appearance.rim_glow_hex.clear();
         if theme == GlassTheme::Adaptive {
             self.config.glass_tint = 0.24;
+        } else if theme.is_flowing() {
+            self.config.glass_tint = self.config.glass_tint.max(0.50);
         } else if self.config.glass_tint < 0.28 {
             self.config.glass_tint = 0.42;
         }
@@ -1937,6 +2003,53 @@ impl PrismDeckApp {
         }
     }
 
+    fn move_dock_window_flush(&mut self) {
+        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let work = work_area_for_point(self.anchor_center_x, self.anchor_center_y);
+        let dpi = monitor_dpi_scale_for_point(self.anchor_center_x, self.anchor_center_y);
+        let (vp_w, vp_h) = self.vp_size();
+        let win_w = (vp_w * dpi).round() as i32;
+        let win_h = (vp_h * dpi).round() as i32;
+        let (flush_x, flush_y) = match self.dock_edge {
+            DockEdge::Bottom => (self.anchor_center_x - win_w / 2, work.bottom - win_h),
+            DockEdge::Left => (work.left, self.anchor_center_y - win_h / 2),
+            DockEdge::Right => (work.right - win_w, self.anchor_center_y - win_h / 2),
+        };
+        crate::win_utils::set_window_pos_physical(hwnd, flush_x, flush_y);
+        self.ambient_window_flushed = true;
+        if let Ok(mut s) = self.shared.lock() {
+            s.backdrop_dirty = true;
+        }
+    }
+
+    fn restore_dock_window_pos(&mut self) {
+        if !self.ambient_window_flushed {
+            return;
+        }
+        let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            let dpi = monitor_dpi_scale_for_point(self.anchor_center_x, self.anchor_center_y);
+            let (vp_w, vp_h) = self.vp_size();
+            let win_w = (vp_w * dpi).round() as i32;
+            let win_h = (vp_h * dpi).round() as i32;
+            let (ox, oy) = window_top_left_for(
+                self.dock_edge,
+                self.anchor_center_x,
+                self.anchor_center_y,
+                win_w,
+                win_h,
+            );
+            crate::win_utils::set_window_pos_physical(hwnd, ox, oy);
+        }
+        self.ambient_window_flushed = false;
+        if let Ok(mut s) = self.shared.lock() {
+            s.backdrop_dirty = true;
+        }
+    }
+
     pub(crate) fn set_open(&mut self, open: bool, ctx: &Context) {
         self.set_open_with_focus(open, open, ctx);
     }
@@ -1965,8 +2078,13 @@ impl PrismDeckApp {
             }
         }
         if open {
-            if self.ambient_pill_active || self.ambient_fs_suppressed {
+            self.telemetry.mark_hotkey_summon_requested();
+            if self.ambient_pill_active || self.ambient_fs_suppressed || self.ambient_window_flushed {
+                self.restore_dock_window_pos();
                 self.ambient_pill_active = false;
+                self.ambient_reveal_at = None;
+                self.ambient_pill_alpha = 0.0;
+                self.ambient_hover_t = 0.0;
                 self.ambient_fs_suppressed = false;
                 if let Ok(mut s) = self.shared.lock() {
                     s.ambient_pill_active = false;
@@ -1974,6 +2092,16 @@ impl PrismDeckApp {
                 }
             }
             self.window_hidden = false;
+            let root_hw = self.hwnd_raw.load(Ordering::Relaxed);
+            if root_hw != 0 {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(
+                        crate::win_utils::hwnd_from_isize(root_hw),
+                        windows::Win32::Graphics::Gdi::HRGN::default(),
+                        true,
+                    );
+                }
+            }
             self.open_anim_start = Instant::now();
             self.launching = None;
             self.roulette = None;
@@ -2137,16 +2265,38 @@ impl PrismDeckApp {
             } else {
                 (PILL_COLLAPSED_LEN, PILL_COLLAPSED_THICK)
             };
-            (cw, ch, 0.0, 28.0, 310.0, 30.0)
+            (cw, ch, 0.0, 28.0, 235.0, 26.0)
         } else {
             let (tw, th) = self.target_pill_size();
             (tw, th, 1.0, 0.0, 260.0, 21.0)
         };
 
-        let w_m = spring_step(&mut self.width, &mut self.width_vel, target_w, stiffness, damping, dt);
-        let h_m = spring_step(&mut self.height, &mut self.height_vel, target_h, stiffness, damping, dt);
-        let a_m = spring_step(&mut self.opacity, &mut self.opacity_vel, target_a, 240.0, 24.0, dt);
-        let s_m = spring_step(&mut self.edge_slide, &mut self.edge_slide_vel, target_slide, 280.0, 21.0, dt);
+        let (w_m, h_m, a_m, s_m) = if self.config.reduced_motion {
+            self.width = target_w;
+            self.width_vel = 0.0;
+            self.height = target_h;
+            self.height_vel = 0.0;
+            self.opacity = target_a;
+            self.opacity_vel = 0.0;
+            self.edge_slide = target_slide;
+            self.edge_slide_vel = 0.0;
+            (false, false, false, false)
+        } else {
+            let (op_k, op_d) = if self.is_open { (220.0, 22.0) } else { (185.0, 22.0) };
+            (
+                spring_step(&mut self.width, &mut self.width_vel, target_w, stiffness, damping, dt),
+                spring_step(&mut self.height, &mut self.height_vel, target_h, stiffness, damping, dt),
+                crate::ui::helpers::spring_step_norm(
+                    &mut self.opacity,
+                    &mut self.opacity_vel,
+                    target_a,
+                    op_k,
+                    op_d,
+                    dt,
+                ),
+                spring_step(&mut self.edge_slide, &mut self.edge_slide_vel, target_slide, 220.0, 21.0, dt),
+            )
+        };
 
         // Smoothly cross-fade Adaptive Prism Aura toward hovered / roulette game color
         let lerp_k = (dt * 8.5).clamp(0.0, 1.0);
@@ -2190,6 +2340,9 @@ impl PrismDeckApp {
             if !self.running_ids_cache.is_empty() {
                 active = active.union(np_rect.expand(12.0));
             }
+        }
+        if let Some(aux_rect) = self.aux_strip_rect {
+            active = active.union(aux_rect.expand(8.0));
         }
 
         let visible_interactive = self.is_open || self.opacity > 0.02;
@@ -2431,6 +2584,48 @@ impl eframe::App for PrismDeckApp {
         self.drain_shell_and_playtime(ctx);
         self.drain_scan_results(ctx);
         self.drain_detected_games(ctx);
+        self.notch_native
+            .register_dock_wake(ctx, self.hwnd_raw.load(Ordering::Relaxed));
+        let (notch_cfg_changed, open_discord_settings) = self.notch_native.drain_events(&mut self.config);
+        if notch_cfg_changed {
+            let _ = save_config(&self.config);
+        }
+        if open_discord_settings {
+            let hw = self.hwnd_raw.load(Ordering::Relaxed);
+            if hw != 0 {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(
+                        crate::win_utils::hwnd_from_isize(hw),
+                        windows::Win32::Graphics::Gdi::HRGN::default(),
+                        true,
+                    );
+                }
+                show_window_after_capture(hw);
+                set_mouse_passthrough(hw, false);
+                raise_topmost(hw, true);
+            }
+            self.window_hidden = false;
+            self.dock_menu_closing = false;
+            self.dock_menu_anim = 1.0;
+            self.dock_menu_glass_mode = false;
+            self.dock_menu_sgdb_mode = false;
+            self.entry_menu = None;
+            self.entry_menu_closing = false;
+            self.scan_picker = None;
+            self.playtime_dashboard_open = false;
+            self.open_stack = None;
+            self.set_open(true, ctx);
+            self.opacity = 1.0;
+            self.settings_tab = SettingsTab::Discord;
+            self.settings_search.clear();
+            let (vw, vh) = self.vp_size();
+            self.dock_menu_pos = Some(Pos2::new(vw * 0.5, vh * 0.5));
+            ctx.request_repaint();
+        }
+        self.notch_native.sync_from_config(&self.config);
+        if self.is_open && self.opacity > 0.05 {
+            self.telemetry.mark_hotkey_visible_rendered();
+        }
 
         // Drain opt-in SteamGridDB cover art fetch result
         let fetched_art = self.cover_art_result.lock().ok().and_then(|mut g| g.take());
@@ -2663,6 +2858,7 @@ impl eframe::App for PrismDeckApp {
         }
 
         if self.pending_quit {
+            let _ = save_config(&self.config);
             self.flush_live_sessions_now();
             crate::discord_ipc::shutdown_async();
             crate::win_utils::request_app_shutdown();
@@ -2678,7 +2874,7 @@ impl eframe::App for PrismDeckApp {
         }
 
         // When completely faded out, either:
-        //  (A) Rest as a slim, music-reactive **Ambient Edge Pill** flush at the tip of the screen
+        //  (A) Rest as a slim, theme-matched liquid-glass **Ambient Edge Pill** at the screen edge
         //      (default when `auto_hide_edge` is ON and not suppressed by a fullscreen game), OR
         //  (B) Truly `SW_HIDE` the OS window -> literal 0.00% CPU/GPU usage!
         if !self.is_open && self.opacity <= 0.015 {
@@ -2692,8 +2888,16 @@ impl eframe::App for PrismDeckApp {
                 .filter_map(|e| e.exe_name.clone().or_else(|| e.tracked_process.clone()))
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
+            let spot_hovered = self
+                .shared
+                .lock()
+                .map(|s| s.ambient_spot_hovered)
+                .unwrap_or(false);
             if let Ok(mut s) = self.shared.lock() {
                 s.ambient_want_pill = pill_mode_enabled;
+                s.ambient_pill_trigger = self.config.ambient_pill_trigger;
+                s.ambient_trigger_half_px = self.config.ambient_trigger_half_px.clamp(40, 600);
+                s.ambient_pill_show = self.config.ambient_pill_show;
                 s.tracked_game_exes = tracked_exes.clone();
             }
 
@@ -2719,16 +2923,55 @@ impl eframe::App for PrismDeckApp {
                 s.ambient_pill_suppressed = self.ambient_fs_suppressed;
             }
 
-            let want_edge_pill = pill_mode_enabled && !self.ambient_fs_suppressed;
+            // Honor `AmbientPillShow`: Always / MusicOnly / HoverSpot!
+            let show_condition = match self.config.ambient_pill_show {
+                crate::storage::AmbientPillShow::Always => true,
+                crate::storage::AmbientPillShow::MusicOnly => {
+                    if pill_mode_enabled && !self.ambient_fs_suppressed {
+                        let _ = self.audio_monitor.poll_if_due_rate(
+                            true,
+                            self.config.audio_reactive_sensitivity,
+                            50,
+                            500,
+                        );
+                        self.audio_monitor.snapshot.active
+                            || self.audio_monitor.snapshot.level > 0.015
+                    } else {
+                        false
+                    }
+                }
+                crate::storage::AmbientPillShow::HoverSpot => spot_hovered,
+            };
 
-            if want_edge_pill {
+            let want_edge_pill = pill_mode_enabled && !self.ambient_fs_suppressed && show_condition;
+            // Smooth fade-out ONLY for calm non-game hides (`HoverSpot` leave / `MusicOnly` pause).
+            // Game suppression hides instantaneously to free GPU immediately.
+            let fading_out_pill = !want_edge_pill
+                && pill_mode_enabled
+                && !self.ambient_fs_suppressed
+                && self.ambient_pill_active
+                && self.ambient_pill_alpha > 0.015;
+
+            if want_edge_pill || fading_out_pill {
                 let hwnd = self.hwnd_raw.load(Ordering::Relaxed);
                 if self.window_hidden {
                     self.window_hidden = false;
                     show_window_after_capture(hwnd);
                 }
+                let want_flush = self.config.ambient_pill_placement
+                    == crate::storage::AmbientPillPlacement::Flush;
+                if want_flush != self.ambient_window_flushed {
+                    if want_flush {
+                        self.move_dock_window_flush();
+                    } else {
+                        self.restore_dock_window_pos();
+                    }
+                }
                 if !self.ambient_pill_active {
                     self.ambient_pill_active = true;
+                    self.ambient_reveal_at = Some(Instant::now());
+                    self.ambient_pill_alpha = if self.config.reduced_motion { 1.0 } else { 0.0 };
+                    self.ambient_hover_t = 0.0;
                     self.opacity = 0.0;
                     self.opacity_vel = 0.0;
                     self.width_vel = 0.0;
@@ -2737,19 +2980,34 @@ impl eframe::App for PrismDeckApp {
                     self.aura_strength = 0.0;
                     self.ripple = None;
                     self.tile_monitor.on_dock_hidden();
+                    self.hub.on_dock_hidden();
                     self.dwm_thumb.hide();
                     self.running_windows.clear_on_hide();
-                    if let Ok(mut slot) = self.backdrop_slot.lock() {
-                        *slot = None;
-                    }
-                    // Keep the full smooth HWND (zero swapchain resize lag on open/close!).
                     if let Ok(mut s) = self.shared.lock() {
                         s.window_hidden = false;
                         s.ambient_pill_active = true;
                         s.ambient_pill_suppressed = false;
+                        s.backdrop_dirty = true;
                         s.hidden_at = Some(Instant::now());
                     }
                 }
+                let target_alpha = if want_edge_pill { 1.0_f32 } else { 0.0_f32 };
+                let alpha_anim = if self.config.reduced_motion {
+                    self.ambient_pill_alpha = target_alpha;
+                    false
+                } else {
+                    let rate = if want_edge_pill { 4.8 } else { 4.2 };
+                    let diff = target_alpha - self.ambient_pill_alpha;
+                    if diff.abs() > 0.006 {
+                        self.ambient_pill_alpha =
+                            (self.ambient_pill_alpha + diff.signum() * (rate * dt).min(diff.abs()))
+                                .clamp(0.0, 1.0);
+                        true
+                    } else {
+                        self.ambient_pill_alpha = target_alpha;
+                        false
+                    }
+                };
                 let audio_wait = self.audio_monitor.poll_if_due_rate(
                     self.config.audio_reactive,
                     self.config.audio_reactive_sensitivity,
@@ -2758,14 +3016,16 @@ impl eframe::App for PrismDeckApp {
                 );
                 let mut pill_rect = Rect::NOTHING;
                 let mut clicked_pill = false;
+                let mut pill_anim = false;
                 egui::CentralPanel::default()
                     .frame(Frame::NONE)
                     .show(ctx, |ui| {
-                        let (pr, clicked) = self.draw_ambient_edge_pill(ui);
+                        let (pr, clicked, anim) = self.draw_ambient_edge_pill(ui);
                         pill_rect = pr;
                         clicked_pill = clicked;
+                        pill_anim = anim;
                     });
-                if clicked_pill {
+                if clicked_pill && want_edge_pill {
                     self.set_open(true, ctx);
                 } else {
                     if let Ok(mut s) = self.shared.lock() {
@@ -2776,23 +3036,31 @@ impl eframe::App for PrismDeckApp {
                             pill_rect.max.y,
                         ]);
                         s.interactive_rect_local = Some([
-                            pill_rect.min.x - 10.0,
-                            pill_rect.min.y - 10.0,
-                            pill_rect.max.x + 10.0,
-                            pill_rect.max.y + 10.0,
+                            pill_rect.min.x - 6.0,
+                            pill_rect.min.y - 6.0,
+                            pill_rect.max.x + 6.0,
+                            pill_rect.max.y + 6.0,
                         ]);
                     }
                     let cursor_in = self.cursor_inside_local.load(Ordering::Relaxed);
-                    set_mouse_passthrough(hwnd, !cursor_in);
-                    // Wait for next audio beat check OR next 750ms foreground-game check
-                    let wait = audio_wait
-                        .map(|w| w.min(Duration::from_millis(750)))
-                        .unwrap_or(Duration::from_millis(750));
+                    set_mouse_passthrough(hwnd, !cursor_in || fading_out_pill);
+                    let wait = if pill_anim || alpha_anim {
+                        Duration::from_millis(16)
+                    } else if self.config.glass_theme.is_flowing() {
+                        Duration::from_millis(62)
+                    } else {
+                        audio_wait
+                            .map(|w| w.min(Duration::from_millis(160)))
+                            .unwrap_or(Duration::from_millis(160))
+                    };
                     ctx.request_repaint_after(wait);
                 }
                 return;
             }
 
+            if self.ambient_window_flushed {
+                self.restore_dock_window_pos();
+            }
             if self.ambient_pill_active {
                 self.ambient_pill_active = false;
                 if let Ok(mut s) = self.shared.lock() {
@@ -2809,11 +3077,14 @@ impl eframe::App for PrismDeckApp {
                 self.ripple = None;
                 self.window_hidden = true;
                 self.tile_monitor.on_dock_hidden();
+                self.hub.on_dock_hidden();
                 self.dwm_thumb.hide();
                 self.running_windows.clear_on_hide();
-                self.audio_monitor.on_disabled_or_hidden();
-                hide_window_for_capture(self.hwnd_raw.load(Ordering::Relaxed));
-                // Invalidate cached backdrop on SW_HIDE so stale frames never reappear on next open.
+                if self.config.ambient_pill_show != crate::storage::AmbientPillShow::MusicOnly {
+                    self.audio_monitor.on_disabled_or_hidden();
+                }
+                let root_hw = self.hwnd_raw.load(Ordering::Relaxed);
+                hide_window_for_capture(root_hw);
                 if let Ok(mut slot) = self.backdrop_slot.lock() {
                     *slot = None;
                 }
@@ -2824,7 +3095,16 @@ impl eframe::App for PrismDeckApp {
                     s.hidden_at = Some(Instant::now());
                 }
             }
+            if pill_mode_enabled
+                && !self.ambient_fs_suppressed
+                && self.config.ambient_pill_show == crate::storage::AmbientPillShow::MusicOnly
+            {
+                ctx.request_repaint_after(Duration::from_millis(700));
+            }
             return;
+        }
+        if self.ambient_window_flushed {
+            self.restore_dock_window_pos();
         }
         if self.ambient_pill_active {
             self.ambient_pill_active = false;
@@ -3052,10 +3332,12 @@ impl eframe::App for PrismDeckApp {
         }
         self.draw_hover_dwm_preview(ctx);
 
-        if self.config.glass_theme == GlassTheme::Aurora
+        if self.config.glass_theme.is_flowing()
+            && self.is_open
+            && self.opacity > 0.02
             && (self.dock_menu_pos.is_some() || self.entry_menu.is_some())
         {
-            ctx.request_repaint_after(Duration::from_millis(125));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
 
         self.sync_passthrough(ctx);
@@ -3077,7 +3359,9 @@ impl eframe::App for PrismDeckApp {
             }
         }
 
-        if state_anim || spring_anim || ui_anim || menu_anim || col_anim {
+        let dock_anim = state_anim || spring_anim || ui_anim || menu_anim || col_anim;
+        self.telemetry.record_dock_frame(dock_anim);
+        if dock_anim {
             // Cap open-dock animations to ~60 FPS (or ~30 FPS in Eco Game Mode to protect game FPS).
             let cap_ms = if self.game_mode_active { 33 } else { 16 };
             ctx.request_repaint_after(Duration::from_millis(cap_ms));

@@ -116,7 +116,7 @@ impl PrismDeckApp {
         let local_ptr = ctx.input(|i| i.pointer.hover_pos());
         let is_frost = self.config.glass_theme == GlassTheme::Frost;
         let surface_fill = if is_frost {
-            Color32::from_rgba_unmultiplied(244, 248, 255, 130)
+            Color32::from_rgba_unmultiplied(168, 182, 202, 168)
         } else {
             // Subtle translucent obsidian veil (~46%) so the live GLSL 330 frosted blur
             // shines through cleanly while keeping crisp text readability.
@@ -1228,18 +1228,51 @@ impl GlassMenuStyle {
     fn from_config(cfg: &AppConfig, time: f32) -> Self {
         let theme = cfg.glass_theme;
         let is_light = theme == GlassTheme::Frost;
-        let tint_rgb = if theme == GlassTheme::Aurora {
-            let phase = time * 0.55;
+        let tint_rgb = if theme.is_flowing() {
+            let phase = time * 0.48;
+            let (c1, c2, c3) = match theme {
+                GlassTheme::Aurora => (
+                    [0.14_f32, 0.88, 0.78],
+                    [0.36, 0.56, 1.00],
+                    [0.82, 0.38, 0.98],
+                ),
+                GlassTheme::Nebula => (
+                    [0.58, 0.24, 0.98],
+                    [0.94, 0.30, 0.70],
+                    [0.24, 0.62, 1.00],
+                ),
+                GlassTheme::Sunset => (
+                    [1.00, 0.48, 0.26],
+                    [0.96, 0.28, 0.52],
+                    [0.58, 0.26, 0.86],
+                ),
+                GlassTheme::Oceanic => (
+                    [0.06, 0.66, 0.92],
+                    [0.14, 0.86, 0.74],
+                    [0.20, 0.38, 0.90],
+                ),
+                _ => (
+                    [0.98, 0.54, 0.74],
+                    [0.74, 0.56, 0.98],
+                    [1.00, 0.70, 0.62],
+                ),
+            };
+            let w1 = 0.5 + 0.5 * phase.sin();
+            let w2 = 0.5 + 0.5 * (phase + 2.094).sin();
+            let w3 = 0.5 + 0.5 * (phase + 4.188).sin();
+            let s = (w1 + w2 + w3).max(0.001);
             [
-                (phase.sin() * 0.35 + 0.55).clamp(0.0, 1.0),
-                ((phase + 2.09).sin() * 0.32 + 0.62).clamp(0.0, 1.0),
-                ((phase + 4.18).sin() * 0.32 + 0.68).clamp(0.0, 1.0),
+                ((c1[0] * w1 + c2[0] * w2 + c3[0] * w3) / s).clamp(0.0, 1.0),
+                ((c1[1] * w1 + c2[1] * w2 + c3[1] * w3) / s).clamp(0.0, 1.0),
+                ((c1[2] * w1 + c2[2] * w2 + c3[2] * w3) / s).clamp(0.0, 1.0),
             ]
         } else {
             theme.rgb(cfg.glass_custom_hue)
         };
         let t_amt = if theme == GlassTheme::Adaptive {
             0.08
+        } else if theme.is_flowing() {
+            cfg.glass_tint.clamp(0.24, 0.78) * 0.54
         } else {
             cfg.glass_tint.clamp(0.18, 0.72) * 0.48
         };
@@ -1249,12 +1282,12 @@ impl GlassMenuStyle {
         if is_light {
             Self {
                 is_light: true,
-                fill: Color32::from_rgba_unmultiplied(238, 243, 250, 224),
-                border: Color32::from_rgba_unmultiplied(15, 23, 42, 46),
-                halo: Color32::from_rgba_unmultiplied(148, 163, 184, 58),
-                sheen: Color32::from_rgba_unmultiplied(255, 255, 255, 95),
+                fill: Color32::from_rgba_unmultiplied(168, 182, 202, 224),
+                border: Color32::from_rgba_unmultiplied(15, 23, 42, 48),
+                halo: Color32::from_rgba_unmultiplied(100, 116, 139, 54),
+                sheen: Color32::from_rgba_unmultiplied(210, 222, 238, 64),
                 text: Color32::from_rgb(15, 23, 42),
-                muted: Color32::from_rgb(71, 85, 105),
+                muted: Color32::from_rgb(51, 65, 85),
                 title_accent: Color32::from_rgb(29, 78, 216),
             }
         } else {
@@ -1340,7 +1373,7 @@ pub(crate) fn paint_glass_menu_sheen(ui: &egui::Ui, sheen: Color32) {
 }
 
 pub(crate) fn glass_divider(ui: &mut egui::Ui) {
-    ui.add_space(3.0);
+    ui.add_space(5.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     let is_light_ui = ui
         .visuals()
@@ -1348,12 +1381,18 @@ pub(crate) fn glass_divider(ui: &mut egui::Ui) {
         .map(|c| c.r() < 120)
         .unwrap_or(false);
     let col = if is_light_ui {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 32)
+        Color32::from_rgba_unmultiplied(15, 23, 42, 22)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
     };
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, col);
-    ui.add_space(3.0);
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.center().y),
+            Pos2::new(rect.right(), rect.center().y),
+        ],
+        Stroke::new(0.8_f32, col),
+    );
+    ui.add_space(5.0);
 }
 
 #[derive(Clone, Copy)]
@@ -1560,34 +1599,68 @@ pub(crate) fn color_swatch_dot(
     custom_hue: f32,
     active: bool,
 ) -> bool {
-    let size = 21.0;
+    let size = 24.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let c = rect.center();
     let r = if active {
-        8.6
+        7.8
     } else if resp.hovered() {
-        8.2
+        8.6
     } else {
-        7.4
+        7.8
     };
-    if theme == GlassTheme::Aurora {
-        ui.painter()
-            .circle_filled(c, r, Color32::from_rgb(96, 165, 250));
+    if active {
+        // Separated outer selection ring (macOS / Linear swatch polish)
+        ui.painter().circle_stroke(
+            c,
+            10.6,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 235)),
+        );
+    }
+    if let Some((c1, c2, c3)) = match theme {
+        GlassTheme::Aurora => Some((
+            Color32::from_rgb(96, 165, 250),
+            Color32::from_rgb(232, 121, 249),
+            Color32::from_rgb(56, 224, 210),
+        )),
+        GlassTheme::Nebula => Some((
+            Color32::from_rgb(148, 62, 250),
+            Color32::from_rgb(240, 76, 178),
+            Color32::from_rgb(62, 158, 255),
+        )),
+        GlassTheme::Sunset => Some((
+            Color32::from_rgb(255, 122, 66),
+            Color32::from_rgb(244, 72, 132),
+            Color32::from_rgb(148, 66, 220),
+        )),
+        GlassTheme::Oceanic => Some((
+            Color32::from_rgb(14, 165, 233),
+            Color32::from_rgb(36, 220, 188),
+            Color32::from_rgb(52, 98, 230),
+        )),
+        GlassTheme::Sakura => Some((
+            Color32::from_rgb(250, 138, 188),
+            Color32::from_rgb(190, 142, 250),
+            Color32::from_rgb(255, 180, 158),
+        )),
+        _ => None,
+    } {
+        ui.painter().circle_filled(c, r, c1);
         ui.painter().circle_filled(
             Pos2::new(c.x + r * 0.25, c.y + r * 0.2),
             r * 0.62,
-            Color32::from_rgb(232, 121, 249),
+            c2,
         );
         ui.painter().circle_filled(
             Pos2::new(c.x - r * 0.28, c.y - r * 0.22),
             r * 0.45,
-            Color32::from_rgb(56, 224, 210),
+            c3,
         );
     } else if theme == GlassTheme::Adaptive {
         ui.painter()
             .circle_filled(c, r, Color32::from_rgb(42, 54, 78));
         ui.painter().circle_filled(
-            Pos2::new(c.x - 1.5, c.y - 1.5),
+            Pos2::new(c.x - 1.6, c.y - 1.6),
             r * 0.48,
             Color32::from_rgb(180, 200, 232),
         );
@@ -1596,75 +1669,98 @@ pub(crate) fn color_swatch_dot(
         ui.painter()
             .circle_filled(c, r, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
     }
+    // Subtle top specular glint inside swatch
+    ui.painter().circle_filled(
+        Pos2::new(c.x - r * 0.28, c.y - r * 0.30),
+        r * 0.24,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+    );
     let stroke = if active {
-        Stroke::new(1.8_f32, Color32::WHITE)
+        Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 120))
     } else if resp.hovered() {
         Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190))
     } else {
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70))
+        Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 62))
     };
     ui.painter().circle_stroke(c, r, stroke);
     resp.on_hover_text(theme.label_for(lang)).clicked()
 }
 
 pub(crate) fn side_chip(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
     let is_light_ui = ui
         .visuals()
         .override_text_color
         .map(|c| c.r() < 120)
         .unwrap_or(false);
+    let pressed = resp.is_pointer_button_down_on();
     let (fill, stroke_col, txt_col) = if is_light_ui {
         if active {
             (
-                Color32::from_rgba_unmultiplied(37, 99, 235, 232),
-                Color32::from_rgba_unmultiplied(29, 78, 216, 255),
+                Color32::from_rgba_unmultiplied(37, 99, 235, if pressed { 255 } else { 228 }),
+                Color32::from_rgba_unmultiplied(29, 78, 216, 240),
                 Color32::WHITE,
             )
         } else if resp.hovered() {
             (
-                Color32::from_rgba_unmultiplied(226, 232, 240, 235),
-                Color32::from_rgba_unmultiplied(15, 23, 42, 68),
+                Color32::from_rgba_unmultiplied(186, 200, 220, if pressed { 210 } else { 188 }),
+                Color32::from_rgba_unmultiplied(15, 23, 42, 48),
                 Color32::from_rgb(15, 23, 42),
             )
         } else {
             (
-                Color32::from_rgba_unmultiplied(255, 255, 255, 196),
-                Color32::from_rgba_unmultiplied(15, 23, 42, 46),
-                Color32::from_rgb(15, 23, 42),
+                Color32::from_rgba_unmultiplied(208, 219, 234, 152),
+                Color32::from_rgba_unmultiplied(15, 23, 42, 30),
+                Color32::from_rgb(24, 34, 52),
             )
         }
     } else if active {
         (
-            Color32::from_rgba_unmultiplied(56, 189, 248, 86),
-            Color32::from_rgba_unmultiplied(125, 211, 252, 195),
+            Color32::from_rgba_unmultiplied(56, 189, 248, if pressed { 112 } else { 68 }),
+            Color32::from_rgba_unmultiplied(125, 211, 252, 182),
             Color32::WHITE,
         )
     } else if resp.hovered() {
         (
-            Color32::from_rgba_unmultiplied(26, 33, 50, 198),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 56),
-            Color32::from_rgba_unmultiplied(245, 247, 255, 245),
+            Color32::from_rgba_unmultiplied(38, 48, 68, if pressed { 215 } else { 196 }),
+            Color32::from_rgba_unmultiplied(190, 212, 245, 58),
+            Color32::from_rgba_unmultiplied(248, 250, 252, 250),
         )
     } else {
         (
-            Color32::from_rgba_unmultiplied(15, 18, 28, 158),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-            Color32::from_rgba_unmultiplied(245, 247, 255, 235),
+            Color32::from_rgba_unmultiplied(22, 29, 43, 178),
+            Color32::from_rgba_unmultiplied(180, 202, 238, 28),
+            Color32::from_rgba_unmultiplied(220, 228, 244, 228),
         )
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    if !pressed {
+        let sheen = if active {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 54)
+        } else if is_light_ui {
+            Color32::from_rgba_unmultiplied(236, 242, 252, 92)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 8.0, rect.top() + 0.8),
+                Pos2::new(rect.right() - 8.0, rect.top() + 0.8),
+            ],
+            Stroke::new(0.7_f32, sheen),
+        );
+    }
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(8),
-        Stroke::new(1.0_f32, stroke_col),
+        Stroke::new(0.8_f32, stroke_col),
         StrokeKind::Inside,
     );
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.0),
+        FontId::proportional(10.8),
         txt_col,
     );
     resp.clicked()

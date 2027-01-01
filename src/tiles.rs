@@ -264,7 +264,13 @@ pub fn read_local_clock(is_arabic: bool) -> (String, String) {
     unsafe {
         GetLocalTime(&mut st);
     }
-    let time = format!("{:02}:{:02}", st.hour, st.minute);
+    let h24 = st.hour % 24;
+    let suffix = if h24 >= 12 { "PM" } else { "AM" };
+    let h12 = match h24 % 12 {
+        0 => 12,
+        n => n,
+    };
+    let time = format!("{h12}:{:02} {suffix}", st.minute % 60);
     const MONTHS_EN: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -574,7 +580,8 @@ mod tests {
     #[test]
     fn live_win32_tile_samplers_return_valid_values() {
         let (t, d) = read_local_clock(false);
-        assert_eq!(t.len(), 5);
+        assert!(t.ends_with(" AM") || t.ends_with(" PM"), "expected 12h AM/PM format, got {t}");
+        assert!((7..=8).contains(&t.len()), "unexpected 12h clock length: {t}");
         assert!(!d.is_empty());
         let (_ta, da) = read_local_clock(true);
         assert!(!da.is_empty());

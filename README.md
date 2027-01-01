@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://github.com/iv0rtexx/PrismDeck/releases/latest"><img src="https://img.shields.io/github/v/release/iv0rtexx/PrismDeck?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/status-BETA-FACC15?style=flat-square" alt="Beta Release" />
-  <a href="https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e"><img src="https://img.shields.io/badge/VirusTotal-0%2F70%20(v1.4.0--beta.2%20attested)-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
+  <img src="https://img.shields.io/badge/status-1.5--beta-FACC15?style=flat-square" alt="Beta Release" />
+  <a href="https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba"><img src="https://img.shields.io/badge/VirusTotal-v1.4%20Checked-22C55E?style=flat-square" alt="VirusTotal Check" /></a>
   <a href="https://rustyard.store/apps/prismdeck/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=Windows%20Build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" alt="Windows 10/11" />
@@ -12,11 +12,11 @@
 <h1 align="center">PrismDeck</h1>
 
 <p align="center">
-  <strong>The zero-idle Liquid Glass dock for Windows 10/11:</strong> pure Rust, GLSL 330 refraction &amp; Fluent Acrylic, <code>0.00%</code> hidden CPU/GPU, live DWM previews, zero-idle Glass Tiles, Auto Game Mode, offline by default.
+  <strong>The zero-idle Liquid Glass Dock &amp; Native Dynamic Notch for Windows 10/11:</strong> pure Rust, GLSL 330 + DirectComposition, moving liquid-color themes, live Notifications History, Discord Voice RPC, auto-synced lyrics, and <code>0.00%</code> hidden CPU/GPU — offline by default.
 </p>
 
 <p align="center">
-  <img src="docs/preview-demo.gif" alt="PrismDeck live demo — Acrylic Frosted Glass, Zero-Idle Glass Tiles, Wave Magnify hover, organized Settings, instant Dark and Light curated themes, Display and Auto Game Mode, and Library" width="84%" />
+  <img src="docs/preview-demo.gif" alt="PrismDeck 1.5-beta live demo — Flowing Aurora Liquid Notch, Side-by-Side Lyrics, Notch Studio, Discord Voice RPC &amp; Moderation, Notifications History, Calm Smoked Pearl Glass, and Clips Shelf" width="84%" />
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-> **Beta (`v1.4.0-beta.4`):** Adds **stereo music-reactive Prism light** (`IAudioMeterInformation`, zero loopback), **Ambient Edge Pill** hide mode (slim music-reactive tip pill with optional **Fully Hidden** `0%` GPU mode), **60–84% lower active GPU &amp; ~55% lower CPU** (cached separable blur FBO + 64-bit frame dedup + true 60 FPS pacer), **Epic Games Launcher v2 (`com.epicgames.eglv2`) + EA App/Games scanner fixes**, and tight per-edge Glass Tiles sizing. Previous `v1.4.0-beta.2` included two-column Liquid Glass Settings, SDF-clipped Fluent Acrylic, Zero-Idle Glass Tiles, DWM Hover Previews, Auto Game Mode, Dock Profiles &amp; Stacks, `.prismtheme.json` themes, Playnite 8–11 import, and Arabic/RTL UI. Report edge cases using our [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml).
+> **Beta (`1.5-beta` / `v1.5.0-beta.1`):** Major upgrade introducing the **independent native Direct3D 11 + Direct2D + DirectComposition Notch** (zero black box in screenshots, full 180 Hz smoothness even when the dock is hidden), **Notch Studio** with 12 themes + **Moving Liquid Color Flow (`Still | Drift | Vivid`)**, **Glass Density (`Sheer | Frosted | Solid`)**, **Open mode (`Hover | Click`)**, and custom rainbow picker; **side-by-side Music + auto-synced LRCLIB lyrics**; **5-second auto-dismiss Notifications + History panel with real app icons**; **Discord Voice RPC + speaking sonar rings + right-click moderation menu**; **flush, theme-matched Liquid Glass Ambient Edge Pill** with **`Center Only` Trigger Width slider (`80–1200 px`)** and `Show: Always | Music | On Hover`; **full A-to-Z Settings Menu remaster** with complete search cards; **calmer smoked Pearl/Frost light themes**; **5 animated flowing dock themes** (`Aurora`, `Nebula`, `Sunset`, `Ocean`, `Sakura`); and **async background Notch polling** (zero "Not Responding" stalls). Report edge cases using our [Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml).
 
 ---
 
@@ -38,21 +38,25 @@
 
 Facts over superlatives — how PrismDeck stacks up against the most popular Windows docks and game launchers:
 
-| Capability | **PrismDeck** | Winstep Nexus (Free) | Playnite | Rainmeter |
+| Capability | **PrismDeck 1.5-beta** | Winstep Nexus (Free) | Playnite | Rainmeter |
 | --- | --- | --- | --- | --- |
+| **Dynamic Top Notch (Native DComp)** | **Yes** (Music+Lyrics, Discord RPC, Notifs History, Focus, Files, Clips) | No | No | Manual skins |
+| **Moving Liquid-Color Glass** | **5 animated flowing themes (`Aurora`, `Nebula`, `Sunset`, `Ocean`, `Sakura`) + `Still/Drift/Vivid`** | Static bitmaps | No | Scripts |
 | **Idle CPU / GPU (Hidden)** | **`0.00%` CPU / `0.00%` GPU** (`SW_HIDE` unmaps swapchain) | Always resident | Heavy desktop window / tray | Depends on active skins |
 | **Native Stack &amp; Footprint** | **Single portable Rust `.exe`** (no Electron, no WebViews) | Legacy Win32 installer + services | .NET / WPF + plugins | C++ runtime + `.ini` scripts |
-| **Glass Material** | **GLSL 330 SDF Liquid Glass + SDF-clipped Fluent Acrylic** | Bitmap `.nxtheme` skins | Standard XAML | External blur plugins |
+| **Glass Material** | **GLSL 330 SDF Liquid Glass + SDF-clipped Fluent Acrylic + Direct2D** | Bitmap `.nxtheme` skins | Standard XAML | External blur plugins |
+| **Notifications History &amp; Real Icons** | **5s auto-dismiss toasts + 40-item history + real WinRT/Win32 app icons** | No | No | No |
+| **Discord Voice Control** | **Live RPC members, speaking rings, mute/deafen/leave + moderation menu** | No | No | No |
 | **Live System Tiles** | **Zero-Idle Glass Tiles** (Clock, CPU, RAM, GPU %, Net — `0%` hidden polling) | Always-on modules | No | Always-on skins |
 | **Running Apps &amp; Previews** | **Process-identity bars + click-to-focus + live DWM hover thumbnails** *(incl. Discord/Squirrel &amp; Store/UWP)* | Full taskbar/tray replacement | Launch status only | Plugin-based |
-| **Auto Game Mode** | **Built-in Eco Glass + Fullscreen Edge-Reveal Guard** (`>70%` GPU / 3D) | Manual pause / hide | Fullscreen mode only | Manual |
+| **Auto Game Mode** | **Built-in Eco Glass + Fullscreen Edge-Reveal Guard** (`>65%` GPU / 3D) | Manual pause / hide | Fullscreen mode only | Manual |
+| **Ambient Edge Auto-Hide** | **Flush theme-matched Liquid Glass pill + `Center Only` Trigger Width (`80–1200 px`)** | Yes | No | Skin-dependent |
 | **Workspaces &amp; Grouping** | **Dock Profiles** (hotkey/controller) + **Liquid Glass Stacks** + Separators | Multi-dock + Shelf *(paid for Shelf)* | Library filters | Multi-layout |
-| **Ambient Edge Auto-Hide** | **Yes** (`0–1500 ms` reveal delay, `0%` hidden GPU) | Yes | No | Skin-dependent |
-| **Themes &amp; Audio** | **5 curated Dark/Light themes + `<64 KB` `.prismtheme.json` + procedural Sound Cues** | `.nxtheme` packs + `.wav` packs | Theme packages | `.rmskin` |
+| **Themes &amp; Audio** | **5 curated themes + 12 Dock &amp; Notch styles + `<64 KB` `.prismtheme.json` + custom rainbow picker** | `.nxtheme` packs + `.wav` packs | Theme packages | `.rmskin` |
 | **Discovery &amp; Migration** | **Offline Game + App Scanners + read-only Nexus &amp; Playnite Importers** | Native | Store plugins | Manual |
 | **Controller Navigation** | **Xbox, DS4, DualSense, Switch Pro, HID** (remappable combo) | No | Yes (Fullscreen mode) | No |
-| **Arabic / RTL UI** | **Built-in live toggle** (`EN` / `العربية`, zero bundled font bloat) | Partial | Community locale | Manual |
-| **Offline &amp; Open Source** | **100% offline by default · GPL-3.0 License** | Closed source | Open source (MIT) | Open source (GPL) |
+| **Arabic / RTL UI** | **Built-in live toggle** (`EN` / `العربية`, pure-Rust shaping, RTL lyrics) | Partial | Community locale | Manual |
+| **Offline &amp; Open Source** | **Local-first (opt-in LRCLIB / SteamGridDB) · GPL-3.0 License** | Closed source | Open source (MIT) | Open source (GPL) |
 
 > **What PrismDeck intentionally does NOT do** (to stay fast, portable, AV-clean, and at `0.00%` hidden idle):
 > 1. **Taskbar / System Tray Replacement:** Complements the Windows taskbar instead of replacing it.
@@ -64,6 +68,43 @@ Facts over superlatives — how PrismDeck stacks up against the most popular Win
 ---
 
 ## Showcase
+
+### Native Liquid-Glass Notch (`1.5-beta`)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-aurora.png" alt="PrismDeck Flowing Aurora Notch + Studio" width="100%" />
+      <br /><sub><strong>Flowing Aurora + Notch Studio</strong> — 3-color moving liquid glass, <code>Color Flow: Still | Drift | Vivid</code>, <code>Glass: Sheer | Frosted | Solid</code>, and <code>Open mode: Hover | Click</code></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-lyrics.png" alt="PrismDeck Side-by-Side Music and Auto-Synced Lyrics" width="100%" />
+      <br /><sub><strong>Music + Auto-Synced Lyrics</strong> — Compact wide side-by-side layout, seek bar, audio source switcher, and Arabic/English lyrics</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-notifs.png" alt="PrismDeck Notifications History Panel" width="100%" />
+      <br /><sub><strong>Notifications History</strong> — 5s auto-dismiss toasts, unread badge, scrollable 40-item history, and real app icons</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-call.png" alt="PrismDeck Discord Voice RPC Panel" width="100%" />
+      <br /><sub><strong>Discord Voice RPC</strong> — Live channel members, speaking sonar rings, Mute/Deafen/Leave, and right-click moderation menu</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-studio.png" alt="PrismDeck Notch Studio 12 Themes" width="100%" />
+      <br /><sub><strong>12 Notch Themes &amp; Custom Picker</strong> — Dual-tone orbs mark animated flowing palettes, plus full rainbow picker</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-notch-pearl.png" alt="PrismDeck Calm Smoked Pearl Light Glass" width="100%" />
+      <br /><sub><strong>Calm Smoked Pearl Glass</strong> — Toned silver-blue light theme with crisp dark ink and zero blinding glare</sub>
+    </td>
+  </tr>
+</table>
+
+### Liquid Glass Dock &amp; Settings
 
 <p align="center">
   <img src="docs/preview-bottom.png" alt="PrismDeck Acrylic Frosted Glass bottom dock with Zero-Idle Glass Tiles (Clock, CPU %, RAM %)" width="88%" />
@@ -165,7 +206,8 @@ PrismDeck makes **zero background network requests**. The only network code in t
 
 | Version | Compiler | VirusTotal Result | Notes |
 | --- | --- | --- | --- |
-| **`v1.4.0-beta.4` (latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | Pending fresh scan | Freshly built (`6.97 MB`, `7,306,240` bytes, SHA-256 `f9da5682...1ce054c`) — upload to VirusTotal to verify |
+| **`1.5-beta` (`v1.5.0-beta.1`, latest)** | GitHub Actions MSVC (attested, `opt-level = 3`) | Pending fresh scan | Attested MSVC build generated on tag push — link updated after scan |
+| **`1.4-beta` (`v1.4.0-beta.4`, prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[Lookup on VirusTotal](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | Previous release (`334ff030...b90551ba`) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`0/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | **Clean across all 70 engines!** Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast &amp; SecureAge all clean (`6.84 MB`, `7,171,584` bytes) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`1/70` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/c36b6ac2c2a4e959ca792b100a99fc31dda032d3ee8eae194f89305cd6247c7f)** | **69/70 clean** — Microsoft Defender, CrowdStrike, Kaspersky, Bitdefender, ESET, Avast: Clean · Only `SecureAge` (`6.84 MB`, `7,170,560` bytes) |
 | **`v1.4.0-beta.2` (prev)** | GitHub Actions MSVC (attested, `opt-level = 3`) | **[`2/69` (Verified 2026-12-30)](https://www.virustotal.com/gui/file/d5a8b9ea6c1e204860900326e83b39399440e337f7f0fce6235a22e034a91ed2)** | 67 engines clean (CrowdStrike, Kaspersky, Bitdefender, ESET, Avast, Bkav Pro: Clean) · 2 generic unsigned-binary ML flags (`Microsoft: Wacatac.B!ml`, `SecureAge`). `RT_MANIFEST`, System32-only `LoadLibraryExW`, zero shell spawns (`6.83 MB`) |
