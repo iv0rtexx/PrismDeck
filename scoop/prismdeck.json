@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/iv0rtexx/PrismDeck/releases/download/v1.5.0-beta.1/PrismDeck.exe",
-      "hash": "65f184a8cb1f8b5737271e99324a8132773d3068fb023c37321d6854c1959b12"
+      "hash": "6d3a27d3d0412d0413333203e9c9c0bc1c0829ab398e3479e2e521ba8a545fcc"
     }
   },
   "bin": "PrismDeck.exe",
