@@ -49,6 +49,7 @@ pub struct ScannedCandidate {
 /// Xbox/Game Pass, Battle.net/Riot game installs). Never scans Start Menu, Desktop
 /// shortcuts, or generic Program Files/drive folders, and never imports launchers/tools.
 /// Returns candidates for user review (NEVER auto-adds anything to games.json).
+#[cfg(test)]
 pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     scan_installed_games_with_progress(existing, |_, _| {})
 }
@@ -293,6 +294,7 @@ fn collect_lnk_files_bounded(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// Offline desktop app scanner reading standard Windows Start Menu shortcuts
 /// (All Users + Current User, max depth 3). Filters out uninstallers, updaters,
 /// runtimes, OS system tools, and entries already pinned. Never auto-adds to `games.json`.
+#[cfg(test)]
 pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     scan_installed_apps_with_progress(existing, |_, _| {})
 }
