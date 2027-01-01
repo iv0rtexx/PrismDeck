@@ -321,6 +321,8 @@ pub(crate) struct PrismDeckApp {
     pub(crate) scan_filter: String,
     pub(crate) scan_picker_focus: bool,
     pub(crate) scanning_pc: Arc<AtomicBool>,
+    pub(crate) scan_progress: Arc<Mutex<(u8, String)>>,
+    pub(crate) scan_kind_apps: bool,
     pub(crate) gamepad: GamepadBridge,
     pub(crate) is_open_flag: Arc<AtomicBool>,
     pub(crate) is_vertical_flag: Arc<AtomicBool>,
@@ -720,6 +722,8 @@ impl PrismDeckApp {
             scan_filter: String::new(),
             scan_picker_focus: false,
             scanning_pc: Arc::new(AtomicBool::new(false)),
+            scan_progress: Arc::new(Mutex::new((0, String::new()))),
+            scan_kind_apps: false,
             gamepad,
             is_open_flag,
             is_vertical_flag,
@@ -1257,24 +1261,29 @@ impl PrismDeckApp {
         if !self.is_open {
             self.set_open(true, ctx);
         }
+        self.scan_kind_apps = false;
         self.auto_hide_leave_since = None;
         self.cursor_entered_since_open = false;
         self.open_anim_start = Instant::now();
-        let lang = self.config.language;
-        self.toast = Some((
-            i18n::tr(lang, "Scanning PC for games...", "جارٍ فحص الجهاز بحثاً عن الألعاب..."),
-            Instant::now(),
-        ));
+        if let Ok(mut p) = self.scan_progress.lock() {
+            *p = (0, "Starting...".to_string());
+        }
         let existing = self.config.entries.clone();
         let results_arc = Arc::clone(&self.scan_results);
         let scanning_flag = Arc::clone(&self.scanning_pc);
+        let progress_arc = Arc::clone(&self.scan_progress);
         let hwnd_sc = Arc::clone(&self.hwnd_raw);
         let ctx_bg = ctx.clone();
 
         std::thread::Builder::new()
             .name("prismdeck-scanner".to_string())
             .spawn(move || {
-                let found = scanner::scan_installed_games(&existing);
+                let found = scanner::scan_installed_games_with_progress(&existing, |pct, stage| {
+                    if let Ok(mut p) = progress_arc.lock() {
+                        *p = (pct.min(100), stage.to_string());
+                    }
+                    ctx_bg.request_repaint();
+                });
                 if let Ok(mut r) = results_arc.lock() {
                     *r = Some(found);
                 }
@@ -1296,24 +1305,29 @@ impl PrismDeckApp {
         if !self.is_open {
             self.set_open(true, ctx);
         }
+        self.scan_kind_apps = true;
         self.auto_hide_leave_since = None;
         self.cursor_entered_since_open = false;
         self.open_anim_start = Instant::now();
-        let lang = self.config.language;
-        self.toast = Some((
-            i18n::tr(lang, "Scanning PC for installed apps...", "جارٍ فحص التطبيقات المثبّتة..."),
-            Instant::now(),
-        ));
+        if let Ok(mut p) = self.scan_progress.lock() {
+            *p = (0, "Starting...".to_string());
+        }
         let existing = self.config.entries.clone();
         let results_arc = Arc::clone(&self.scan_results);
         let scanning_flag = Arc::clone(&self.scanning_pc);
+        let progress_arc = Arc::clone(&self.scan_progress);
         let hwnd_sc = Arc::clone(&self.hwnd_raw);
         let ctx_bg = ctx.clone();
 
         std::thread::Builder::new()
             .name("prismdeck-app-scanner".to_string())
             .spawn(move || {
-                let found = scanner::scan_installed_apps(&existing);
+                let found = scanner::scan_installed_apps_with_progress(&existing, |pct, stage| {
+                    if let Ok(mut p) = progress_arc.lock() {
+                        *p = (pct.min(100), stage.to_string());
+                    }
+                    ctx_bg.request_repaint();
+                });
                 if let Ok(mut r) = results_arc.lock() {
                     *r = Some(found);
                 }

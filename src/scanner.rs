@@ -50,6 +50,13 @@ pub struct ScannedCandidate {
 /// shortcuts, or generic Program Files/drive folders, and never imports launchers/tools.
 /// Returns candidates for user review (NEVER auto-adds anything to games.json).
 pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
+    scan_installed_games_with_progress(existing, |_, _| {})
+}
+
+pub fn scan_installed_games_with_progress<F>(existing: &[GameEntry], mut on_progress: F) -> Vec<ScannedCandidate>
+where
+    F: FnMut(u8, &str),
+{
     let mut log = ScanLog::new("full");
     let mut found: Vec<(&'static str, GameEntry)> = Vec::new();
     let mut seen_targets: HashSet<String> = existing
@@ -61,16 +68,27 @@ pub fn scan_installed_games(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         .map(|e| normalize_title(&e.title))
         .collect();
 
+    on_progress(5, "Steam");
     scan_steam(&mut found, &mut log);
+    on_progress(18, "Epic Games");
     scan_epic(&mut found, &mut log);
+    on_progress(28, "GOG & Ubisoft");
     scan_gog(&mut found, &mut log);
     scan_ubisoft(&mut found, &mut log);
+    on_progress(38, "EA, Battle.net & Riot");
     scan_ea_games(&mut found, &mut log);
     scan_battlenet_games(&mut found, &mut log);
     scan_riot_games(&mut found, &mut log);
+    on_progress(50, "Xbox / Game Pass");
     scan_xbox_games(&mut found, &mut log);
+    on_progress(62, "Known titles");
     scan_known_games_db(&mut found, &mut log);
-    scan_standalone_games(&mut found, &mut log);
+    on_progress(72, "Drives & folders");
+    scan_standalone_games_with_progress(&mut found, &mut log, |frac| {
+        let pct = (72.0 + frac.clamp(0.0, 1.0) * 24.0).round() as u8;
+        on_progress(pct, "Drives & folders");
+    });
+    on_progress(98, "Finishing...");
 
     log.push(format!("raw candidates total: {}", found.len()));
     let mut out = Vec::new();
@@ -276,6 +294,137 @@ fn collect_lnk_files_bounded(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// (All Users + Current User, max depth 3). Filters out uninstallers, updaters,
 /// runtimes, OS system tools, and entries already pinned. Never auto-adds to `games.json`.
 pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
+    scan_installed_apps_with_progress(existing, |_, _| {})
+}
+
+fn push_app_candidate(
+    mut entry: GameEntry,
+    source: &'static str,
+    seen_targets: &mut HashSet<String>,
+    seen_titles: &mut HashSet<String>,
+    out: &mut Vec<ScannedCandidate>,
+) {
+    if entry.is_uri || is_blocked_app_shortcut_with_args(&entry.title, &entry.target, &entry.args) {
+        return;
+    }
+    let target_path = Path::new(&entry.target);
+    if !target_path.is_file() {
+        return;
+    }
+    if entry.category == EntryCategory::Game {
+        return;
+    }
+    if entry.category != EntryCategory::Launcher {
+        entry.category = EntryCategory::App;
+    }
+    let t_key = entry.target.to_ascii_lowercase();
+    let n_key = normalize_title(&entry.title);
+    if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
+        return;
+    }
+    seen_targets.insert(t_key);
+    seen_titles.insert(n_key);
+    out.push(ScannedCandidate {
+        entry,
+        source,
+        selected: false,
+    });
+}
+
+fn scan_uninstall_apps_registry(
+    seen_targets: &mut HashSet<String>,
+    seen_titles: &mut HashSet<String>,
+    out: &mut Vec<ScannedCandidate>,
+) {
+    let mut inspect_app = |disp: String, icon: Option<String>, loc: Option<String>| {
+        let title = disp.trim();
+        if title.is_empty()
+            || is_blocked_non_game_title(title)
+            || is_blocked_app_shortcut_with_args(title, "placeholder.exe", "")
+        {
+            return;
+        }
+        let icon_exe = icon.and_then(|raw| {
+            let p = raw.split(',').next().unwrap_or("").trim().trim_matches('"');
+            if p.to_ascii_lowercase().ends_with(".exe") {
+                let pb = PathBuf::from(p);
+                pb.is_file().then_some(pb)
+            } else {
+                None
+            }
+        });
+        let exe_path = icon_exe.or_else(|| {
+            let base = PathBuf::from(loc?.trim().trim_matches('"'));
+            if !base.is_dir() {
+                return None;
+            }
+            let base_low = base.to_string_lossy().to_ascii_lowercase();
+            if base_low.starts_with("c:\\windows") {
+                return None;
+            }
+            let t_norm = normalize_title(title);
+            fs::read_dir(&base).ok()?.flatten().find_map(|ent| {
+                let p = ent.path();
+                if !p.is_file() {
+                    return None;
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !ext.eq_ignore_ascii_case("exe") {
+                    return None;
+                }
+                let stem = p
+                    .file_stem()
+                    .map(|n| normalize_title(&n.to_string_lossy()))
+                    .unwrap_or_default();
+                if stem.len() >= 3 && (t_norm.contains(&stem) || stem.contains(&t_norm)) {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+        });
+        let Some(exe) = exe_path else {
+            return;
+        };
+        let Some(mut entry) = resolve_dropped_path(&exe) else {
+            return;
+        };
+        entry.title = title.to_string();
+        push_app_candidate(entry, "Apps", seen_targets, seen_titles, out);
+    };
+
+    let hkcu_base = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    for sub in list_hkcu_subkeys(hkcu_base) {
+        let key = format!(r"{hkcu_base}\{sub}");
+        let disp = read_hkcu_string(&key, "DisplayName").unwrap_or_default();
+        if disp.is_empty() {
+            continue;
+        }
+        let icon = read_hkcu_string(&key, "DisplayIcon");
+        let loc = read_hkcu_string(&key, "InstallLocation");
+        inspect_app(disp, icon, loc);
+    }
+    for hklm_base in [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ] {
+        for sub in list_hklm_subkeys(hklm_base) {
+            let key = format!(r"{hklm_base}\{sub}");
+            let disp = read_hklm_string(&key, "DisplayName").unwrap_or_default();
+            if disp.is_empty() {
+                continue;
+            }
+            let icon = read_hklm_string(&key, "DisplayIcon");
+            let loc = read_hklm_string(&key, "InstallLocation");
+            inspect_app(disp, icon, loc);
+        }
+    }
+}
+
+pub fn scan_installed_apps_with_progress<F>(existing: &[GameEntry], mut on_progress: F) -> Vec<ScannedCandidate>
+where
+    F: FnMut(u8, &str),
+{
     let mut log = ScanLog::new("apps");
     let mut seen_targets: HashSet<String> = existing
         .iter()
@@ -286,6 +435,10 @@ pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         .map(|e| normalize_title(&e.title))
         .collect();
 
+    let mut out: Vec<ScannedCandidate> = Vec::new();
+
+    // 1. Start Menu shortcuts (All Users + Current User)
+    on_progress(10, "Start Menu");
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(pd) = std::env::var("ProgramData") {
         roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
@@ -293,46 +446,87 @@ pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
     if let Ok(ad) = std::env::var("APPDATA") {
         roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
-
     let mut lnk_files: Vec<PathBuf> = Vec::new();
     for root in &roots {
         collect_lnk_files_bounded(root, 4, &mut lnk_files);
     }
     log.push(format!("start menu shortcuts discovered: {}", lnk_files.len()));
-
-    let mut out: Vec<ScannedCandidate> = Vec::new();
-    for lnk in lnk_files {
-        let Some(mut entry) = resolve_dropped_path(&lnk) else {
-            continue;
-        };
-        if entry.is_uri || is_blocked_app_shortcut_with_args(&entry.title, &entry.target, &entry.args) {
-            continue;
+    let total_lnk = lnk_files.len().max(1);
+    for (idx, lnk) in lnk_files.into_iter().enumerate() {
+        if idx % 10 == 0 {
+            let pct = 10 + ((idx * 25) / total_lnk) as u8;
+            on_progress(pct, "Start Menu");
         }
-        let target_path = Path::new(&entry.target);
-        if !target_path.is_file() {
-            continue;
+        if let Some(entry) = resolve_dropped_path(&lnk) {
+            push_app_candidate(entry, "Apps", &mut seen_targets, &mut seen_titles, &mut out);
         }
-        // Keep launchers as Launcher; classify all other desktop software as App
-        if entry.category != EntryCategory::Launcher {
-            entry.category = EntryCategory::App;
-        }
-        let t_key = entry.target.to_ascii_lowercase();
-        let n_key = normalize_title(&entry.title);
-        if n_key.is_empty() || seen_targets.contains(&t_key) || seen_titles.contains(&n_key) {
-            continue;
-        }
-        seen_targets.insert(t_key);
-        seen_titles.insert(n_key);
-        out.push(ScannedCandidate {
-            entry,
-            source: "Apps",
-            selected: false,
-        });
     }
 
-    // Also include well-known game launchers directly from registry/default install paths
-    // (covers EA App, Epic Games Launcher, Steam, Ubisoft Connect, Battle.net, GOG Galaxy,
-    // Riot Client, and Rockstar Launcher even when Start Menu shortcuts are missing or renamed).
+    // 2. Desktop shortcuts (User + Public)
+    on_progress(38, "Desktop shortcuts");
+    let mut desktop_lnks: Vec<PathBuf> = Vec::new();
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        collect_lnk_files_bounded(&PathBuf::from(up).join("Desktop"), 2, &mut desktop_lnks);
+    }
+    if let Ok(pub_dir) = std::env::var("PUBLIC") {
+        collect_lnk_files_bounded(&PathBuf::from(pub_dir).join("Desktop"), 2, &mut desktop_lnks);
+    }
+    for lnk in desktop_lnks {
+        if let Some(entry) = resolve_dropped_path(&lnk) {
+            push_app_candidate(entry, "Apps", &mut seen_targets, &mut seen_titles, &mut out);
+        }
+    }
+
+    // 3. Per-user portable/installed apps under %LOCALAPPDATA%\Programs
+    on_progress(52, "Programs folder");
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let progs = PathBuf::from(local).join("Programs");
+        if let Ok(rd) = fs::read_dir(&progs) {
+            for ent in rd.flatten() {
+                let d = ent.path();
+                if !d.is_dir() {
+                    continue;
+                }
+                let dname = d
+                    .file_name()
+                    .map(|n| normalize_title(&n.to_string_lossy()))
+                    .unwrap_or_default();
+                if let Ok(files) = fs::read_dir(&d) {
+                    for f in files.flatten() {
+                        let p = f.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        if !p
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("exe"))
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        let stem = p
+                            .file_stem()
+                            .map(|n| normalize_title(&n.to_string_lossy()))
+                            .unwrap_or_default();
+                        if !stem.is_empty() && (stem == dname || dname.contains(&stem) || stem.contains(&dname)) {
+                            if let Some(entry) = resolve_dropped_path(&p) {
+                                push_app_candidate(entry, "Apps", &mut seen_targets, &mut seen_titles, &mut out);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Installed apps from HKCU / HKLM Uninstall Registry
+    on_progress(68, "Installed apps");
+    scan_uninstall_apps_registry(&mut seen_targets, &mut seen_titles, &mut out);
+
+    // 5. Well-known game launchers directly from registry/default install paths
+    on_progress(88, "Launchers");
     for (title, exe_path) in discover_known_launchers(&mut log) {
         let Some(mut entry) = resolve_dropped_path(&exe_path) else {
             continue;
@@ -354,6 +548,7 @@ pub fn scan_installed_apps(existing: &[GameEntry]) -> Vec<ScannedCandidate> {
         });
     }
 
+    on_progress(98, "Finishing...");
     out.sort_by(|a, b| {
         a.entry
             .title
@@ -2027,7 +2222,13 @@ fn has_game_engine_marker(dir: &Path, depth: u32, budget: &mut usize) -> bool {
 
 /// Broad, zero-false-positive standalone game scanner covering games NOT in `known_games.json`
 /// (e.g. portable/repack/indie folders across drives `D..=Z` and dedicated game containers).
-fn scan_standalone_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut ScanLog) {
+fn scan_standalone_games_with_progress<F>(
+    out: &mut Vec<(&'static str, GameEntry)>,
+    log: &mut ScanLog,
+    mut on_frac: F,
+) where
+    F: FnMut(f32),
+{
     let before = out.len();
     let mut dirs: Vec<(PathBuf, bool)> = Vec::new(); // (path, is_dedicated_game_container)
     let mut seen_dirs: HashSet<String> = HashSet::new();
@@ -2091,7 +2292,9 @@ fn scan_standalone_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut Sca
         }
     }
 
-    for (dir, in_container) in dirs {
+    let total_dirs = dirs.len().max(1);
+    for (idx, (dir, in_container)) in dirs.into_iter().enumerate() {
+        on_frac(idx as f32 / total_dirs as f32);
         let name_low = dir
             .file_name()
             .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -2114,6 +2317,7 @@ fn scan_standalone_games(out: &mut Vec<(&'static str, GameEntry)>, log: &mut Sca
             out.push(("Standalone", entry));
         }
     }
+    on_frac(1.0);
 
     log.push(format!(
         "standalone: found {} game(s)",

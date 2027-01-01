@@ -283,6 +283,17 @@ impl PrismDeckApp {
         if toast_active.is_none() {
             self.toast = None;
         }
+        let scan_state: Option<(u8, String)> = if self.scanning_pc.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            Some(
+                self.scan_progress
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or((0, "Starting...".to_string())),
+            )
+        } else {
+            None
+        };
         let active_running: Vec<(String, String, Option<String>, u64)> = self
             .config
             .entries
@@ -314,7 +325,7 @@ impl PrismDeckApp {
             }
         }
 
-        if active_running.is_empty() && toast_active.is_none() && !show_search && !show_tiles {
+        if active_running.is_empty() && toast_active.is_none() && scan_state.is_none() && !show_search && !show_tiles {
             self.now_playing_rect = None;
             self.aux_strip_rect = None;
             return;
@@ -404,6 +415,60 @@ impl PrismDeckApp {
                                             } else {
                                                 Color32::from_rgb(248, 113, 113)
                                             }),
+                                    );
+                                });
+                            });
+                    }
+
+                    if let Some((pct, stage)) = &scan_state {
+                        let label = if self.scan_kind_apps {
+                            tr(
+                                lang,
+                                &format!("Scanning apps… {pct}%  ·  {stage}"),
+                                &format!("جارٍ فحص التطبيقات… {pct}%  ·  {stage}"),
+                            )
+                        } else {
+                            tr(
+                                lang,
+                                &format!("Scanning games… {pct}%  ·  {stage}"),
+                                &format!("جارٍ فحص الألعاب… {pct}%  ·  {stage}"),
+                            )
+                        };
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(12, 18, 32, 238))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(56, 189, 248, 150),
+                            ))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(186, 230, 253)),
+                                    );
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(190.0, 4.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar_rect,
+                                        CornerRadius::same(2),
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                                    );
+                                    let fill_w = (bar_rect.width() * (*pct as f32 / 100.0).clamp(0.03, 1.0))
+                                        .max(4.0);
+                                    let fill_rect = Rect::from_min_size(
+                                        bar_rect.min,
+                                        Vec2::new(fill_w, bar_rect.height()),
+                                    );
+                                    ui.painter().rect_filled(
+                                        fill_rect,
+                                        CornerRadius::same(2),
+                                        Color32::from_rgb(56, 189, 248),
                                     );
                                 });
                             });
