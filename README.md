@@ -12,7 +12,7 @@
 <table align="center">
   <tr>
     <td align="center" width="25%"><h3>~0%</h3>idle CPU &amp; GPU<br /><sub>sleeps when hidden</sub></td>
-    <td align="center" width="25%"><h3>0 / 69</h3>VirusTotal clean<br /><sub>GitHub-attested build</sub></td>
+    <td align="center" width="25%"><h3>0 / 70</h3>VirusTotal clean<br /><sub>GitHub-attested build</sub></td>
     <td align="center" width="25%"><h3>12+</h3>themes &amp; styles<br /><sub>dark, light &amp; moving glass</sub></td>
     <td align="center" width="25%"><h3>1 .exe</h3>portable Rust app<br /><sub>no Electron, no installer</sub></td>
   </tr>
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.virustotal.com/gui/file/b6f8a86f5572d8232e34b1a9972c8b88612be3a7d5a484105da1119866bacf61"><img src="https://img.shields.io/badge/VirusTotal-1.5--beta-38BDF8?style=flat-square" alt="VirusTotal 1.5-beta" /></a>
+  <a href="https://www.virustotal.com/gui/file/b6f8a86f5572d8232e34b1a9972c8b88612be3a7d5a484105da1119866bacf61"><img src="https://img.shields.io/badge/VirusTotal-0%2F70-22C55E?style=flat-square" alt="VirusTotal 0/70" /></a>
   <a href="https://github.com/iv0rtexx/PrismDeck/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/iv0rtexx/PrismDeck/release.yml?style=flat-square&label=build" alt="Build Status" /></a>
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D4?style=flat-square" alt="Windows 10/11" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-64748B?style=flat-square" alt="GPL-3.0 License" /></a>
@@ -205,7 +205,7 @@ Every release binary is compiled on GitHub Actions (`windows-latest` MSVC) with 
 | Version | Result | File Info |
 | --- | --- | --- |
 | **`1.5-beta` (`v1.5.0-beta.1`)** | **[Scan / View](https://www.virustotal.com/gui/file/b6f8a86f5572d8232e34b1a9972c8b88612be3a7d5a484105da1119866bacf61)** | Rebuilt 2027-01-01 · `8.90 MiB` (`9,332,736` bytes) |
-| **`1.4-beta` (`v1.4.0-beta.4`)** | **[`1/70` (SecureAge only)](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | Verified 2026-12-31 · `7.07 MB` |
+| **`1.4-beta` (`v1.4.0-beta.4`)** | **[`0/70` Clean (FP cleared)](https://www.virustotal.com/gui/file/334ff0307110cfaa645bb344e4b9a6b86c005b8389ba1fa2f99030d1b90551ba)** | Verified 2026-12-31 · `7.07 MB` |
 | **`v1.4.0-beta.2`** | **[`0/70` Clean](https://www.virustotal.com/gui/file/68ea07889e11e9e247de21c0a92b8a8b98ace62e6cc29e55c238cdd7b0782f1e)** | Verified 2026-12-30 · `6.84 MB` |
 | **`v1.3.0-beta.8`** | **[`0/70` Clean](https://www.virustotal.com/gui/file/a045fbd67afbebce0f97858fe3c9b78745b5f9836a2415dbae2be886d0acbaaf)** | Verified 2026-12-29 · `4.76 MB` |
 
