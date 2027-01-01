@@ -275,12 +275,14 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     ]
 }
 
+type ThemeColors = ([u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], bool);
+
 fn theme_colors(
     theme: NotchTheme,
     custom_hex: &str,
     elapsed_s: f32,
     flow_mode: u8,
-) -> ([u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3], bool) {
+) -> ThemeColors {
     // Returns `(tint_base, glow_left, glow_right_duotone, accent, rim, is_light)`
     let speed = match flow_mode {
         0 => 0.0,
@@ -767,6 +769,7 @@ pub fn render_notch(gfx: &mut Renderer, snap: &DrawSnapshot<'_>, vp_w: f32, vp_h
     DrawOutput { hits, menu_rect, hue_bar_rect, seek_bar_rect }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_header(
     gfx: &mut Renderer,
     snap: &DrawSnapshot<'_>,
@@ -1533,6 +1536,7 @@ fn dot_matrix_glyph(ch: char) -> [u8; 7] {
 }
 
 /// Renders crisp circular LED dot-matrix digits (`5×7` grid) centered at `(cx, cy)`.
+#[allow(clippy::too_many_arguments)]
 fn draw_dot_matrix_text(
     gfx: &Renderer,
     text: &str,
@@ -1797,7 +1801,7 @@ fn draw_member_context_menu(
 
     let mw = 238.0;
     let row_h = 26.0;
-    let move_block = if has_bot && !other_chs.is_empty() { 20.0 + ((other_chs.len() + 1) / 2) as f32 * 24.0 } else { 0.0 };
+    let move_block = if has_bot && !other_chs.is_empty() { 20.0 + other_chs.len().div_ceil(2) as f32 * 24.0 } else { 0.0 };
     let mh = 32.0 + 5.0 * row_h + move_block + (if has_bot { 10.0 } else { 22.0 });
     let mx = ((vp_w - mw) * 0.5).max(8.0);
     let my = (snap.notch_rect.bottom() + 8.0).min(vp_h - mh - 6.0);
@@ -1856,6 +1860,7 @@ fn draw_member_context_menu(
     Some(mr)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_equalizer(gfx: &Renderer, x: f32, cy: f32, count: usize, max_h: f32, col: Rgba, t: f32, playing: bool) {
     for i in 0..count {
         let phase = t * 5.8 + i as f32 * 1.15;

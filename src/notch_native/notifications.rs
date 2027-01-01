@@ -44,7 +44,7 @@ pub struct IncomingNotification {
 
 pub fn notif_icon_key(aumid: &str, app_name: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in aumid.trim().to_ascii_lowercase().bytes().chain([b'|']).chain(app_name.trim().to_ascii_lowercase().bytes()) {
+    for b in aumid.trim().to_ascii_lowercase().bytes().chain(*b"|").chain(app_name.trim().to_ascii_lowercase().bytes()) {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -347,9 +347,9 @@ fn extract_hicon_pbgra(exe_path: &str) -> Option<(u32, u32, Vec<u8>)> {
                 ReleaseDC(None, screen_dc);
                 if lines > 0 {
                     // Convert BGRA -> straight RGBA (respecting all-zero legacy alpha icons) -> PBGRA
-                    let any_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+                    let any_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
                     let mut rgba = Vec::with_capacity(bgra.len());
-                    for p in bgra.chunks_exact(4) {
+                    for p in bgra.as_chunks::<4>().0 {
                         rgba.push(p[2]);
                         rgba.push(p[1]);
                         rgba.push(p[0]);
@@ -415,7 +415,7 @@ fn extract_app_icon_pbgra(
     }
     if !aumid.trim().is_empty() {
         let token = aumid
-            .split(|c: char| c == '!' || c == '_' || c == '\\' || c == '.')
+            .split(['!', '_', '\\', '.'])
             .find(|t| t.len() >= 4 && !t.eq_ignore_ascii_case("microsoft") && !t.eq_ignore_ascii_case("windows"))
             .unwrap_or("");
         if !token.is_empty() {

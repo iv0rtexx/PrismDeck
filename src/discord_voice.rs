@@ -596,10 +596,12 @@ fn subscribe_channel_events(pipe: &mut File, ch_id: &str) {
     }
 }
 
+type AvatarCache = HashMap<String, (u64, Option<(u32, u32, Vec<u8>)>)>;
+
 fn parse_voice_state_member(
     vs: &serde_json::Value,
     s: &VoiceShared,
-    avatars: &mut HashMap<String, (u64, Option<(u32, u32, Vec<u8>)>)>,
+    avatars: &mut AvatarCache,
 ) -> Option<VoiceMember> {
     let user = vs.get("user")?;
     let user_id = user.get("id")?.as_str()?.to_string();
@@ -660,7 +662,7 @@ fn handle_incoming(
     pipe: &mut File,
     s: &VoiceShared,
     raw: &str,
-    avatars: &mut HashMap<String, (u64, Option<(u32, u32, Vec<u8>)>)>,
+    avatars: &mut AvatarCache,
     guard: &mut VoiceGuard,
 ) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { return };
@@ -826,7 +828,7 @@ fn pipe_bytes_available(pipe: &File) -> Result<u32, ()> {
 
 fn voice_worker(s: Arc<VoiceShared>, rx: mpsc::Receiver<VoiceCommand>) {
     let mut pipe: Option<File> = None;
-    let mut avatars: HashMap<String, (u64, Option<(u32, u32, Vec<u8>)>)> = HashMap::new();
+    let mut avatars: AvatarCache = HashMap::new();
     let mut guard = VoiceGuard { last_edit_at: None, latest_nonce: String::new() };
 
     // IMPORTANT: Never `try_clone()` a synchronous Windows Named Pipe for a blocking reader thread!
@@ -881,7 +883,7 @@ fn handle_command(
     cmd: VoiceCommand,
     pipe: &mut Option<File>,
     s: &VoiceShared,
-    _avatars: &mut HashMap<String, (u64, Option<(u32, u32, Vec<u8>)>)>,
+    _avatars: &mut AvatarCache,
     guard: &mut VoiceGuard,
 ) {
     match cmd {

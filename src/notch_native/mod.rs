@@ -515,11 +515,13 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
     let clips_busy = Arc::new(AtomicBool::new(false));
     let mut last_clips_poll: Option<Instant> = None;
     let next_thumb_id = Arc::new(AtomicU64::new(0));
-    let icon_slot: Arc<Mutex<Vec<(u64, u32, u32, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+    type IconPayload = (u64, u32, u32, Vec<u8>);
+    type ActiveToast = (NotchToast, Instant, Option<(String, String)>, Option<NotchPanel>);
+    let icon_slot: Arc<Mutex<Vec<IconPayload>>> = Arc::new(Mutex::new(Vec::new()));
     let mut requested_icons: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let request_icon_async = |hint: String,
                               known: &mut std::collections::HashSet<u64>,
-                              slot: &Arc<Mutex<Vec<(u64, u32, u32, Vec<u8>)>>>|
+                              slot: &Arc<Mutex<Vec<IconPayload>>>|
      -> u64 {
         let key = notif_icon_key("", &hint);
         if hint.trim().is_empty() || !known.insert(key) {
@@ -538,7 +540,7 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
             .ok();
         key
     };
-    let mut active_toast: Option<(NotchToast, Instant, Option<(String, String)>, Option<NotchPanel>)> = None;
+    let mut active_toast: Option<ActiveToast> = None;
     let notif_watcher = if !bench_mode { Some(NotificationWatcher::start()) } else { None };
     let mut prev_media_title = String::new();
     let mut prev_in_voice = false;
@@ -883,7 +885,7 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
                         let fetched = fetch_lrclib_lyrics_cached(&artist, &title, dur);
                         let (lines, src) = match fetched {
                             LyricsFetchResult::Found { lines, source } => (Some(lines), source),
-                            LyricsFetchResult::NotFound => (None, "No synced lyrics".into()),
+                            LyricsFetchResult::NotFound => (None, "No synced lyrics"),
                         };
                         if let Ok(mut g) = slot.lock() {
                             *g = Some(LyricsSlot { key, lines, source_label: src.to_string() });
@@ -1147,9 +1149,7 @@ fn run_notch_thread(shared: Arc<Mutex<SharedNotchState>>, bench_mode: bool) {
             // Rock-solid hysteresis for Island mode:
             // - Top edge always reaches `y = 0` (eliminates the 8px dead-zone gap permanently!).
             // - Generous 14px sticky zone when expanded prevents spring overshoot / close-reopen bounce!
-            let top_y = if local_shape == NotchShape::Island && !local_stealth {
-                0.0
-            } else if local_shape == NotchShape::Island {
+            let top_y = if local_shape == NotchShape::Island {
                 0.0
             } else {
                 last_notch_rect.y - pad

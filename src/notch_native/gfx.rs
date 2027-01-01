@@ -890,6 +890,7 @@ impl Renderer {
     }
 
     /// Draws an arc from `start_deg` sweeping `sweep_deg` clockwise (`-90` = top 12 o'clock).
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_arc(&self, cx: f32, cy: f32, r: f32, start_deg: f32, sweep_deg: f32, w: f32, c: Rgba) {
         if sweep_deg.abs() < 0.5 || r < 1.0 {
             return;
@@ -927,6 +928,7 @@ impl Renderer {
     }
 
     /// Draws Unicode text (native DirectWrite HarfBuzz/Uniscribe RTL + Arabic + ellipsis!).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &mut self,
         text: &str,

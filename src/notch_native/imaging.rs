@@ -91,7 +91,7 @@ pub fn decode_image_pbgra(bytes: &[u8], max_px: u32) -> Option<(u32, u32, Vec<u8
 /// Converts straight RGBA bytes into premultiplied BGRA bytes for Direct2D bitmaps.
 pub fn rgba_to_pbgra(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         let a = px[3] as u32;
         let r = (px[0] as u32 * a + 127) / 255;
         let g = (px[1] as u32 * a + 127) / 255;
@@ -108,7 +108,7 @@ pub fn rgba_to_pbgra(rgba: &[u8]) -> Vec<u8> {
 #[allow(dead_code)]
 pub fn pbgra_to_rgba(pbgra: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(pbgra.len());
-    for px in pbgra.chunks_exact(4) {
+    for px in pbgra.as_chunks::<4>().0 {
         let a = px[3];
         if a == 0 {
             out.extend_from_slice(&[0, 0, 0, 0]);

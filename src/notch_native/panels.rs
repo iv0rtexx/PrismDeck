@@ -461,7 +461,7 @@ pub fn scan_local_clips(limit: usize, next_thumb_id: &mut u64) -> Vec<ClipCard> 
             found.push((mtime, p, meta.len(), is_video));
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found.truncate(limit);
 
     let mut cards = Vec::with_capacity(found.len());

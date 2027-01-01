@@ -819,7 +819,7 @@ impl PrismDeckApp {
         ui: &mut egui::Ui,
         ctx: &Context,
         is_ar: bool,
-        is_light: bool,
+        _is_light: bool,
         card_fill: Color32,
         accent: Color32,
         fg: Color32,
@@ -938,7 +938,7 @@ impl PrismDeckApp {
                 let lbl = if is_ar { mat.name_ar } else { mat.name_en };
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new(lbl).size(10.5).color(if is_light { fg } else { fg }))
+                        egui::Button::new(egui::RichText::new(lbl).size(10.5).color(fg))
                             .fill(card_fill)
                             .corner_radius(CornerRadius::same(99)),
                     )

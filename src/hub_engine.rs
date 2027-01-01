@@ -93,7 +93,7 @@ pub fn parse_lrc(raw: &str) -> Vec<LyricsLine> {
             let tag = &rest[1..end];
             if let Some((mm_s, ss_s)) = tag.split_once(':') {
                 if let (Ok(mm), Ok(ss)) = (mm_s.trim().parse::<f32>(), ss_s.trim().parse::<f32>()) {
-                    if mm >= 0.0 && ss >= 0.0 && ss < 60.0 {
+                    if mm >= 0.0 && (0.0..60.0).contains(&ss) {
                         stamps.push(mm * 60.0 + ss);
                     }
                 }
