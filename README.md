@@ -171,7 +171,7 @@ Facts over superlatives — how PrismDeck stacks up against the most popular Win
 
 ## Display, Controller &amp; DPI Notes
 
-- **Tested directly on hardware:** Windows 11 x64 (`1080p @ 180 Hz`, `100%` scaling), Radeon RX 580, horizontal bottom dock &amp; vertical left/right edge morph, Fluent Acrylic, Glass Tiles, live DWM hover previews (including Discord `phoenix-2.0`), Auto Game Mode, `Appear in Live Streams`, Xbox controller (`XInput`), and live `EN / العربية` RTL UI.
+- **Tested directly on hardware:** Windows 11 x64 (`1080p @ 180 Hz`, `100%` scaling), horizontal bottom dock &amp; vertical left/right edge morph, Fluent Acrylic, Glass Tiles, live DWM hover previews (including Discord `phoenix-2.0`), Auto Game Mode, `Appear in Live Streams`, Xbox controller (`XInput`), and live `EN / العربية` RTL UI.
 - **Built &amp; unit-tested (seeking beta hardware reports):** PlayStation DS4/DualSense (USB &amp; Bluetooth HID reports), Nintendo Switch Pro (`0x30` &amp; `0x3F`), generic DirectInput/HID pads, multi-monitor setups (`GetDpiForMonitor` + per-anchor `work_area_for_point`), and `125%` / `150%` / mixed-DPI scaling.
 - Found a quirk with your controller, monitor, or DPI? Open a [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml) with your exact setup.
 
